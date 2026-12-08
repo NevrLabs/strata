@@ -35,6 +35,12 @@ export interface RefreshedSession {
   expiresAt: number;
 }
 
+export const DAY = 24 * 60 * 60;
+/** 30 days idle … */
+export const SESSION_IDLE_SECONDS = 30 * DAY;
+/** … but never past 90 days from sign-in. */
+export const SESSION_MAX_SECONDS = 90 * DAY;
+
 /** `env.DB` appears nowhere but here in src/auth (K1). */
 export type SessionDb = { DB: D1Database };
 
