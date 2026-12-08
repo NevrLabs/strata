@@ -8,10 +8,13 @@ import { anonymousReader } from '../../src/store/types';
 import { operator, readerAt, seed } from '../store/fixtures';
 import { fakeContext } from './context';
 
+let seq = 0;
+
 const attach = async (type: string) => {
   await seed();
   const page = await getPage(operator(), '/public');
-  const key = `files/${type.replace('/', '-')}`;
+  seq += 1;
+  const key = `files/${seq}-${type.replace('/', '-')}`;
   await env.FILES.put(key, 'body');
   return createAttachment(operator(), page!.id, { r2Key: key, sniffedType: type, bytes: 4, sha256: 'h' });
 };
