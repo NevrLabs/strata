@@ -3,12 +3,14 @@
 INSERT INTO pages (id, path, title, "order", status, source) VALUES
   (100, '/public', 'Public notes', 1, 'published', 'web'),
   (101, '/internal', 'Internal notes', 2, 'published', 'web'),
-  (102, '/secret', 'Secret notes', 3, 'published', 'web');
+  (102, '/secret', 'Secret notes', 3, 'published', 'web'),
+  (103, '/flip', 'Flip', 4, 'published', 'web');
 
+-- Stored pages are served under /docs/, so that is how a body links to one (§3).
 INSERT INTO revisions (id, page_id, base_revision_id, body_md, title, level, author_sub, author_name) VALUES
   (100, 100, NULL, '# Public notes
 
-The needle is here. A [link to internal](/internal) and a [link to nothing](/nothing-here).
+The needle is here. A [link to internal](/docs/internal) and a [link to nothing](/docs/nothing-here).
 ', 'Public notes', 1, 'system', 'Strata'),
   (101, 101, NULL, '# Internal notes
 
@@ -17,11 +19,16 @@ Internal needle body.
   (102, 102, NULL, '# Secret notes
 
 Secret needle body.
-', 'Secret notes', 4, 'system', 'Strata');
+', 'Secret notes', 4, 'system', 'Strata'),
+  (103, 103, NULL, '# Flip
+
+This page starts at level 1.
+', 'Flip', 1, 'system', 'Strata');
 
 UPDATE pages SET head_revision_id = 100, published_revision_id = 100 WHERE id = 100;
 UPDATE pages SET head_revision_id = 101, published_revision_id = 101 WHERE id = 101;
 UPDATE pages SET head_revision_id = 102, published_revision_id = 102 WHERE id = 102;
+UPDATE pages SET head_revision_id = 103, published_revision_id = 103 WHERE id = 103;
 
 INSERT INTO attachments (id, page_id, r2_key, sniffed_type, bytes, sha256, level) VALUES
   (100, 100, 'seed/logo.png', 'image/png', 8, 'png-sha', 1),

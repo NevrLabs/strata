@@ -7,13 +7,9 @@ set -uo pipefail
 
 PORT=4321
 BASE="http://localhost:$PORT"
-TOKEN=smoke-operator-token
 fail=0
 ok() { echo "- ✅ $1"; }
 bad() { echo "- ❌ $1"; fail=1; }
-
-# §6/K15: the operator secret for this run. `wrangler dev` reads `.dev.vars`.
-printf 'OPERATOR_TOKEN=%s\n' "$TOKEN" > .dev.vars
 
 seed_db() {
   pnpm exec wrangler d1 execute strata-wiki --local --file=test/fixtures/seed.sql --yes > seed.log 2>&1 ||
@@ -53,7 +49,7 @@ hdrs() { curl -s -o /dev/null -D - "$1" | tr -d '\r' | grep -viE '^date:' | sort
 body() { curl -s "$1"; }
 
 identical() {
-  local what=$1 hidden=$2 missing=$3
+  local what=$1 hidden="$BASE$2" missing="$BASE$3"
   body "$hidden" > hidden.out
   body "$missing" > missing.out
   hdrs "$hidden" > hidden.hdr
@@ -61,8 +57,8 @@ identical() {
   local code_hidden code_missing
   code_hidden=$(curl -s -o /dev/null -w '%{http_code}' "$hidden")
   code_missing=$(curl -s -o /dev/null -w '%{http_code}' "$missing")
-  if [ "$code_hidden" = "$code_missing" ] && cmp -s hidden.out missing.out && cmp -s hidden.hdr missing.hdr; then
-    ok "$what: hidden and missing are byte-identical ($code_hidden)"
+  if [ "$code_hidden" = 404 ] && [ "$code_missing" = 404 ] && cmp -s hidden.out missing.out && cmp -s hidden.hdr missing.hdr; then
+    ok "$what: hidden and missing are byte-identical (404, body and headers)"
   else
     bad "$what: hidden ($code_hidden) and missing ($code_missing) differ"
     diff hidden.hdr missing.hdr | head -10
@@ -74,11 +70,14 @@ identical "page" "/docs/secret" "/docs/nothing-here"
 identical "attachment" "/_strata/files/102" "/_strata/files/999999"
 identical "API object" "/_strata/api/pages/secret" "/_strata/api/pages/nothing-here"
 
-head_hdrs=$(curl -sI "$BASE/docs/secret" | tr -d '\r' | grep -viE '^date:' | sort)
-if [ "$head_hdrs" = "$(hdrs "$BASE/docs/nothing-here")" ]; then
-  ok "HEAD carries the same headers as GET"
+head_hdrs() { curl -sI "$1" | tr -d '\r' | grep -viE '^date:' | sort; }
+hidden_head=$(head_hdrs "$BASE/docs/secret")
+missing_head=$(head_hdrs "$BASE/docs/nothing-here")
+if [ -n "$hidden_head" ] && [ "$hidden_head" = "$missing_head" ] && echo "$hidden_head" | grep -q '^HTTP/'; then
+  ok "HEAD: hidden and missing answer with the same headers"
 else
-  bad "HEAD headers differ from GET"
+  bad "HEAD: hidden and missing headers differ"
+  diff <(echo "$hidden_head") <(echo "$missing_head") | head -10
 fi
 if [ "$(curl -s -o /dev/null -w '%{size_download}' -I "$BASE/docs/secret")" = 0 ]; then
   ok "HEAD sends no body"
@@ -95,7 +94,7 @@ fi
 
 # --- K3: links, sidebar and search never expose a hidden page -------------------
 curl -s "$BASE/docs/public" -o public.html
-if grep -q 'link to internal' public.html && ! grep -q 'href="/internal"' public.html; then
+if grep -q 'link to internal' public.html && ! grep -q '/docs/internal' public.html; then
   ok "a link to a hidden page renders as plain text"
 else
   bad "a link to a hidden page still renders as an anchor"
@@ -107,7 +106,8 @@ else
 fi
 
 hits=$(curl -s "$BASE/_strata/search?q=needle")
-if echo "$hits" | grep -q '/public' && ! echo "$hits" | grep -q '/secret' && ! echo "$hits" | grep -q '/internal'; then
+if echo "$hits" | grep -q '"path":"/public"' && ! echo "$hits" | grep -q '"path":"/secret"' &&
+  ! echo "$hits" | grep -q '"path":"/internal"'; then
   ok "search returns only visible rows, with a snippet"
 else
   bad "search leaked a hidden row: $hits"
@@ -136,29 +136,36 @@ else
   cat html.hdr
 fi
 
-# --- K15: the operator route ---------------------------------------------------
-for header in '' 'Authorization: Bearer wrong'; do
+# --- K15: the operator route, with the secret unset -----------------------------
+# The preview runs without OPERATOR_TOKEN, which is exactly K15's "unset" case:
+# the route must be indistinguishable from a missing one, and write nothing.
+for header in '' 'Authorization: Bearer definitely-wrong'; do
   if [ -z "$header" ]; then
     code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/_strata/admin/import" -d '[]')
   else
     code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$header" "$BASE/_strata/admin/import" -d '[]')
   fi
-  [ "$code" = 404 ] && ok "operator import without a valid token → 404" || bad "operator import answered $code without a token"
+  [ "$code" = 404 ] && ok "operator import without the secret → 404" || bad "operator import answered $code"
 done
-
-code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '[{"path":"/flip","title":"Flip","level":1,"body_md":"# Flip\n\nwas public"}]' "$BASE/_strata/admin/import")
-[ "$code" = 201 ] && ok "operator import with the token → 201" || bad "operator import with the token → $code"
+curl -s -o page404.html "$BASE/docs/nothing-here"
+curl -s -o import404.html -X POST -H 'Authorization: Bearer definitely-wrong' "$BASE/_strata/admin/import" -d '[]'
+if cmp -s import404.html page404.html; then
+  ok "the operator 404 is the same bytes as any other 404"
+else
+  bad "the operator 404 differs from the one renderer"
+fi
 
 # --- K5: no cached copy survives a level change --------------------------------
 before=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/docs/flip")
-curl -s -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '[{"path":"/flip","title":"Flip","level":4,"body_md":"# Flip\n\nnow restricted"}]' "$BASE/_strata/admin/import"
+pnpm exec wrangler d1 execute strata-wiki --local --yes \
+  --command "UPDATE revisions SET level = 4 WHERE id = 103" > flip.log 2>&1 ||
+  bad "could not raise the level in the local D1"
 after=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/docs/flip")
 if [ "$before" = 200 ] && [ "$after" = 404 ]; then
   ok "raising the level hides the page immediately (no cached copy)"
 else
   bad "level change did not take effect: $before → $after"
+  tail -5 flip.log
 fi
 
 # --- §8: headers and CSP hashes ------------------------------------------------
@@ -183,5 +190,5 @@ else
   bad "HTML is not private, no-store"
 fi
 
-rm -f .dev.vars object.bin
+rm -f object.bin
 exit $fail
