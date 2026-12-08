@@ -20,9 +20,12 @@ const visible = await visiblePaths(reader, pageLinks(page.body_md, path));
 const { html, headings } = renderMarkdown(page.body_md, { currentPath: path, visible });
 const sidebar = buildSidebar(await listPages(reader));
 
-// K12: a top-level read is audited after the response, never inside it.
+// K12: a top-level read is audited after the response, never inside it. Without
+// `waitUntil` (a bare `astro dev`, a test harness) the row is written inline
+// rather than dropped.
 const read = auditRead(reader, page, TOP_LEVEL);
-if (read) Astro.locals.cfContext?.waitUntil(read);
+if (read && Astro.locals.cfContext) Astro.locals.cfContext.waitUntil(read);
+else if (read) await read;
 ---
 
 <StarlightPage frontmatter={{ title: page.title }} sidebar={sidebar} headings={headings}>
