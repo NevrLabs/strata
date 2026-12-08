@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  SESSION_COOKIE,
+  TX_COOKIE,
+  clearCookie,
+  readCookie,
+  seal,
+  serializeCookie,
+  unseal,
+} from '../../src/auth/cookies';
+import { isSameOrigin, safeNext } from '../../src/auth/http';
+
+describe('session cookies (K8)', () => {
+  it('carries the __Host- flags on both cookies', () => {
+    for (const name of [SESSION_COOKIE, TX_COOKIE]) {
+      const cookie = serializeCookie(name, 'value', 600);
+      expect(name.startsWith('__Host-')).toBe(true);
+      expect(cookie).toContain(`${name}=value`);
+      expect(cookie).toContain('Secure');
+      expect(cookie).toContain('HttpOnly');
+      expect(cookie).toContain('SameSite=Lax');
+      expect(cookie).toContain('Path=/');
+      expect(cookie).not.toContain('Domain=');
+      expect(cookie).toContain('Max-Age=600');
+    }
+  });
+
+  it('expires a cookie with Max-Age=0', () => {
+    expect(clearCookie(SESSION_COOKIE)).toContain('Max-Age=0');
+  });
+
+  it('reads a cookie out of a header', () => {
+    const request = new Request('https://wiki.test/', { headers: { cookie: `a=1; ${SESSION_COOKIE}=abc; b=2` } });
+    expect(readCookie(request, SESSION_COOKIE)).toBe('abc');
+    expect(readCookie(request, 'missing')).toBeNull();
+    expect(readCookie(new Request('https://wiki.test/'), SESSION_COOKIE)).toBeNull();
+  });
+});
+
+describe('Origin check (K8)', () => {
+  const withOrigin = (origin: string | undefined) =>
+    new Request('https://wiki.test/_strata/logout', origin === undefined ? {} : { headers: { origin } });
+
+  it('accepts the same origin', () => {
+    expect(isSameOrigin(withOrigin('https://wiki.test'))).toBe(true);
+  });
+
+  it('rejects another origin, a null origin, and a missing one', () => {
+    expect(isSameOrigin(withOrigin('https://evil.test'))).toBe(false);
+    expect(isSameOrigin(withOrigin('null'))).toBe(false);
+    expect(isSameOrigin(withOrigin(undefined))).toBe(false);
+  });
+});
+
+describe('safeNext', () => {
+  it('allows same-origin paths only', () => {
+    expect(safeNext('/docs/secret')).toBe('/docs/secret');
+    expect(safeNext(null)).toBe('/');
+    expect(safeNext('https://evil.test/')).toBe('/');
+    expect(safeNext('//evil.test/')).toBe('/');
+    expect(safeNext('/\\evil.test')).toBe('/');
+  });
+});
+
+describe('tx cookie sealing', () => {
+  it('round-trips and rejects a different secret or a tampered value', async () => {
+    const sealed = await seal('secret-a', { state: 's', next: '/docs/x' });
+    expect(await unseal('secret-a', sealed)).toEqual({ state: 's', next: '/docs/x' });
+    expect(await unseal('secret-b', sealed)).toBeNull();
+    expect(await unseal('secret-a', `${sealed.slice(0, -4)}AAAA`)).toBeNull();
+    expect(await unseal('secret-a', 'not-a-cookie')).toBeNull();
+  });
+});
