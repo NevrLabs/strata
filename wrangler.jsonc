@@ -1,0 +1,17 @@
+{
+  "name": "strata-wiki",
+  "main": "./src/worker.ts",
+  "compatibility_date": "2026-12-09",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "strata-wiki",
+      "database_id": "12ef3a01-01b6-4512-8d03-0189df64e9e8",
+      "migrations_dir": "migrations",
+    },
+  ],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "strata-wiki-files" }],
+  "routes": [{ "pattern": "wiki.entelechia.cloud", "custom_domain": true }],
+  "triggers": { "crons": ["*/10 * * * *"] },
+}
