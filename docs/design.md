@@ -1,6 +1,6 @@
-# Strata Wiki — Design v0.4
+# Strata Wiki — Design v0.5
 
-**Status:** v0.4. It replaces the custom renderer in v0.3 with Starlight; the classification rules from v0.3, which was reviewed in two rounds, carry over unchanged. Nothing is built yet.
+**Status:** v0.5 closes review R3 ([reviews/R3-design-v0.4.md](reviews/R3-design-v0.4.md)); see Appendix A. v0.4 replaced v0.3's custom renderer with Starlight and kept its classification rules.
 **Owner:** NevrLabs. **License:** FSL-1.1-ALv2. **Product home:** `strata.nevrlabs.com`.
 
 ## 1. What it is
@@ -13,29 +13,30 @@ Strata Wiki is a product-docs site, in the same space as Mintlify and Docusaurus
 // astro.config.mjs of an install
 export default defineConfig({
   output: 'server',
-  adapter: cloudflare(),
+  adapter: cloudflare({ workerEntryPoint: { path: 'src/worker.ts' } }),
+  prefetch: false,          // hovering a link must not render (and audit) a page
   integrations: [starlight({
     title: 'Acme Docs', logo: {...}, customCss: [...], components: {...}, locales: {...},
-    prerender: false,
+    prerender: false, disable404Route: true,
     plugins: [strata({ levels: ['Public', 'Internal', 'Confidential', 'Restricted'], idp: {...} })],
   })],
 });
 ```
 
-The install configures the look and behaviour through Starlight itself: theme, CSS, logo, component overrides, i18n, head tags, edit links, and community themes and plugins. Strata only adds what Starlight lacks: storing pages in D1, classification, sign-in, editing and sync. Strata's own UI pieces (classification badge, history, editor) are Astro components, and the install can replace them through `strata({ components })`, in the same way Starlight's overrides work.
+The install configures the look and behaviour through Starlight itself: theme, CSS, logo, component overrides, i18n, head tags, edit links, and community themes and plugins. Strata only adds what Starlight lacks: storing pages in D1, classification, sign-in, editing and sync. Strata's own UI pieces (badge, history, editor) are plain Astro components in the package. An install that wants different ones forks them; there is no second override map.
 
 ### Goals
 
-- G1. Configurable levels: `levels` is an ordered list of labels, and the first is always public. The default is four levels.
+- G1. Configurable levels: `levels` is an ordered list of 1–9 labels, and the first is always public. The default is four levels. Labels may be renamed; the list may not be reordered or shortened once pages exist (checked at startup against `MAX(level)` in D1, which fails closed).
 - G2. Edit in the browser, live on save, with no rebuild.
 - G3. Sign-in through any OIDC provider; clearance comes from claims.
-- G4. Optional one-way sync from a git repo into D1.
+- G4. Optional one-way sync from a git repo into D1, polled by cron.
 - G5. Agents read through a bearer API, at their user's clearance.
 - G6. Runs on Cloudflare Workers (Paid), D1 and R2. Nothing else.
 
 ### Non-goals (v1)
 
-Export to git, back-channel logout, MCP, compartments, approvals, comments, co-editing, WYSIWYG, multiple organisations, edge-cached HTML, and MDX in stored pages (stored pages are Markdown only).
+Export to git, push webhooks, full-text ranking (FTS5), back-channel logout, MCP, multiple locales for stored pages, compartments, approvals, comments, co-editing, WYSIWYG, multiple organisations, edge-cached HTML, and MDX in stored pages (stored pages are Markdown only).
 
 ## 2. Visibility (the only definition; `store/` implements it)
 
@@ -49,6 +50,9 @@ Export to git, back-channel logout, MCP, compartments, approvals, comments, co-e
 - **Page visible** = it is published and its **published revision's** level ≤ clearance. A reader with `page:write` also sees an unpublished page whose **head revision's** level ≤ clearance.
 - **Revision visible** = its level ≤ clearance. If it is not the published revision, the reader must also hold `page:write`.
 - **Diff visible** = both of its revisions are visible.
+- **Attachment visible** = `attachment.level ≤ clearance` **and** its page is visible.
+
+Anything not visible gets the K2 404.
 
 Lowering a page from C4 to C1 leaves its old C4 revisions at C4. History lists only the revisions the reader may see, with no "N hidden" counter.
 
@@ -61,94 +65,147 @@ flowchart LR
   W -->|SQL via store/ only| D[(D1)]
   W -->|objects| R[(R2 attachments)]
   W -->|OIDC| I[IdP]
-  G[GitHub App] -->|push webhook| W
+  W -->|cron: read tree| G[GitHub App API]
 ```
 
 What the Strata plugin adds to the Starlight project (through `addIntegration`, which injects routes and middleware):
 
 | Piece | How |
 |---|---|
-| Page route | A catch-all `[...slug]` route that loads the page through `store/` and renders `<StarlightPage frontmatter sidebar headings>` with the HTML from §4. Starlight then draws the layout, sidebar, table of contents, prev/next links and theme. |
-| Sidebar | Built for each request from the pages this reader can see, and passed through `StarlightPage`'s `sidebar` prop. |
-| Search | Overrides Starlight's `Search` component with a dialog that calls `/_strata/search`, backed by D1 FTS5 with visibility applied. Pagefind is not used because it needs prerendering. |
-| Middleware | Builds the `Reader`; sets the §7 headers on every response. |
-| Strata routes | `/_strata/login`, `/_strata/callback`, `/_strata/logout`, `/_strata/edit/*`, `/_strata/history/*`, `/_strata/search`, `/_strata/files/*`, `/_strata/api/*`, `/_strata/webhook/github`, `/_strata/admin/*`. Using one prefix means no clash with page paths or with any `/auth/*` an IdP reserves. |
-| Cron | A scheduled handler runs the git reconcile (§6) every 10 minutes. |
+| Page route | `docs/[...slug]`, injected by the plugin's Astro integration. Starlight always injects its own `[...slug]`, and an identical pattern would lose the tie; a static first segment wins by Astro's route priority. `/` redirects to `/docs/`. The route loads the page through `store/` and renders `<StarlightPage frontmatter sidebar headings>` with the HTML from the renderer. Starlight then draws the layout, sidebar, table of contents, prev/next links and theme. The install sets `disable404Route: true`, so every 404 comes from Strata's one renderer (K2). |
+| Sidebar | Built for each request from the pages this reader can see, and passed through `StarlightPage`'s `sidebar` prop. Each path segment is a group labelled by its index page's title (or the segment name). A page with children is the group's first link. Siblings are sorted by `order`, then `title`. Prev/next follow the same order. |
+| Search | Overrides Starlight's `Search` component with a dialog that calls `/_strata/search`: `LIKE` over the published revision's title and body, with the visibility rule in the same SQL, `LIMIT 20`. The input is bound as a parameter with `%` and `_` escaped. Pagefind is not used because it needs prerendering. FTS5 can come later if ranking matters. |
+| Middleware | Registered with the plugin's `addRouteMiddleware` and Astro middleware. Builds the `Reader` and sets the §8 headers on every response. |
+| Strata routes | `/_strata/login`, `/_strata/callback`, `/_strata/logout`, `/_strata/edit/*`, `/_strata/history/*`, `/_strata/search`, `/_strata/files/*`, `/_strata/api/*`, `/_strata/admin/*`. Using one prefix means no clash with page paths or with any `/auth/*` an IdP reserves. |
+| Cron | The adapter does not export `scheduled`. The install ships `src/worker.ts`, which exports `fetch` (Astro's handler) and `scheduled` (the git reconcile, §6), with `triggers.crons: ["*/10 * * * *"]` in `wrangler.jsonc`. |
 
-- **Rendering.** Stored Markdown is rendered with `markdown-it`, with `html:false`, heading anchors and a link-scheme allowlist, wrapped in Starlight's `sl-markdown-content` styles. Mermaid renders in the browser with `securityLevel: 'strict'`. Astro's own Markdown pipeline is not used, because it passes raw HTML through.
+- **Rendering.** Stored Markdown is rendered with `markdown-it` (`html:false`, `linkify:false`, tables and strikethrough on) plus one anchor plugin. The slugger that writes heading ids also produces `StarlightPage`'s `headings`, so the table of contents matches. Links allow http, https, mailto and relative only. Output is wrapped in Starlight's `sl-markdown-content` styles. Mermaid renders in the browser with `securityLevel: 'strict'`. Astro's own Markdown pipeline is not used, because it passes raw HTML through.
 - **No edge caching** of HTML or API responses: they are sent with `Cache-Control: private, no-store`. Only hashed static assets are cached.
-- **P0 spike risks.** The P0 spike settles four things: whether the injected catch-all clashes with Starlight's own `[...slug]` route (one fallback is an empty `docs` collection; another is serving pages under a configurable base), whether `StarlightPage` works with `prerender: false` on the Workers adapter, whether the Worker fits the size limit, and whether `Search` can be overridden cleanly.
+- **No sitemap.** The template sets no `site`, so Starlight adds no build-time sitemap, which couldn't see D1 pages anyway.
+- **Single locale.** Stored pages carry no locale in v1. Starlight's `locales` still translates the UI chrome.
+- **P0 spike risks.** The P0 spike settles four things: that `/docs/*` is served by Strata's route (prove it with a request, not by reading the manifest), that `StarlightPage` works with `prerender: false` on the Workers adapter, that the Worker fits the size limit with Expressive Code included, and that the theme toggle still works under the §8 CSP.
 
 ## 4. Data model (D1)
 
 | Table | Key columns | Notes |
 |---|---|---|
-| `pages` | `id, path UNIQUE, title, order, status(draft\|published\|archived), source(web\|repo), origin_repo, origin_path, origin_blob_sha, head_revision_id, published_revision_id, updated_at` | The sidebar tree is built from `path` segments plus `order`. |
-| `revisions` | `id, page_id, base_revision_id, body_md, title, level, author_sub, author_name, created_at` | Never changed once written. `UNIQUE(page_id, base_revision_id)`. Body ≤ 1 MB. |
-| `page_fts` | FTS5(`title, body`), `rowid = pages.id` | Holds published revisions only. It can always be rebuilt. |
+| `pages` | `id INTEGER PRIMARY KEY, path UNIQUE, title, order, status(draft\|published\|archived), source(web\|repo), origin_repo, origin_path, origin_blob_sha, head_revision_id, published_revision_id, updated_at` | `title` caches the published revision's title. It is written in the publish batch, so the sidebar never needs a join. |
+| `revisions` | `id INTEGER PRIMARY KEY, page_id, base_revision_id, body_md, title, level, author_sub, author_name, created_at` | Never changed once written. `UNIQUE(page_id, base_revision_id)`. A body over 1 MB is rejected, never truncated. |
 | `attachments` | `id, page_id, r2_key, sniffed_type, bytes, sha256, level` | `level` is fixed at upload: the level of the page's head revision at that moment. |
-| `sessions` | `id_hash, sub, clearance, perms_json, refresh_enc, id_token_enc, access_exp, refresh_lock_until, expires_at` | The cookie holds 256 random bits; the table holds their SHA-256. |
+| `sessions` | `id_hash, sub, clearance, perms_json, refresh_enc, id_token_enc, access_exp, refresh_lock_until, expires_at` | The cookie holds 256 random bits; the table holds their SHA-256. `expires_at` = min(30 days idle, sign-in + 90 days). |
 | `audit` | `id, at, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json` | Append-only; the code has no update or delete path. |
-| `sync_sources` | `id, repo, branch, glob, path_prefix, last_applied_sha` | |
-| `sync_deliveries` | `delivery_id PK, at` | Deduplicates webhook deliveries. |
+| `sync_sources` | `id, repo, branch, glob, path_prefix, last_applied_sha, cursor` | `cursor` lets a capped run resume (§6). |
 
 ## 5. Identity and clearance
 
 - **Browser sign-in (BFF).** Authorization code with PKCE S256, `state` and `nonce`, held in a 10-minute AES-GCM `__Host-strata-tx` cookie. The callback verifies the ID token with `jose`, maps clearance, creates a session, and sets `__Host-strata` (`HttpOnly; Secure; SameSite=Lax; Path=/`). `next` must be a same-origin path.
 - **Refresh.** On the first request after `access_exp`, Strata refreshes the token and recomputes clearance. This is how revocations take effect, within one access-token lifetime. Only one refresh runs per session: a single-flight promise inside the isolate, and a D1 `refresh_lock_until` compare-and-swap across isolates. On `invalid_grant`, Strata reads the row again before deleting the session. A refresh that genuinely fails deletes the session, and the reader drops to level 1.
 - **Logout.** Delete the session, revoke the refresh token (RFC 7009), then do RP-initiated logout with `id_token_hint`.
-- **Bearer tokens (agents).** Verified with `jose`: allowed `alg` equal to the JWK's `alg`, `kid`, exact `iss`, own `aud`, `exp`/`nbf` within 30 s, `typ`, and the IdP profile's extra checks (configured `requiredClaims`/`rejectClaims`, for example `act`, `cnf` and unknown `nv_crit`). Before verifying, the header and payload are parsed strictly: duplicate JSON members, `null` or wrong-type claims, and non-integer literals in integer claims are all rejected. Machine (`client_credentials`) tokens are rejected. The agent's clearance is its user's clearance, capped by `agentMaxLevel` (default: one below the top level).
-- **Clearance mapping** (`strata({ idp: { mapping } })`):
-  - `claim-values`: one claim (a string or an array, such as `groups`) mapped value → level and value → permission.
-  - `org-permissions`: reads the `orgs[]` entries for the configured org id. Each entry is evaluated on its own, and an overflow list is fetched once per refresh.
-  - Either way, clearance is the highest level any mapped value grants. No match means level 1. An overflow that can't be resolved shows "ask for access", never a silent level 1.
+- **Bearer tokens (agents).** Verified with `jose`: allowed `alg` equal to the JWK's `alg`, `kid`, exact `iss`, own `aud`, `exp`/`nbf` within 30 s, and `typ`. Tokens carrying `act` or `cnf`, or a `nv_crit` naming anything, are rejected. Before verifying, the header and payload are parsed strictly: duplicate JSON members, `null` or wrong-type claims, and non-integer literals in integer claims are all rejected. Machine (`client_credentials`) tokens are rejected. The agent's clearance is its user's clearance, capped one level below the top (an install with one or two levels caps at level 1).
+- **Clearance mapping.** One mechanism: one claim whose values map to levels and permissions.
+
+  ```js
+  idp: {
+    issuer: 'https://auth.example.com', clientId: env.OIDC_CLIENT_ID, scopes: ['openid','profile','email','offline_access'],
+    claim: 'groups',               // value may be a string, an array, or an object (keys are used)
+    levels: { 'docs-internal': 2, 'docs-confidential': 3, 'docs-restricted': 4 },
+    perms:  { 'docs-writers': ['page:write'], 'docs-admins': ['page:write','page:classify','space:manage'] },
+  }
+  ```
+
+  Clearance is the highest level any value grants. No match means level 1. A preset is a function returning this object, for example `zitadel({ projectId })` for Zitadel's role claim. IdPs with nested org claims get a preset that flattens them, not a second mapping engine.
 - **Permissions:** `page:write`, `page:classify`, `space:manage`. The IdP grants them through the same mapping.
 
 ## 6. Writing
 
 - **Editor.** `/_strata/edit/<path>` shows the Markdown source with a live preview through the same `markdown-it` setup. Frontmatter fields: `title`, `level`, `order`, `description`.
-- **Save.** One D1 `batch()`: insert the revision with `base_revision_id` = the client's base, then `UPDATE pages SET head_revision_id=? WHERE id=? AND head_revision_id IS ?`. If the update matches no row or the UNIQUE constraint fails, the batch rolls back and the client gets **409** with a diff. `IS` makes a page's first save safe too. Publishing is the same compare-and-swap on `published_revision_id`, and it rewrites that page's FTS row in the same batch.
+- **Save.** One D1 `batch()`: insert the revision with `base_revision_id` = the client's base, then `UPDATE pages SET head_revision_id=? WHERE id=? AND head_revision_id IS ?`. If the update matches no row or the UNIQUE constraint fails, the batch rolls back and the client gets **409** with a diff. `IS` makes a page's first save safe too. **Publishing** needs `page:write`, and the revision's level must be ≤ the publisher's clearance. It is the same compare-and-swap on `published_revision_id`, and it writes `pages.title` in the same batch.
 - **Classification.** A save needs the revision's level ≤ the writer's clearance. A level change needs `page:classify` and a clearance ≥ max(old, new), and it is audited. **Lowering** a level forces a token refresh and a recheck first. If the IdP has a live decision endpoint, Strata asks it, and an outage means deny. Lowering to level 1 asks the user to confirm. A new page without a level gets the top level.
-- **Git sync in.** A GitHub App `push` webhook is checked with HMAC-SHA256 (constant time) and its installation id. The delivery id goes into `sync_deliveries`, so a redelivery does nothing, and the webhook triggers a reconcile through `ctx.waitUntil`. **Reconcile** reads the branch's current head and its tree, compares blob SHAs with `origin_blob_sha`, upserts changed files, archives removed ones and sets `last_applied_sha`. The 10-minute cron runs the same reconcile, so it is also the retry; no queue is needed. Reconcile never overwrites a `web` page (the file is skipped and audited). `repo` pages are read-only on the web, and a missing `level` in frontmatter means the top level.
-- **Operator routes.** `/_strata/admin/import` (Markdown staged in R2, ≤ 50 revisions per batch) and `/_strata/admin/fts-rebuild`. They take a Bearer `OPERATOR_TOKEN`, compared in constant time; when the secret is unset they answer 404. From P2 on they also accept `space:manage`. Every call is audited.
+- **Git sync in (cron only).** Every 10 minutes, for each `sync_source`: read the branch's current head and its tree (GitHub App installation token), compare blob SHAs with `origin_blob_sha`, upsert at most 50 changed files, then archive removed ones. A run that hits the cap saves `cursor` and leaves `last_applied_sha` alone; the next tick resumes. Only a run that finishes the tree sets `last_applied_sha` and clears `cursor`. Reconcile never overwrites a `web` page (the file is skipped and audited, K14). `repo` pages are read-only on the web, and a missing `level` in frontmatter means the top level.
+- **Operator route.** `/_strata/admin/import` (Markdown staged in R2, ≤ 50 revisions per batch). It takes a Bearer `OPERATOR_TOKEN`, compared in constant time, and answers 404 when the secret is unset or wrong (K15). From P2 on it also accepts `space:manage`. Every call is audited.
 
-## 7. Rules and controls
+## 7. Controls
 
-| ID | Rule or threat | Control | Verified by (phase) |
+| ID | Threat | Control | Verified by (phase) |
 |---|---|---|---|
-| K1 | A query skips visibility | All D1 access goes through `store/`, and every function there takes a `Reader`. Lint forbids `env.DB`, `.prepare(`, `.batch(` and `.exec(` outside `store/`. | Lint in CI (P1) |
-| K2 | Existence leak | Anything not visible gets a 404 byte-identical to a missing one (status, headers, body, `<head>`, `HEAD`, JSON), and it writes nothing. Paths are canonicalised before the lookup. | Contract test (P1) |
-| K3 | Leak through nav or search | Sidebar, search, prev/next and links come from the same `store/` queries. A link to a page the reader can't see renders as plain text. FTS applies visibility in SQL before `snippet()`. | Seeded top-level terms are never returned (P1) |
-| K4 | XSS | `html:false`, the scheme allowlist, strict Mermaid, CSP `default-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'`, `nosniff`, `Referrer-Policy: no-referrer` | Hostile corpus (P1) |
+| K1 | A query skips visibility | All D1 access goes through `src/store/`, and every function there takes a `Reader`. The one exception is `src/auth/sessions.ts`, which looks up a session by hash before any Reader exists, and touches only `sessions`. Lint (tests included) forbids, outside those paths: `env.DB`, `env['DB']`, `.prepare(`, `.batch(`, `.exec(`, `.withSession(`, and importing `env` from `cloudflare:workers`. | Lint in CI (P1) |
+| K2 | Existence leak | Anything not visible (page, revision, diff, attachment, API object) gets a 404 byte-identical to a missing one: status, headers, body, `<head>`, `HEAD`, JSON. It writes nothing. Paths are canonicalised by rewriting alone, before any lookup. One Strata renderer makes every 404. | Contract test over all five object kinds (P1) |
+| K3 | Leak through nav or search | Sidebar, search, prev/next and links come from the same `store/` queries. A link to a page the reader can't see renders as plain text. Search applies visibility in SQL, and snippets come only from rows that pass. | Seeded top-level terms are never returned; `"`, `%` and `_` in queries return 200 (P1) |
+| K4 | XSS | `html:false`, the scheme allowlist, Mermaid `securityLevel: 'strict'` with its default `secure` list, §8 headers | Hostile corpus, including Mermaid `click … javascript:` and `%%{init}%%` (P1) |
 | K5 | Cached leak | `private, no-store` on everything except hashed assets | Deployed check: anonymous GET, raise the level, GET again → 404 (P1) |
 | K6 | Revoked access lingers | Refresh-time recompute, single-flight refresh | 5 parallel requests at expiry → 1 token call (P2) |
-| K7 | Agent over-reach | `agentMaxLevel`; machine tokens rejected; the bearer API ignores cookies | Tests (P5) |
-| K8 | Forged or replayed webhook | HMAC, installation id, `sync_deliveries` PK | Tests (P4) |
-| K9 | Session theft or CSRF | `__Host-` cookies, hashed session id, Origin check on every POST (except the webhook and admin, which have their own checks) | Tests (P2) |
-| K10 | Lost update | `IS ?` compare-and-swap plus UNIQUE | Concurrent saves, including a first save and a first publish → one 200, one 409 (P3) |
-| K11 | Attachment XSS | Type sniffed at upload. png, jpeg, gif, webp and pdf are served inline; everything else is `attachment`. All get `CSP: sandbox` and `nosniff`. | An html or svg upload never renders inline (P1) |
-| K12 | Forged or malformed token | §5 bearer checks and strict parsing | Table-driven tests, plus the IdP's conformance vectors where they exist (P2) |
-| K13 | Audit gaps or tampering | Level changes, publish, archive and operator calls are audited; reads of the top level are audited after the response (`ctx.waitUntil`) | Static test, plus one row per top-level view (P1/P3) |
+| K7 | Agent over-reach | Agent cap; machine tokens rejected; the bearer API ignores cookies | Tests (P3) |
+| K8 | Session theft or CSRF | `__Host-` cookies, hashed session id, Origin check on every POST except `/_strata/admin/*` (bearer only) | Tests (P2) |
+| K9 | Lost update | `IS ?` compare-and-swap plus UNIQUE | Concurrent saves, including a first save and a first publish → one 200, one 409 (P3) |
+| K10 | Attachment XSS | Type sniffed at upload. png, jpeg, gif, webp and pdf are served inline; everything else is `attachment`. All get `Content-Security-Policy: sandbox; default-src 'none'` and `nosniff`. | An html or svg upload never renders inline (P1) |
+| K11 | Forged or malformed token | §5 bearer checks and strict parsing | Table: bad `typ`; `alg` not allowed; `alg` ≠ JWK `alg`; unknown `kid`; bad signature; wrong `iss`; `aud` miss; `exp`/`nbf` at ±30 s; `act`; `cnf`; any `nv_crit`; duplicate JSON member; `01` / `1.0` / `1e3` integers; null or wrong-type claim (P2) |
+| K12 | Audit gaps or tampering | Level changes, publish, archive, sync conflicts and operator calls are audited. Reads of the top level are audited after the response (`ctx.waitUntil`). The code has no update or delete path on `audit`. | Static test; one row per top-level view, none per lower view (P1/P3) |
+| K13 | Attachment outlives its page | The attachment rule in §2 | Level-2 attachment on a page raised to level 4 or archived → K2 404 for a level-2 reader (P1) |
+| K14 | Sync clobbers web content | Reconcile skips `source=web` paths and audits `sync_conflict` | Test (P4) |
+| K15 | Unauthenticated operator write | `OPERATOR_TOKEN` compared in constant time; 404 when unset or wrong | Unset → 404; wrong → 404; nothing written (P1) |
 
-## 8. Operations
+## 8. Response headers
+
+One header block, set by the middleware on every Worker response:
+
+`Content-Security-Policy: default-src 'self'; script-src 'self' <hashes>; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: private, no-store`.
+
+`<hashes>` are the SHA-256 hashes of the inline scripts Starlight emits (its theme script), which Astro's `security.csp` computes at build time. The policy goes in a response header, not a `<meta>` tag, because `frame-ancestors` is ignored in `<meta>`. Static assets get the same CSP and `nosniff` through `public/_headers`. Attachments get the stricter K10 policy instead.
+
+## 9. Operations
 
 - If D1 fails, Strata answers 503 and never falls back to a less-filtered path. If the IdP is down, sign-in and refresh return 503, and existing sessions keep working until `access_exp`. If R2 fails, attachments return 503 and pages still render.
-- **Backup.** D1 Time Travel (30 days). An export runs without `page_fts`, which is rebuilt afterwards through `/_strata/admin/fts-rebuild`. The restore is rehearsed once as a P1 gate.
+- **Backup.** D1 Time Travel (30 days). `wrangler d1 export` works as-is, because there are no virtual tables. The restore is rehearsed once as a P1 gate.
 
-## 9. Delivery
+## 10. Delivery
 
 | Phase | Scope | Gate |
 |---|---|---|
-| P0 Spike | Astro 6 + Starlight `prerender:false` on Workers; the plugin injects a catch-all that renders one D1 row through `StarlightPage` with a per-request sidebar; `Search` overridden | Deployed preview renders the D1 page in the Starlight layout; route clash settled; Worker size recorded |
-| P1 Read path | Schema, `store/`, rendering, sidebar, FTS search, attachments, operator routes, headers, backup rehearsal | K1–K5, K11, K13; level-1 pages are served without sign-in |
-| P2 Identity | BFF sign-in, both mappings, sessions, refresh, logout, bearer verification | K6, K9, K12; real sign-in against the first install's IdP |
-| P3 Writing | Editor, revisions, compare-and-swap, publish, classification, history and diff, audit | K10, K13 |
-| P4 Git sync | GitHub App, webhook, reconcile, cron | K8; a real repo's `docs/` lands at the correct levels |
-| P5 Agent API | `/_strata/api/pages/*` (raw Markdown) and `/_strata/api/search`, bearer only | K7 |
-| P6 First install | A private install repo for the first customer | Owner approval |
+| P0 Spike | Astro + Starlight `prerender:false` on Workers; `docs/[...slug]` renders one D1 row through `StarlightPage` with a per-request sidebar; custom Worker entrypoint with cron; `Search` overridden; CI and deploy workflows | `/docs/` on the deployed preview is served by Strata; Worker size recorded with Expressive Code; theme toggle works under the §8 CSP |
+| P1 Read path | Schema, `store/`, rendering, sidebar, search, attachments, operator import, headers, backup rehearsal | K1–K5, K10, K12, K13, K15; level-1 pages are served without sign-in |
+| P2 Identity | BFF sign-in, the claim mapping and the Zitadel preset, sessions, refresh, logout, bearer verification | K6, K8, K11; real sign-in against the first install's IdP |
+| P3 Writing + agent API | Editor, revisions, compare-and-swap, publish, classification, history and diff, audit; `/_strata/api/pages/*` and `/_strata/api/search` for bearer tokens | K7, K9, K12 |
+| P4 Git sync | Cron reconcile with cap and cursor | K14; a real repo's `docs/` tree, larger than one run's cap, converges at the correct levels |
+| P5 First install | A private install repo for the first customer | Owner approval |
 
 Each phase is reviewed by an agent from a different model family before merge.
 
-## 10. Later
+## 11. Later
 
-Export to git, back-channel logout, MCP, compartments (`level ≤ clearance AND compartments ⊆ reader.compartments`; only `Reader` and `store/` change), approvals, comments, a Node/Postgres runtime behind `store/`, and build-time Starlight pages for level 1 mixed with D1 pages.
+Export to git, push webhooks (the cron is enough until someone needs faster sync), FTS5 ranking, back-channel logout, MCP, compartments (`level ≤ clearance AND compartments ⊆ reader.compartments`; only `Reader` and `store/` change), approvals, comments, multiple locales for stored pages, a Node/Postgres runtime behind `store/`, and build-time Starlight pages for level 1 mixed with D1 pages.
+
+## Appendix A. R3 closure map
+
+| Finding | Closed by |
+|---|---|
+| B1 route tie | §3 Page route: `docs/[...slug]`, `disable404Route`; P0 gate proves it with a request |
+| B2 attachment rule | §2 Attachment visible; K13; K2 covers attachments |
+| M1 K15 dropped | K14 restored, with its P4 gate |
+| M2 K17 dropped | K15 restored, with its P1 gate |
+| M3 integer ids | §4 `INTEGER PRIMARY KEY`; FTS5 dropped, so nothing else depends on the rowid |
+| M4 CSP vs theme script | §8: header carries Astro's script hashes; P0 gate checks the theme toggle |
+| M5 cron entrypoint | §3 Cron: `src/worker.ts` plus `triggers.crons` |
+| M6 publish permission | §6 Publishing |
+| M7 K1 lint and session exception | K1 |
+| M8 title authority | §4 `pages.title` is a cache written at publish |
+| M9 unbounded reconcile | §6 cap of 50 plus `cursor`; P4 gate |
+| m1 search escaping | §3 Search, K3 |
+| m2 token test table | K11 |
+| m3 one header block | §8 |
+| m4 `expires_at` | §4 sessions |
+| m5 sidebar derivation | §3 Sidebar |
+| m6 renderer plugins and slugger | §3 Rendering |
+| m7 mapping config | §5 code block |
+| m8 level reordering, single level | G1; §5 agent cap |
+| m9 sitemap | §3 No sitemap |
+| m10 locale | §3 Single locale; §1 non-goals |
+| m11 404 producer | §3 Page route, K2 |
+| m12 reject not truncate | §4 revisions |
+| m13 prefetch | §1 config `prefetch: false` |
+| m14 P0 spike list | §3 P0 spike risks, §10 P0 gate |
+| C1 FTS5 → LIKE | Taken |
+| C2 drop webhook | Taken |
+| C3 `strata({components})` | Taken |
+| C4 constant knobs | Taken: agent cap and claim rejections are constants |
+| C5 fold P5 into P3 | Taken |
+| C6 one mapping plus presets | Taken |
