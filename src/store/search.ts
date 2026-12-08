@@ -1,0 +1,32 @@
+import { env } from 'cloudflare:workers';
+
+import type { Reader, SearchHit } from './types';
+
+export const SEARCH_LIMIT = 20;
+
+/** K3: `%`, `_` and the escape character itself become literals. */
+const escapeLike = (query: string): string => query.replace(/[\\%_]/g, (char) => '\\' + char);
+
+/**
+ * §3: `LIKE` over the published revision's title and body, with the visibility
+ * rule in the same SQL, so a snippet can only come from a row the reader may see.
+ */
+export async function searchPages(reader: Reader, query: string): Promise<SearchHit[]> {
+  const pattern = `%${escapeLike(query)}%`;
+  const { results } = await env.DB.prepare(
+    `SELECT p.path,
+            r.title,
+            substr(r.body_md, max(1, instr(lower(r.body_md), lower(?)) - 40), 160) AS snippet
+     FROM pages p
+     JOIN revisions r ON r.id = p.published_revision_id
+     WHERE p.status = 'published'
+       AND r.level <= ?
+       AND (r.title LIKE ? ESCAPE '\\' OR r.body_md LIKE ? ESCAPE '\\')
+     ORDER BY p."order", r.title
+     LIMIT ${SEARCH_LIMIT}`,
+  )
+    .bind(query, reader.clearance, pattern, pattern)
+    .all<SearchHit>();
+
+  return results.map((hit) => ({ ...hit, snippet: hit.snippet.replace(/\s+/g, ' ').trim() }));
+}
