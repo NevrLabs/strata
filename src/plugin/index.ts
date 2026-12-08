@@ -1,0 +1,44 @@
+import type { StarlightPlugin } from '@astrojs/starlight/types';
+
+export interface StrataOptions {
+  /** Ordered classification labels; the first is public. 1–9 entries. */
+  levels?: string[];
+}
+
+const ROUTES = new URL('./routes/', import.meta.url);
+
+const route = (file: string) => new URL(file, ROUTES).pathname;
+
+/**
+ * Strata: pages from D1, rendered through Starlight's layout.
+ *
+ * The page route lives under /docs/ because Starlight always injects its own
+ * `[...slug]` and an identical pattern would lose the tie. See docs/decisions/0001-routing.md.
+ */
+export function strata({ levels = ['Public', 'Internal', 'Confidential', 'Restricted'] }: StrataOptions = {}): StarlightPlugin {
+  if (levels.length < 1 || levels.length > 9) {
+    throw new Error('strata: `levels` must have 1–9 labels');
+  }
+
+  return {
+    name: 'strata',
+    hooks: {
+      'config:setup'({ addIntegration, config, logger }) {
+        if (config.prerender !== false) {
+          logger.warn('Strata needs `prerender: false` in the Starlight config.');
+        }
+        addIntegration({
+          name: 'strata-routes',
+          hooks: {
+            'astro:config:setup': ({ injectRoute }) => {
+              injectRoute({ pattern: '/docs/[...slug]', entrypoint: route('Page.astro') });
+              // One 404 renderer (K2). Starlight's own 404 route is disabled by the install.
+              injectRoute({ pattern: '/404', entrypoint: route('NotFound.astro') });
+              injectRoute({ pattern: '/_strata/search', entrypoint: route('search.ts') });
+            },
+          },
+        });
+      },
+    },
+  };
+}

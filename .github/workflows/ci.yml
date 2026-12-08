@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # No lockfile is committed yet (the build gate is CI); freeze it once one exists.
+      - run: pnpm install --no-frozen-lockfile
+
+      - name: Generate Worker types
+        run: pnpm types
+
+      - name: Typecheck
+        run: pnpm check
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+      - name: Apply migrations to local D1
+        run: pnpm exec wrangler d1 migrations apply strata-wiki --local
+
+      - name: Smoke test the built Worker
+        run: |
+          set -o pipefail
+          bash scripts/smoke.sh | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Worker bundle size
+        run: |
+          if pnpm exec wrangler deploy --dry-run --outdir=.worker-snapshot 2>&1 | tee deploy.log; then :; fi
+          size=$(grep -oE 'Total Upload: [0-9.]+ [KMG]iB' deploy.log | tail -1)
+          if [ -z "$size" ]; then
+            size="dry-run unavailable; dist $(du -sh dist | cut -f1); largest $(find dist -type f -printf '%s %p\n' | sort -rn | head -1)"
+          fi
+          {
+            echo "### Worker bundle (Expressive Code included)"
+            echo ""
+            echo "- $size"
+            echo "- build: $(grep -oE 'built in [0-9.]+s' deploy.log | tail -1)"
+          } >> "$GITHUB_STEP_SUMMARY"

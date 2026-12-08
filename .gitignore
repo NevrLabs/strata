@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.astro/
+.wrangler/
+.worker-snapshot/
+worker-configuration.d.ts
+.dev.vars
+preview.log
+page.html
+body404.html
+deploy.log
