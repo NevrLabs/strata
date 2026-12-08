@@ -32,6 +32,12 @@ jobs:
       - name: Typecheck
         run: pnpm check
 
+      - name: Lint (K1)
+        run: pnpm lint
+
+      - name: Control guards (K1 in .astro, the K1 fixture, K12 audit)
+        run: pnpm guards
+
       - name: Unit tests
         run: pnpm test
 

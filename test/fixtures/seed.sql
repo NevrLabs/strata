@@ -1,0 +1,29 @@
+-- Smoke fixtures for scripts/smoke.sh, applied to the local D1 before preview.
+-- Not a migration: this never runs against a deployed database.
+INSERT INTO pages (id, path, title, "order", status, source) VALUES
+  (100, '/public', 'Public notes', 1, 'published', 'web'),
+  (101, '/internal', 'Internal notes', 2, 'published', 'web'),
+  (102, '/secret', 'Secret notes', 3, 'published', 'web');
+
+INSERT INTO revisions (id, page_id, base_revision_id, body_md, title, level, author_sub, author_name) VALUES
+  (100, 100, NULL, '# Public notes
+
+The needle is here. A [link to internal](/internal) and a [link to nothing](/nothing-here).
+', 'Public notes', 1, 'system', 'Strata'),
+  (101, 101, NULL, '# Internal notes
+
+Internal needle body.
+', 'Internal notes', 2, 'system', 'Strata'),
+  (102, 102, NULL, '# Secret notes
+
+Secret needle body.
+', 'Secret notes', 4, 'system', 'Strata');
+
+UPDATE pages SET head_revision_id = 100, published_revision_id = 100 WHERE id = 100;
+UPDATE pages SET head_revision_id = 101, published_revision_id = 101 WHERE id = 101;
+UPDATE pages SET head_revision_id = 102, published_revision_id = 102 WHERE id = 102;
+
+INSERT INTO attachments (id, page_id, r2_key, sniffed_type, bytes, sha256, level) VALUES
+  (100, 100, 'seed/logo.png', 'image/png', 8, 'png-sha', 1),
+  (101, 100, 'seed/hostile.html', 'text/html', 8, 'html-sha', 1),
+  (102, 102, 'seed/secret.png', 'image/png', 8, 'secret-sha', 4);
