@@ -1,0 +1,20 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+
+import { renderMarkdown } from '../../render/markdown';
+import { getPage, listPages } from '../../store/pages';
+import { buildSidebar } from '../../store/sidebar';
+
+const slug = Astro.params.slug ?? '';
+const path = '/' + slug.split('/').filter(Boolean).join('/');
+const page = await getPage(Astro.locals.reader, path);
+
+if (!page) return Astro.rewrite('/404');
+
+const sidebar = buildSidebar(await listPages(Astro.locals.reader));
+const html = renderMarkdown(page.body_md);
+---
+
+<StarlightPage frontmatter={{ title: page.title }} sidebar={sidebar}>
+  <Fragment set:html={html} />
+</StarlightPage>

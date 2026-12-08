@@ -1,0 +1,14 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+
+import { listPages } from '../../store/pages';
+import { buildSidebar } from '../../store/sidebar';
+
+Astro.response.status = 404;
+
+const sidebar = buildSidebar(await listPages(Astro.locals.reader));
+---
+
+<StarlightPage frontmatter={{ title: 'Not found' }} sidebar={sidebar}>
+  <p>This page could not be found.</p>
+</StarlightPage>

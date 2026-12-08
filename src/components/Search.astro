@@ -1,0 +1,125 @@
+---
+// Starlight Search override. P0: the endpoint returns [] until P1 adds the LIKE query.
+---
+
+<site-search>
+  <button data-open-modal aria-label="Search" aria-keyshortcuts="Control+K">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <circle cx="11" cy="11" r="7"></circle>
+      <path d="m20 20-3.5-3.5"></path>
+    </svg>
+    <span class="sl-hidden md:sl-block" aria-hidden="true">Search</span>
+  </button>
+
+  <dialog aria-label="Search">
+    <div class="frame">
+      <input type="search" placeholder="Search" autocomplete="off" aria-label="Search" />
+      <ul data-results></ul>
+    </div>
+  </dialog>
+</site-search>
+
+<script>
+  interface Hit {
+    title: string;
+    path: string;
+  }
+
+  class StrataSearch extends HTMLElement {
+    constructor() {
+      super();
+      const button = this.querySelector('button');
+      const dialog = this.querySelector('dialog');
+      const input = this.querySelector('input');
+      const list = this.querySelector<HTMLUListElement>('[data-results]');
+      if (!button || !dialog || !input || !list) return;
+
+      button.addEventListener('click', () => {
+        dialog.showModal();
+        input.focus();
+      });
+      window.addEventListener('keydown', (event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key === 'k') {
+          event.preventDefault();
+          dialog.open ? dialog.close() : dialog.showModal();
+        }
+      });
+
+      let seq = 0;
+      input.addEventListener('input', async () => {
+        const query = input.value.trim();
+        const mine = ++seq;
+        list.replaceChildren();
+        if (!query) return;
+
+        const response = await fetch('/_strata/search?q=' + encodeURIComponent(query));
+        const hits = (await response.json()) as Hit[];
+        if (mine !== seq) return;
+
+        for (const hit of hits) {
+          const item = document.createElement('li');
+          const link = document.createElement('a');
+          link.href = hit.path;
+          link.textContent = hit.title;
+          item.append(link);
+          list.append(item);
+        }
+      });
+    }
+  }
+
+  customElements.define('site-search', StrataSearch);
+</script>
+
+<style>
+  site-search {
+    display: contents;
+  }
+  button[data-open-modal] {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.5rem;
+    padding: 0.375rem 0.75rem;
+    background-color: var(--sl-color-black);
+    color: var(--sl-color-gray-2);
+    font-size: var(--sl-text-sm);
+    cursor: pointer;
+  }
+  dialog {
+    width: 100%;
+    max-width: 40rem;
+    margin: 4rem auto auto;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.5rem;
+    background-color: var(--sl-color-gray-6);
+    color: var(--sl-color-white);
+  }
+  .frame {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    padding: 1.5rem;
+  }
+  input {
+    width: 100%;
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.375rem;
+    border: 1px solid var(--sl-color-gray-5);
+    background: var(--sl-color-black);
+    color: inherit;
+    font: inherit;
+  }
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  li + li {
+    margin-top: 0.5rem;
+  }
+  a {
+    color: var(--sl-color-text-accent);
+  }
+</style>
