@@ -30,6 +30,18 @@ export default [
   },
   ...tseslint.configs.recommended,
   {
+    // `_event`-style unused parameters are the Workers signature convention.
+    rules: {
+      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
+    },
+  },
+  {
+    // Astro and the Workers test pool both hand types over through a
+    // triple-slash reference; there is no import form for them.
+    files: ['**/*.d.ts'],
+    rules: { '@typescript-eslint/triple-slash-reference': 'off' },
+  },
+  {
     // ESLint cannot parse `.astro`; `scripts/guards.mjs` scans those frontmatter
     // blocks for the same K1 patterns.
     files: ['src/**/*.ts', 'scripts/**/*.mjs', '*.mjs', '*.ts'],
