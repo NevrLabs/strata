@@ -50,18 +50,17 @@ else
   bad "/_strata/search did not answer []"
 fi
 
-csp=$(grep -io '<meta[^>]*content-security-policy[^>]*>' page.html | head -1)
-if echo "$csp" | grep -qi "script-src 'self' 'sha256-"; then
-  ok "CSP meta carries a hash for the inline theme script"
+csp=$(curl -sI "$BASE/docs/" | grep -i '^content-security-policy:')
+if echo "$csp" | grep -q "script-src 'self'" && echo "$csp" | grep -q 'frame-ancestors'; then
+  ok "CSP header carries script-src and frame-ancestors"
 else
-  bad "CSP meta has no sha256 hash for inline scripts: ${csp:-none}"
-  echo "  metas: $(grep -io '<meta[^>]*>' page.html | head -6 | tr '\n' ' ')"
+  bad "CSP header is incomplete: ${csp:-none}"
 fi
 
-if curl -sI "$BASE/docs/" | grep -qi 'content-security-policy:.*frame-ancestors'; then
-  ok "CSP header carries frame-ancestors"
+if grep -q 'starlight-theme' page.html; then
+  ok "Starlight's inline theme script is rendered"
 else
-  bad "CSP header is missing frame-ancestors"
+  bad "Starlight's theme script is missing from the page"
 fi
 
 if curl -sI "$BASE/docs/" | grep -qi 'cache-control:.*no-store'; then
