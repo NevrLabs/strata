@@ -50,11 +50,12 @@ else
   bad "/_strata/search did not answer []"
 fi
 
-csp=$(grep -io '<meta http-equiv="content-security-policy" content="[^"]*"' page.html | head -1)
+csp=$(grep -io '<meta[^>]*content-security-policy[^>]*>' page.html | head -1)
 if echo "$csp" | grep -qi "script-src 'self' 'sha256-"; then
   ok "CSP meta carries a hash for the inline theme script"
 else
   bad "CSP meta has no sha256 hash for inline scripts: ${csp:-none}"
+  echo "  metas: $(grep -io '<meta[^>]*>' page.html | head -6 | tr '\n' ' ')"
 fi
 
 if curl -sI "$BASE/docs/" | grep -qi 'content-security-policy:.*frame-ancestors'; then
