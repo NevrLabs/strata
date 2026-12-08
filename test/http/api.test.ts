@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest';
+
+import { GET } from '../../src/plugin/routes/api';
+import { anonymousReader } from '../../src/store/types';
+import { readerAt, seed } from '../store/fixtures';
+import { fakeContext } from './context';
+
+interface PageJson {
+  path: string;
+  title: string;
+  status: string;
+  level: number;
+  revision_id: number;
+  body_md: string;
+}
+
+const call = async (rest: string, reader = anonymousReader, method = 'GET') => {
+  const { context } = fakeContext({ reader, params: { rest }, method });
+  return GET(context);
+};
+
+const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
+
+describe('JSON read API (K2)', () => {
+  it('returns a visible page and hides the rest', async () => {
+    await seed();
+
+    const visible = await call('pages/public');
+    expect(visible.status).toBe(200);
+    expect((await json<PageJson>(visible)).path).toBe('/public');
+
+    const hidden = await call('pages/internal');
+    expect(hidden.status).toBe(404);
+    expect(await hidden.text()).toBe('{"error":"not found"}');
+  });
+
+  it('answers a hidden object and a missing object with the same bytes', async () => {
+    await seed();
+
+    const hiddenPage = await call('pages/internal');
+    const missingPage = await call('pages/does-not-exist');
+    expect(hiddenPage.status).toBe(404);
+    expect(await hiddenPage.text()).toBe(await missingPage.text());
+    expect(hiddenPage.status).toBe(missingPage.status);
+    expect(hiddenPage.headers.get('content-type')).toBe(missingPage.headers.get('content-type'));
+
+    // The same revision is a 200 for a level-2 reader and a 404 for an anonymous one.
+    const internal = await json<PageJson>(await call('pages/internal', readerAt(2)));
+    const welcome = await json<PageJson>(await call('pages/'));
+    expect(internal.revision_id).not.toBe(welcome.revision_id);
+
+    const hiddenRevision = await call(`revisions/${internal.revision_id}`);
+    const missingRevision = await call('revisions/999999');
+    expect(hiddenRevision.status).toBe(404);
+    expect(await hiddenRevision.text()).toBe(await missingRevision.text());
+
+    const hiddenDiff = await call(`diffs/${welcome.revision_id}/${internal.revision_id}`);
+    const missingDiff = await call('diffs/999998/999999');
+    expect(hiddenDiff.status).toBe(404);
+    expect(await hiddenDiff.text()).toBe(await missingDiff.text());
+  });
+
+  it('keeps HEAD identical to GET in headers, with no body', async () => {
+    await seed();
+
+    const get = await call('pages/internal');
+    const head = await call('pages/internal', anonymousReader, 'HEAD');
+
+    expect(head.status).toBe(get.status);
+    expect([...head.headers]).toEqual([...get.headers]);
+    expect(await head.text()).toBe('');
+  });
+
+  it('serves a visible revision at the reader level', async () => {
+    await seed();
+    const page = await json<PageJson>(await call('pages/internal', readerAt(2)));
+
+    const revision = await call(`revisions/${page.revision_id}`, readerAt(2));
+    expect(revision.status).toBe(200);
+    expect((await json<{ level: number }>(revision)).level).toBe(2);
+  });
+});

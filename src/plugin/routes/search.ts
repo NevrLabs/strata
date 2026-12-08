@@ -1,4 +1,11 @@
 import type { APIRoute } from 'astro';
 
-// P1: LIKE over published revisions' title and body, visibility in the same SQL.
-export const GET: APIRoute = () => new Response('[]', { headers: { 'content-type': 'application/json' } });
+import { jsonResponse } from '../http';
+import { searchPages } from '../../store/search';
+
+/** §3 search. The query is bound as a parameter and `%`/`_` are escaped in SQL (K3). */
+export const GET: APIRoute = async ({ locals, url, request }) => {
+  const query = (url.searchParams.get('q') ?? '').trim().slice(0, 200);
+  const hits = query ? await searchPages(locals.reader, query) : [];
+  return jsonResponse(hits, 200, request.method);
+};

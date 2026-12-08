@@ -23,7 +23,11 @@
   interface Hit {
     title: string;
     path: string;
+    snippet: string;
   }
+
+  /** Stored page paths are served under /docs/ (§3). */
+  const docsUrl = (path: string) => (path === '/' ? '/docs/' : '/docs' + path);
 
   class StrataSearch extends HTMLElement {
     constructor() {
@@ -59,9 +63,15 @@
         for (const hit of hits) {
           const item = document.createElement('li');
           const link = document.createElement('a');
-          link.href = hit.path;
+          link.href = docsUrl(hit.path);
           link.textContent = hit.title;
           item.appendChild(link);
+          if (hit.snippet) {
+            const snippet = document.createElement('p');
+            snippet.textContent = hit.snippet;
+            snippet.className = 'snippet';
+            item.appendChild(snippet);
+          }
           list.appendChild(item);
         }
       });
@@ -121,5 +131,10 @@
   }
   a {
     color: var(--sl-color-text-accent);
+  }
+  .snippet {
+    margin: 0.125rem 0 0;
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-sm);
   }
 </style>
