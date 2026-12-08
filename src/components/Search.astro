@@ -61,8 +61,8 @@
           const link = document.createElement('a');
           link.href = hit.path;
           link.textContent = hit.title;
-          item.append(link);
-          list.append(item);
+          item.appendChild(link);
+          list.appendChild(item);
         }
       });
     }
