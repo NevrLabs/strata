@@ -93,6 +93,6 @@ export async function diffFor(reader: Reader, a: string | undefined, b: string |
   if (before === null || after === null) return null;
 
   const pair = await getDiff(reader, before, after);
-  if (!pair || pair.before.body_md === pair.after.body_md) return null;
+  if (!pair || before === after) return null;
   return { ...pair, lines: lineDiff(pair.before.body_md, pair.after.body_md) };
 }

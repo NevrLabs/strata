@@ -22,7 +22,8 @@ interface PageJson {
  */
 const call = async (rest: string, reader = anonymousReader, method = 'GET') => {
   const { context } = fakeContext({
-    reader,
+    // A verified bearer becomes an agent reader in the middleware.
+    reader: reader.kind === 'user' ? { ...reader, kind: 'agent' } : reader,
     params: { rest },
     method,
     headers: { authorization: 'Bearer test' },
@@ -145,8 +146,10 @@ describe('bearer API ignores cookies (K7)', () => {
       expect(await response.text()).toBe(await missing.text());
     }
 
-    // The same reader with a bearer (the middleware replaces it with the token's
-    // reader) is served — so the 404 above is K7, not a broken fixture.
-    expect((await cookieCall('pages/secret', 'Bearer test')).status).toBe(200);
+    // A cookie reader with an Authorization header (e.g. `/_strata/%61pi/…`,
+    // which the scope check sees undecoded) is still anonymous (R2-P3 N1).
+    expect((await cookieCall('pages/secret', 'Bearer test')).status).toBe(404);
+    // The token's own reader is served, so the 404s above are K7, not a broken fixture.
+    expect((await call('pages/secret', readerAt(TOP))).status).toBe(200);
   });
 });

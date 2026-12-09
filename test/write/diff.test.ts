@@ -85,6 +85,23 @@ describe('diff route data (§2, K2)', () => {
     const page = await getPage(anonymousReader, '/public');
     expect(await diffFor(operator(), String(page!.revision_id), String(page!.revision_id))).toBeNull();
   });
+
+  it('renders two revisions with the same body, e.g. a title-only save (R2-P3 N3)', async () => {
+    await seed();
+    const page = await getPage(anonymousReader, '/public');
+    const head = await saveRevision(writer(1), {
+      path: '/public',
+      title: 'Public, renamed',
+      level: 1,
+      order: 1,
+      description: '',
+      body_md: page!.body_md,
+      base_revision_id: page!.revision_id,
+    });
+    const view = await diffFor(writer(1), String(page!.revision_id), String(head.revision_id));
+    expect(view).not.toBeNull();
+    expect(view!.lines.every((line) => line.kind === 'equal')).toBe(true);
+  });
 });
 
 describe('diff page read audit (K12, F4)', () => {

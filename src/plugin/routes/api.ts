@@ -16,10 +16,11 @@ export const GET: APIRoute = async ({ params, locals, request }) => {
   const rest = (params.rest ?? '').split('/').filter(Boolean);
   const [kind, ...id] = rest;
 
-  // K7: the bearer API ignores cookies. `locals.reader` already came from the
-  // bearer when one was sent; without one, a session cookie must not widen the
-  // answer, so this surface is anonymous.
-  const reader: Reader = request.headers.has('authorization') ? locals.reader : anonymousReader;
+  // K7: the bearer API ignores cookies. The middleware builds an agent reader
+  // only from a verified bearer on this route; anything else here (a cookie
+  // reader, or a bearer the router decoded past the scope check, R2-P3 N1) is
+  // anonymous. Decide on the reader, not on the header.
+  const reader: Reader = locals.reader.kind === 'agent' ? locals.reader : anonymousReader;
   const scope: App.Locals = { ...locals, reader };
 
   if (kind === 'pages') {

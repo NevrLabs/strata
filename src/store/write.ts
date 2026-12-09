@@ -360,18 +360,28 @@ export async function archivePage(reader: Reader, path: string): Promise<{ page_
   }
   if (row.source === 'repo') throw new WriteError(409, 'this page is synced from git and read-only in Strata');
 
+  // The batch swaps only on the head checked above, as save does (F2, R2-P3 N2):
+  // a head saved in between (possibly above this manager's clearance) makes the
+  // archive a no-op, answered from a fresh look-up.
   const result = await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
        SELECT ?, 'archive', p.id, p.head_revision_id, r.level, NULL, ?
        FROM pages p LEFT JOIN revisions r ON r.id = p.head_revision_id
-       WHERE p.id = ? AND p.status <> 'archived'`,
-    ).bind(reader.sub ?? 'anonymous', JSON.stringify({ path: canonical }), row.id),
+       WHERE p.id = ? AND p.status <> 'archived' AND p.head_revision_id IS ?`,
+    ).bind(reader.sub ?? 'anonymous', JSON.stringify({ path: canonical }), row.id, row.head_revision_id),
     env.DB.prepare(
-      `UPDATE pages SET status = 'archived', updated_at = datetime('now') WHERE id = ? AND status <> 'archived'`,
-    ).bind(row.id),
+      `UPDATE pages SET status = 'archived', updated_at = datetime('now')
+       WHERE id = ? AND status <> 'archived' AND head_revision_id IS ?`,
+    ).bind(row.id, row.head_revision_id),
   ]);
 
-  if (result[1].meta.changes !== 1) throw new WriteError(409, 'page is already archived');
+  if (result[1].meta.changes !== 1) {
+    const fresh = await readTarget(canonical);
+    if (!fresh || fresh.status === 'archived' || (fresh.level !== null && fresh.level > reader.clearance)) {
+      throw new WriteError(404, 'not found');
+    }
+    throw new WriteError(409, 'the page changed while archiving; reload and try again');
+  }
   return { page_id: row.id };
 }
