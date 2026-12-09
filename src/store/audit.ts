@@ -86,8 +86,11 @@ export async function listAudit(reader: Reader, limit = 50): Promise<AuditRow[]>
   if (!reader.perms.includes('space:manage')) return [];
   const { results } = await env.DB.prepare(
     `WITH seen AS MATERIALIZED (
-       -- ponytail: every page is classified once per call; index it when the
-       -- wiki holds more than a few thousand pages.
+       -- Classifying the pages above is cheap. The cost is the probe of the
+       -- pages table by path and origin path for every page-less row the scan
+       -- meets below: about 100 ms at 100k audit rows and 5k pages, for a
+       -- reader below the top level. A reader at the top level hides nothing,
+       -- so give that reader the unfiltered query when this reaches a trace.
        SELECT p.id,
               h.id IS NOT NULL AND MAX(h.level, COALESCE(s.level, 0)) <= ?1 AS ok
        FROM pages p

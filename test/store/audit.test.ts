@@ -47,8 +47,8 @@ describe('read audit (K12)', () => {
     await importPages(admin, [{ path: '/lowered', title: 'Lowered', level: 2, body_md: 'draft', draft: true }]);
     const lowered = (await getPage(admin, '/lowered'))!;
     await audit(admin, { action: 'save', pageId: lowered.id, detail: { note: 'draft' } });
-    // A system event names no page.
-    await audit(operator(2), { action: 'settings_change', detail: { setting: 'site_title' } });
+    // A system event names no page: a sync source created, as the operator route writes it.
+    await audit(operator(2), { action: 'sync_source_create', detail: { repo: 'acme', path_prefix: 'docs/' } });
 
     const manager = operator(2);
     const rows = await listAudit(manager, 100);
@@ -64,7 +64,7 @@ describe('read audit (K12)', () => {
     expect(rows.filter((row) => row.page_id === ladderPage).map((row) => row.to_level)).toEqual([1]);
     // What the manager may see is still there, system events included.
     expect(rows.some((row) => row.page_id !== null && !hidden.has(row.page_id) && row.page_id !== ladderPage)).toBe(true);
-    expect(rows.some((row) => row.page_id === null && row.action === 'settings_change')).toBe(true);
+    expect(rows.some((row) => row.page_id === null && row.action === 'sync_source_create')).toBe(true);
 
     // A full clearance still reads the whole trail.
     const all = await listAudit(admin, 100);
