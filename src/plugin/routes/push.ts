@@ -220,7 +220,15 @@ async function finish(
   // (R-P9 M1, M2).
   const kept = new Set((paths as string[]).map((path) => canonicalPath(pagePathFromRel(path))));
   const live = pages.filter((page) => page.status !== 'archived');
-  const leaving = live.filter((page) => !kept.has(page.path));
+  const livePaths = new Set(live.map((page) => page.path));
+  const leaving = live.filter((page) => {
+    if (kept.has(page.path)) return false;
+    // A page written under an earlier rule sits at another path than its file
+    // derives now. It goes only once that other page exists: a run whose push
+    // of the file was refused must not take the old copy with it (R2-P9 F2).
+    const derived = canonicalPath(pagePathFromRel(page.origin_path));
+    return derived === page.path || livePaths.has(derived);
+  });
   // Emptying the source is the operator's call, however the listing gets there
   // (R-P9 M2). A caller that forgot the source's prefix had every file refused,
   // so its listing names no page of the source: for the pages that is the same

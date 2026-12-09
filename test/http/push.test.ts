@@ -397,6 +397,27 @@ describe('push sync (P7)', () => {
     expect(await getPage(operator(), '/acme/wipe')).not.toBeNull();
   });
 
+  it('keeps a page written under an earlier rule while the new copy of its file is refused (R2-P9 F2)', async () => {
+    const { token, id } = await createSource('legacy-refused-owner', 'ns/');
+    await upsertRepoPage(systemReader, {
+      source: (await readSyncSource(id))!,
+      path: '/legacy-refused',
+      originPath: 'ns/y.md',
+      blobSha: 'old-rule',
+      title: 'Y',
+      level: 1,
+      order: 0,
+      body: 'stale',
+    });
+    // The file under its full path cannot be synced: an invalid level.
+    const { response } = await pushFiles(token, [{ path: 'ns/y.md', body: '---\nlevel: 9\n---\n\nx' }]);
+    expect(await response.json()).toMatchObject({ applied: 0, errors: [{ path: 'ns/y.md', reason: 'invalid level' }] });
+
+    // The old copy stays until a run accepts the file.
+    expect(await (await finish(token, ['ns/y.md'])).json()).toEqual({ archived: 0, remaining: 0 });
+    expect(await listRepoPages(id)).toEqual([expect.objectContaining({ path: '/legacy-refused', status: 'published' })]);
+  });
+
   it('still finishes a listing that repeats files the source refused, as long as it names the pages', async () => {
     const created = (await (await createRaw({ name: 'glob-owner', glob: 'docs/**' })).json()) as { token: string };
     const { response } = await pushFiles(created.token, [
