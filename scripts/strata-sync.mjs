@@ -2,8 +2,8 @@
 /**
  * Push sync client (P7): send a docs directory to Strata from a GitHub Action.
  * Dependency-free, Node 20. Collects every *.md under --dir (dot-directories
- * skipped), sends them 50 at a time, then repeats the finish request until
- * `remaining` is 0. Exits non-zero on any HTTP error or per-file error;
+ * skipped), sends them in requests of at most 50 files and 8 MB, then repeats
+ * the finish request until `remaining` is 0. Exits non-zero on any HTTP error or per-file error;
  * conflicts are reported and do not fail the run.
  */
 import { readdirSync, readFileSync } from 'node:fs';
@@ -72,16 +72,30 @@ const post = (body) =>
     body: JSON.stringify(body),
   });
 
-let failed = false;
+// The server refuses a push over 8 MB or over 50 files. A request is closed at
+// whichever limit comes first, measured on the JSON as sent (R-P7 m3).
+const MAX_PUSH_BYTES = 8 * 1024 * 1024;
+const MAX_FILES = 50;
 
-for (let index = 0; index < files.length; index += 50) {
-  const chunk = files.slice(index, index + 50).map((rel) => ({
-    path: repoPath(rel),
-    body: readFileSync(join(base, rel), 'utf8'),
-  }));
+// Why the server refused: its reason, from the body. Never a header: the token
+// is in one of them.
+const reason = async (response) => {
+  const text = await response.text();
+  try {
+    return JSON.parse(text).error ?? text.slice(0, 300);
+  } catch {
+    return text.slice(0, 300);
+  }
+};
+
+let failed = false;
+let chunk = [];
+let bytes = 0;
+
+const send = async () => {
   const response = await post({ head, files: chunk });
   if (!response.ok) {
-    console.error(`strata-sync: push failed: HTTP ${response.status}`);
+    console.error(`strata-sync: push failed: HTTP ${response.status}: ${await reason(response)}`);
     process.exit(1);
   }
   const result = await response.json();
@@ -93,16 +107,31 @@ for (let index = 0; index < files.length; index += 50) {
     failed = true;
     for (const error of result.errors) console.error(`strata-sync: ${error.path}: ${error.reason}`);
   }
-}
+  chunk = [];
+  bytes = 0;
+};
 
-// An empty collection is a true empty tree (allowEmpty), never a partial listing.
+for (const rel of files) {
+  const entry = { path: repoPath(rel), body: readFileSync(join(base, rel), 'utf8') };
+  // One byte over for the comma that separates two entries.
+  const size = Buffer.byteLength(JSON.stringify(entry)) + 1;
+  if (chunk.length > 0 && (chunk.length === MAX_FILES || bytes + size > MAX_PUSH_BYTES)) await send();
+  chunk.push(entry);
+  bytes += size;
+}
+if (chunk.length > 0) await send();
+
+// An empty collection is a true empty tree, never a partial listing. It archives
+// every page of the source, so the server takes it only from a source whose
+// operator allowed that (R-P7 M4).
+if (files.length === 0) console.warn(`strata-sync: no *.md files under ${dir}`);
 const paths = files.map(pagePath);
 const allowEmpty = files.length === 0;
 let remaining = 1;
 while (remaining > 0) {
   const response = await post({ head, done: true, paths, ...(allowEmpty ? { allowEmpty: true } : {}) });
   if (!response.ok) {
-    console.error(`strata-sync: finish failed: HTTP ${response.status}`);
+    console.error(`strata-sync: finish failed: HTTP ${response.status}: ${await reason(response)}`);
     process.exit(1);
   }
   const result = await response.json();
