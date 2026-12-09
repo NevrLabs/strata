@@ -66,14 +66,29 @@ export interface AuditRow {
   detail_json: string | null;
 }
 
-/** Reading the log needs `space:manage`; it is the only read path on `audit`. */
+/**
+ * Reading the log needs `space:manage`; it is the only read path on `audit`.
+ *
+ * K2: the permission is not a clearance. A row shows only what the reader may
+ * see: a row that names no page (a system event) always, and otherwise a row
+ * whose page's head is at or below the reader's clearance and whose own levels
+ * are too. A page above the clearance leaves no trace here, so the log cannot
+ * tell a hidden page from a missing one.
+ */
 export async function listAudit(reader: Reader, limit = 50): Promise<AuditRow[]> {
   if (!reader.perms.includes('space:manage')) return [];
   const { results } = await env.DB.prepare(
-    `SELECT id, at, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json
-     FROM audit ORDER BY id DESC LIMIT ?`,
+    `SELECT a.id, a.at, a.actor_sub, a.action, a.page_id, a.revision_id, a.from_level, a.to_level, a.detail_json
+     FROM audit a
+     LEFT JOIN pages p ON p.id = a.page_id
+     LEFT JOIN revisions h ON h.id = p.head_revision_id
+     WHERE a.page_id IS NULL
+       OR (h.level IS NOT NULL AND h.level <= ?
+           AND (a.from_level IS NULL OR a.from_level <= ?)
+           AND (a.to_level IS NULL OR a.to_level <= ?))
+     ORDER BY a.id DESC LIMIT ?`,
   )
-    .bind(limit)
+    .bind(reader.clearance, reader.clearance, reader.clearance, limit)
     .all<AuditRow>();
   return results;
 }

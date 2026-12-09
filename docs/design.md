@@ -114,7 +114,7 @@ What the Strata plugin adds to the Starlight project (through `addIntegration`, 
   ```
 
   Clearance is the highest level any value grants. No match means level 1. A preset is a function returning this object, for example `zitadel({ projectId })` for Zitadel's role claim. IdPs with nested org claims get a preset that flattens them, not a second mapping engine.
-- **Permissions:** `page:write`, `page:classify`, `space:manage`. The IdP grants them through the same mapping.
+- **Permissions:** `page:write`, `page:classify`, `space:manage`. The IdP grants them through the same mapping. Reading the audit log needs `space:manage`, and is then filtered by clearance (K2): a reader sees a row only if it names no page, or a page whose head is at or below their clearance, and the row carries no level above it. So a manager with limited clearance cannot read the trail of a page they cannot see.
 
 ## 6. Writing
 
