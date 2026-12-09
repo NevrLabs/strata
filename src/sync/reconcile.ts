@@ -1,22 +1,24 @@
 import { TOP_LEVEL } from '../levels';
 import { canonicalPath } from '../store/paths';
 import {
-  archiveRepoPage,
-  auditSyncConflict,
-  auditSyncError,
+  archiveRepoPages,
+  auditSyncRows,
   completeSource,
+  foreignPagePaths,
   listRepoPages,
   listSyncSources,
+  markSourceRun,
   MAX_BODY_BYTES,
   MAX_SYNC_BATCH,
   saveCursor,
   systemReader,
   upsertRepoPage,
-  webPagePaths,
   type RepoPage,
+  type SyncAuditRow,
   type SyncSource,
 } from '../store/sync';
 import {
+  BudgetExhausted,
   fetchBudget,
   getBlob,
   getBranchHead,
@@ -225,22 +227,45 @@ async function reconcileOne(
   if (headSha === source.last_applied_sha && source.cursor === null) return;
 
   const prefix = normalizePrefix(source.path_prefix);
-  const tree = await getTree(source.repo, headSha, token, fetchImpl, prefix, fetches);
+  let tree: TreeEntry[];
+  try {
+    tree = await getTree(source.repo, headSha, token, fetchImpl, prefix, fetches);
+  } catch (error) {
+    // A walk that runs out of budget saves nothing and would otherwise only reach
+    // the log: leave a row an operator can see (R2-P4 N3).
+    if (error instanceof BudgetExhausted) {
+      await auditSyncRows(systemReader, source, [
+        { action: 'sync_error', originPath: source.path_prefix || '/', reason: 'budget exhausted during tree walk' },
+      ]);
+    }
+    throw error;
+  }
   const { files, errors } = selectFiles(tree, source);
-  for (const error of errors) await auditSyncError(systemReader, source, error.originPath, error.reason);
-
-  const pages = await listRepoPages(source.id);
-  const byPath = new Map<string, RepoPage>(pages.map((page) => [page.path, page]));
-  // Presence is by page path: a rename onto the same page (`x.md` → `x/index.md`)
-  // keeps the page and only moves its origin (R2-P4 N1).
-  const presentPaths = new Set(files.map((file) => file.pagePath));
-  const webPaths = await webPagePaths(files.map((file) => file.pagePath));
 
   // A cursor taken under another head cannot be trusted: start over.
   const cursor = parseCursor(source.cursor);
-  const resumeAfter = cursor !== null && cursor.headSha === headSha ? cursor.path : null;
+  const resuming = cursor !== null && cursor.headSha === headSha;
+  const resumeAfter = resuming ? cursor.path : null;
 
-  let upserts = 0;
+  // This run's refusals and its archives are collected and written in batches at
+  // the end, and every one counts against the per-run cap as a unit of work, so
+  // D1 work is bounded like the fetches are (R2-P4 N4). Nothing is written before
+  // the end of a run that throws, so a retry cannot duplicate a row.
+  const audits: SyncAuditRow[] = [];
+  let units = 0;
+  // Tree-level errors are audited once per head, not on every resumed tick.
+  if (!resuming) {
+    for (const error of errors) audits.push({ action: 'sync_error', originPath: error.originPath, reason: error.reason });
+    units += errors.length;
+  }
+
+  const pages = await listRepoPages(source.id);
+  const byPath = new Map<string, RepoPage>(pages.map((page) => [page.path, page]));
+  // Presence is by page path: a rename onto the same page (`x.md` -> `x/index.md`)
+  // keeps the page and only moves its origin (R2-P4 N1).
+  const presentPaths = new Set(files.map((file) => file.pagePath));
+  const foreign = await foreignPagePaths([...presentPaths], source.id);
+
   let capped = false;
   let lastPath: string | null = null;
 
@@ -249,7 +274,7 @@ async function reconcileOne(
     if (resumeAfter !== null && file.originPath <= resumeAfter) continue;
 
     const existing = byPath.get(file.pagePath);
-    // Unchanged → no new revision, unless the page was archived: a file that
+    // Unchanged -> no new revision, unless the page was archived: a file that
     // comes back with the same blob SHA (revert, force-push) is republished (F4).
     // A rename with the same content still goes through the upsert, so the page's
     // `origin_path` follows the file (R2-P4 N1).
@@ -261,8 +286,16 @@ async function reconcileOne(
     )
       continue;
 
-    if (webPaths.has(file.pagePath)) {
-      await auditSyncConflict(systemReader, source, file.pagePath, file.originPath);
+    if (units >= MAX_SYNC_BATCH) {
+      capped = true;
+      break;
+    }
+
+    // A page this source does not own is refused before its blob is fetched
+    // (R2-P4 N5); the write batch repeats the rule for a page that appears later.
+    if (foreign.has(file.pagePath)) {
+      audits.push({ action: 'sync_conflict', path: file.pagePath, originPath: file.originPath });
+      units += 1;
       lastPath = file.originPath;
       continue;
     }
@@ -270,14 +303,15 @@ async function reconcileOne(
     // The tree serves each blob's size, so an oversized file is refused before it
     // is downloaded (a 100 MB blob would take the whole isolate down).
     if (file.size !== undefined && file.size > MAX_BODY_BYTES) {
-      await auditSyncError(systemReader, source, file.originPath, 'blob over 1 MB');
+      audits.push({ action: 'sync_error', originPath: file.originPath, reason: 'blob over 1 MB' });
+      units += 1;
       lastPath = file.originPath;
       continue;
     }
 
     // One fetch budget per invocation, shared across sources: the check is here,
     // before `getBlob`, so the last subrequest is never spent and thrown away.
-    if (upserts >= MAX_SYNC_BATCH || fetches.remaining <= 0) {
+    if (fetches.remaining <= 0) {
       capped = true;
       break;
     }
@@ -286,45 +320,41 @@ async function reconcileOne(
     const parsed = parseFrontmatter(raw);
     const level = resolveLevel(parsed.level);
     if (level === null) {
-      await auditSyncError(systemReader, source, file.originPath, 'invalid level');
-      lastPath = file.originPath;
-      continue;
+      audits.push({ action: 'sync_error', originPath: file.originPath, reason: 'invalid level' });
+    } else if (byteLength(parsed.body) > MAX_BODY_BYTES) {
+      audits.push({ action: 'sync_error', originPath: file.originPath, reason: 'body over 1 MB' });
+    } else {
+      const outcome = await upsertRepoPage(systemReader, {
+        source,
+        path: file.pagePath,
+        originPath: file.originPath,
+        blobSha: file.blobSha,
+        title: parsed.title ?? defaultTitle(file.relPath),
+        level,
+        order: parsed.order !== null && Number.isInteger(parsed.order) ? parsed.order : 0,
+        body: parsed.body,
+      });
+      // The write itself carries the K14/ownership guard, so losing the race is a
+      // no-op audit row, not an overwrite.
+      if (outcome === 'conflict') audits.push({ action: 'sync_conflict', path: file.pagePath, originPath: file.originPath });
     }
-    if (byteLength(parsed.body) > MAX_BODY_BYTES) {
-      await auditSyncError(systemReader, source, file.originPath, 'body over 1 MB');
-      lastPath = file.originPath;
-      continue;
-    }
-
-    const outcome = await upsertRepoPage(systemReader, {
-      source,
-      path: file.pagePath,
-      originPath: file.originPath,
-      blobSha: file.blobSha,
-      title: parsed.title ?? defaultTitle(file.relPath),
-      level,
-      order: parsed.order !== null && Number.isInteger(parsed.order) ? parsed.order : 0,
-      body: parsed.body,
-    });
-    // The write itself carries the K14/ownership guard, so losing the race is a
-    // no-op audit row, not an overwrite.
-    if (outcome === 'conflict') await auditSyncConflict(systemReader, source, file.pagePath, file.originPath);
-    else upserts += 1;
+    units += 1;
     lastPath = file.originPath;
   }
 
-  // Files that left the tree archive their repo page, every run (the tree is authoritative).
-  for (const page of pages) {
-    if (page.status !== 'archived' && !presentPaths.has(page.path)) {
-      await archiveRepoPage(systemReader, page, source);
-    }
-  }
+  // Files that left the tree archive their repo page, every run (the tree is
+  // authoritative), as many as the cap leaves room for; the rest wait a tick.
+  const leaving = pages.filter((page) => page.status !== 'archived' && !presentPaths.has(page.path));
+  const archives = leaving.slice(0, Math.max(MAX_SYNC_BATCH - units, 0));
+  if (archives.length < leaving.length) capped = true;
 
-  if (capped) {
-    if (lastPath !== null) await saveCursor(source.id, `${headSha}:${lastPath}`);
-  } else {
-    await completeSource(source.id, headSha);
-  }
+  await auditSyncRows(systemReader, source, audits);
+  await archiveRepoPages(systemReader, archives, source);
+
+  // `<head>:` with no path still marks "this head has started", so the following
+  // tick neither re-audits its tree errors nor mistakes itself for a fresh head.
+  if (capped) await saveCursor(source.id, `${headSha}:${lastPath ?? resumeAfter ?? ''}`);
+  else await completeSource(source.id, headSha);
 }
 
 /**
@@ -351,11 +381,15 @@ export async function reconcile(cfg: GitHubConfig, fetchImpl: typeof fetch = fet
 
   const fetches = fetchBudget();
   const token = await installationToken(cfg, fetchImpl, fetches);
+  // Least recently run first, and a source that ran goes to the back, so one that
+  // eats the whole budget cannot starve the rest tick after tick (R2-P4 N3).
   for (const source of sources) {
+    if (fetches.remaining <= 0) break;
     try {
       await reconcileOne(source, token, fetchImpl, fetches);
     } catch (error) {
       console.error(`sync ${source.repo}:`, error);
     }
+    await markSourceRun(source.id);
   }
 }

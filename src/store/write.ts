@@ -47,10 +47,11 @@ export interface EditTarget {
   body_md: string | null;
 }
 
-// The editor edits the head revision, so its title wins over `pages.title`
-// (which only caches a published title, §4).
+// The editor edits the head revision, so its title and order win over the page
+// row's (`pages.title`/`"order"` only cache the published ones, §4). A revision
+// with no order keeps the page's (N4).
 const TARGET_COLUMNS = `p.id, p.path, p.status, p.source, p.head_revision_id, p.published_revision_id,
-  p."order", r.level, r.description, r.body_md, COALESCE(r.title, p.title) AS title`;
+  COALESCE(r."order", p."order") AS "order", r.level, r.description, r.body_md, COALESCE(r.title, p.title) AS title`;
 
 /**
  * The raw row, unfiltered. Every caller below gates it with `canWrite` and the
@@ -101,7 +102,7 @@ export interface SaveInput {
   title: string;
   /** `null` on an existing page keeps its level; on a new page it takes the default. */
   level: number | null;
-  /** Sidebar position; only a first save writes it (§6). */
+  /** Sidebar position, stored on the revision; it reaches the sidebar on publish (§6, N4). `null` keeps the page's. */
   order: number | null;
   description: string;
   body_md: string;
@@ -150,6 +151,10 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
 
   if (input.level !== null && (!Number.isInteger(input.level) || input.level < 1 || input.level > TOP_LEVEL)) {
     throw new WriteError(400, 'bad level');
+  }
+  // Sidebar order is a small non-negative integer (R-P5B M5).
+  if (input.order !== null && (!Number.isInteger(input.order) || input.order < 0 || input.order > 1_000_000)) {
+    throw new WriteError(400, 'bad order');
   }
   // The schema CHECK counts bytes, so count bytes here too.
   if (typeof input.body_md !== 'string' || new TextEncoder().encode(input.body_md).length > MAX_BODY) {
@@ -211,8 +216,8 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
     // The CAS: only a client whose base is still the head gets a new revision.
     // `RETURNING` names the row this batch wrote, not a re-read head (F8).
     env.DB.prepare(
-      `INSERT INTO revisions (page_id, base_revision_id, body_md, title, level, description, author_sub, author_name)
-       SELECT p.id, ?, ?, ?, ?, ?, ?, ? FROM pages p
+      `INSERT INTO revisions (page_id, base_revision_id, body_md, title, level, description, "order", author_sub, author_name)
+       SELECT p.id, ?, ?, ?, ?, ?, ?, ?, ? FROM pages p
        WHERE p.path = ? AND p.head_revision_id IS ? AND p.status <> 'archived'
        RETURNING id, page_id`,
     ).bind(
@@ -221,6 +226,7 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
       title,
       level,
       description,
+      input.order,
       actor.sub ?? 'anonymous',
       actor.kind === 'agent' ? 'Agent' : 'Editor',
       path,
@@ -237,8 +243,8 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
        JOIN revisions n ON n.id = (SELECT max(id) FROM revisions x WHERE x.page_id = p.id)
        WHERE p.path = ? AND n.id > COALESCE(p.head_revision_id, 0)`,
     ).bind(actor.sub ?? 'anonymous', levelChange ? 'classify' : 'save', level, JSON.stringify({ path }), path),
-    // The head moves to the revision this batch wrote. `order` waits for the
-    // publish, so a draft never reorders the live sidebar (§6, F13).
+    // The head moves to the revision this batch wrote. Its `order` waits on the
+    // revision until the publish, so a draft never reorders the live sidebar (F13).
     env.DB.prepare(
       `UPDATE pages SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
          updated_at = datetime('now')
@@ -278,14 +284,13 @@ export interface PublishInput {
   revision_id: number;
   /** The published revision the client saw; `null` when never published. */
   base_published_revision_id: number | null;
-  /** Sidebar position for the published page; `null`/absent keeps the current one. */
-  order?: number | null;
 }
 
 /**
  * §6 publish: the same compare-and-swap as save, on `published_revision_id`,
  * and `pages.title` / `pages."order"` are written in the same batch (§4: the
- * title caches the published one, so the sidebar needs no join). Only the head
+ * title caches the published one, so the sidebar needs no join; the order is the
+ * published revision's own, N4). Only the head
  * may be published (F3): publishing an older revision would lower the page's
  * effective level without `page:classify`.
  */
@@ -330,9 +335,9 @@ export async function publishRevision(
     ),
     env.DB.prepare(
       `UPDATE pages SET published_revision_id = ?, title = ?, status = 'published',
-         "order" = COALESCE(?, "order"), updated_at = datetime('now')
+         "order" = COALESCE((SELECT "order" FROM revisions WHERE id = ?), "order"), updated_at = datetime('now')
        WHERE id = ? AND head_revision_id = ? AND published_revision_id IS ? AND status <> 'archived'`,
-    ).bind(revision.id, revision.title, input.order ?? null, target.id, revision.id, base),
+    ).bind(revision.id, revision.title, revision.id, target.id, revision.id, base),
   ]);
 
   if (result[1].meta.changes !== 1) {

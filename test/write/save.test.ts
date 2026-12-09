@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { listAudit } from '../../src/store/audit';
-import { getPage } from '../../src/store/pages';
+import { getPage, listPages } from '../../src/store/pages';
 import { anonymousReader, type Reader } from '../../src/store/types';
 import { archivePage, editorTarget, publishRevision, saveRevision, WriteError, type SaveInput, type Saved } from '../../src/store/write';
 import { asRepo, archive } from '../archive';
@@ -149,6 +149,13 @@ describe('save (§6, K9)', () => {
 
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
     expect((results.find((result) => result.status === 'rejected') as PromiseRejectedResult).reason.status).toBe(409);
+  });
+
+  it('refuses an order that is not a small non-negative integer (R-P5B M5)', async () => {
+    await seed();
+    for (const order of [-1, 1.5, 2_000_000]) {
+      expect((await failure(save(writer(1), { base_revision_id: await head(writer(1)), order }))).status).toBe(400);
+    }
   });
 
   it('refuses a level above the install top, even for a classifier at the top (R-P5A M3)', async () => {
@@ -384,7 +391,7 @@ describe('save (§6, K9)', () => {
     expect(error.head?.body_md).toBe('first');
   });
 
-  it('writes no page row for a base against a missing path (K9, F7)', async () => {
+  it('answers 404 and writes no page for a base against a missing path (pre-check; the SQL guard is defence in depth, F7)', async () => {
     await seed();
     expect(
       (await failure(saveRevision(writer(1), { ...input('/no-page'), base_revision_id: 1 }))).status,
@@ -407,35 +414,44 @@ describe('save (§6, K9)', () => {
     expect((await editorTarget(classifier(4), '/chosen'))?.level).toBe(3);
   });
 
-  it('writes order on publish, not on a draft save (F13)', async () => {
+  it('carries order on the revision and moves the sidebar on publish (F13, N4)', async () => {
     await seed();
     const page = await freshPage('/ordered');
+    await publishRevision(writer(1), { path: '/ordered', revision_id: page.revision_id, base_published_revision_id: null });
+    expect((await getPage(anonymousReader, '/ordered'))?.order).toBe(0);
+
+    // Order and body change together, then Save: the editor reloads with the new order...
     const saved = await saveRevision(writer(1), {
       ...input('/ordered'),
       base_revision_id: page.revision_id,
       order: 9,
       body_md: 'draft',
     });
+    expect((await editorTarget(writer(1), '/ordered'))?.order).toBe(9);
+    // ...and the live sidebar has not moved yet.
+    expect((await getPage(anonymousReader, '/ordered'))?.order).toBe(0);
 
-    // The live sidebar does not move until the publish.
-    expect(await getPage(anonymousReader, '/ordered')).toBeNull();
-    expect((await editorTarget(writer(1), '/ordered'))?.order).toBe(0);
-
-    await publishRevision(writer(1), { path: '/ordered', revision_id: saved.revision_id, base_published_revision_id: null, order: 9 });
+    // Publish sends no order of its own: the published revision's is copied.
+    await publishRevision(writer(1), {
+      path: '/ordered',
+      revision_id: saved.revision_id,
+      base_published_revision_id: page.revision_id,
+    });
     expect((await getPage(anonymousReader, '/ordered'))?.order).toBe(9);
+    expect((await listPages(anonymousReader)).find((entry) => entry.path === '/ordered')?.order).toBe(9);
 
-    // An omitted order keeps the current value.
+    // A revision with no order keeps the page's current one.
     const second = await saveRevision(writer(1), {
       ...input('/ordered'),
       base_revision_id: saved.revision_id,
       order: null,
       body_md: 'second',
     });
+    expect((await editorTarget(writer(1), '/ordered'))?.order).toBe(9);
     await publishRevision(writer(1), {
       path: '/ordered',
       revision_id: second.revision_id,
       base_published_revision_id: saved.revision_id,
-      order: null,
     });
     expect((await getPage(anonymousReader, '/ordered'))?.order).toBe(9);
   });

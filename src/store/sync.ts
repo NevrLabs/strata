@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers';
 
 import { TOP_LEVEL } from '../levels';
-import { audit } from './audit';
+import { auditStatement } from './audit';
 import type { Reader } from './types';
 
 /**
@@ -16,8 +16,18 @@ export const systemReader: Reader = {
   perms: ['page:write', 'page:classify', 'space:manage'],
 };
 
-/** §6: at most 50 changed files per run, then resume from `cursor`. */
+/**
+ * §6: at most 50 units of work per run, then resume from `cursor`. A unit is a
+ * file written, refused (conflict or error audit) or archived, so a run's D1
+ * work is bounded as well as its fetches (R2-P4 N4).
+ */
 export const MAX_SYNC_BATCH = 50;
+/**
+ * One `env.DB.batch` carries at most this many statements. Even, so a chunk
+ * never splits an archive from its audit row (R-P5B M3).
+ */
+const BATCH_STATEMENTS = 50;
+if (BATCH_STATEMENTS % 2 !== 0) throw new Error('BATCH_STATEMENTS must be even');
 /** §6 (m12): a body over 1 MB is rejected, never truncated. */
 export const MAX_BODY_BYTES = 1048576;
 
@@ -63,13 +73,32 @@ export interface UpsertRepoPage {
  */
 const OWNED = `p.path = ? AND p.source = 'repo' AND p.sync_source_id = ? AND p.origin_blob_sha = ?`;
 
-/** The sources the cron reconciles, in a stable order. */
+/**
+ * The sources the cron reconciles, least recently run first, so a source that
+ * ate the budget (R2-P4 N3) goes behind the ones it starved.
+ */
 export async function listSyncSources(): Promise<SyncSource[]> {
   const { results } = await env.DB.prepare(
     `SELECT id, repo, branch, glob, path_prefix, last_applied_sha, cursor
-     FROM sync_sources ORDER BY id`,
+     FROM sync_sources ORDER BY last_run_seq, id`,
   ).all<SyncSource>();
   return results;
+}
+
+/** Send this source to the back of the queue: it has had its turn. */
+export async function markSourceRun(id: number): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE sync_sources SET last_run_seq = (SELECT max(last_run_seq) FROM sync_sources) + 1 WHERE id = ?`,
+  )
+    .bind(id)
+    .run();
+}
+
+/** D1 counts a batch as one query; keep each one small by chunking a run's statements. */
+async function batched(statements: readonly D1PreparedStatement[]): Promise<void> {
+  for (let index = 0; index < statements.length; index += BATCH_STATEMENTS) {
+    await env.DB.batch(statements.slice(index, index + BATCH_STATEMENTS));
+  }
 }
 
 /**
@@ -88,16 +117,19 @@ export async function listRepoPages(sourceId: number): Promise<RepoPage[]> {
 }
 
 /**
- * K14: which of `paths` already hold a web page. A synced file landing on one
- * of these is skipped and audited, never overwritten. The fast path only: the
- * write batch carries the same rule, because a web page can appear mid-run.
+ * K14: which of `paths` already hold a page this source does not own, a web
+ * page or another source's. A synced file landing on one of these is refused
+ * and audited before its blob is fetched (R2-P4 N5), never overwritten. The
+ * fast path only: the write batch carries the same rule, because a page can
+ * appear mid-run.
  */
-export async function webPagePaths(paths: readonly string[]): Promise<Set<string>> {
+export async function foreignPagePaths(paths: readonly string[], sourceId: number): Promise<Set<string>> {
   if (paths.length === 0) return new Set();
   const { results } = await env.DB.prepare(
-    `SELECT path FROM pages WHERE source = 'web' AND path IN (SELECT value FROM json_each(?))`,
+    `SELECT path FROM pages
+     WHERE path IN (SELECT value FROM json_each(?)) AND (source = 'web' OR sync_source_id IS NOT ?)`,
   )
-    .bind(JSON.stringify(paths))
+    .bind(JSON.stringify(paths), sourceId)
     .all<{ path: string }>();
   return new Set(results.map((row) => row.path));
 }
@@ -165,20 +197,27 @@ export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Pro
   return results[1].meta.changes === 0 ? 'conflict' : 'applied';
 }
 
-/** A file left the tree: its repo page is archived and audited (K12). */
-export async function archiveRepoPage(reader: Reader, page: RepoPage, source: SyncSource): Promise<void> {
-  // Audit first, under the update's own guard: a page that is already archived,
-  // or that this run just re-pointed at another file, gets neither the archive
-  // nor an audit row (R2-P4 N1, N2).
+/**
+ * Files left the tree: their repo pages are archived and audited (K12), in
+ * batches. Each page's audit goes first, under the update's own guard: a page
+ * that is already archived, or that this run just re-pointed at another file,
+ * gets neither the archive nor an audit row (R2-P4 N1, N2). The pair stays in
+ * one batch (an even chunk size keeps it so).
+ */
+export async function archiveRepoPages(reader: Reader, pages: readonly RepoPage[], source: SyncSource): Promise<void> {
   const guard = `id = ? AND source = 'repo' AND sync_source_id = ? AND origin_path = ? AND status <> 'archived'`;
-  const bind = [page.id, source.id, page.origin_path] as const;
-  await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       SELECT ?, 'sync_archive', id, NULL, NULL, NULL, ? FROM pages WHERE ${guard}`,
-    ).bind(reader.sub ?? 'system', JSON.stringify({ repo: source.repo, originPath: page.origin_path }), ...bind),
-    env.DB.prepare(`UPDATE pages SET status = 'archived', updated_at = datetime('now') WHERE ${guard}`).bind(...bind),
-  ]);
+  await batched(
+    pages.flatMap((page) => {
+      const bind = [page.id, source.id, page.origin_path] as const;
+      return [
+        env.DB.prepare(
+          `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+           SELECT ?, 'sync_archive', id, NULL, NULL, NULL, ? FROM pages WHERE ${guard}`,
+        ).bind(reader.sub ?? 'system', JSON.stringify({ repo: source.repo, originPath: page.origin_path }), ...bind),
+        env.DB.prepare(`UPDATE pages SET status = 'archived', updated_at = datetime('now') WHERE ${guard}`).bind(...bind),
+      ];
+    }),
+  );
 }
 
 /** §6: bookkeeping on `sync_sources`. A capped run resumes; a finished one advances. */
@@ -192,22 +231,18 @@ export async function completeSource(id: number, lastAppliedSha: string): Promis
     .run();
 }
 
-/** K14: a synced file collided with a `source = 'web'` page. It is skipped and audited. */
-export async function auditSyncConflict(
-  reader: Reader,
-  source: SyncSource,
-  path: string,
-  originPath: string,
-): Promise<void> {
-  await audit(reader, { action: 'sync_conflict', detail: { repo: source.repo, path, originPath } });
-}
+/**
+ * A refusal the run records: K14 (a synced file collided with a page this
+ * source does not own) or §6 (a file that cannot be synced is audited, not
+ * half-written).
+ */
+export type SyncAuditRow =
+  | { action: 'sync_conflict'; path: string; originPath: string }
+  | { action: 'sync_error'; originPath: string; reason: string };
 
-/** §6: a file that cannot be synced (oversized body, bad level) is audited, not half-written. */
-export async function auditSyncError(
-  reader: Reader,
-  source: SyncSource,
-  originPath: string,
-  reason: string,
-): Promise<void> {
-  await audit(reader, { action: 'sync_error', detail: { repo: source.repo, originPath, reason } });
+/** A run's refusals, in batches of at most 50 statements. */
+export async function auditSyncRows(reader: Reader, source: SyncSource, rows: readonly SyncAuditRow[]): Promise<void> {
+  await batched(
+    rows.map(({ action, ...detail }) => auditStatement(reader, { action, detail: { repo: source.repo, ...detail } })),
+  );
 }
