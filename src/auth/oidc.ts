@@ -51,14 +51,30 @@ export async function discovery(issuer: string): Promise<Discovery> {
   return value;
 }
 
-export async function jwks(issuer: string): Promise<JWK[]> {
+export async function jwks(issuer: string, force = false): Promise<JWK[]> {
   const hit = jwksCache.get(issuer);
-  if (hit && Date.now() - hit.at < TTL_MS) return hit.value;
+  if (!force && hit && Date.now() - hit.at < TTL_MS) return hit.value;
   const document = await discovery(issuer);
   const body = await getJson<{ keys?: JWK[] }>(document.jwks_uri);
   const keys = Array.isArray(body.keys) ? body.keys : [];
   jwksCache.set(issuer, { at: Date.now(), value: keys });
   return keys;
+}
+
+export const ALGORITHMS = ['RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512', 'ES256', 'ES384', 'ES512', 'EdDSA'];
+
+/** Exact `kid` match only. An unknown kid refetches the key set once (rotation), at most every 30 s. */
+const REFETCH_MS = 30 * 1000;
+const lastRefetch = new Map<string, number>();
+
+export async function findKey(issuer: string, kid: unknown): Promise<JWK | undefined> {
+  if (typeof kid !== 'string' || kid === '') return undefined;
+  const hit = (await jwks(issuer)).find((key) => key.kid === kid);
+  if (hit) return hit;
+  const last = lastRefetch.get(issuer) ?? 0;
+  if (Date.now() - last < REFETCH_MS) return undefined;
+  lastRefetch.set(issuer, Date.now());
+  return (await jwks(issuer, true)).find((key) => key.kid === kid);
 }
 
 function basic(clientId: string, clientSecret: string): string {
@@ -129,20 +145,23 @@ export async function revoke(cfg: AuthConfig, token: string): Promise<void> {
 export async function verifyIdToken(
   cfg: AuthConfig,
   idToken: string,
-  options: { nonce?: string } = {},
+  options: { nonce?: string; sub?: string } = {},
 ): Promise<JWTPayload> {
   const header = decodeProtectedHeader(idToken);
-  if (typeof header.alg !== 'string') throw new Error('id token: no alg');
-  const keys = await jwks(cfg.issuer);
-  const jwk = keys.find((key) => key.kid === header.kid) ?? (keys.length === 1 ? keys[0] : undefined);
+  const jwk = await findKey(cfg.issuer, header.kid);
   if (!jwk) throw new Error('id token: unknown kid');
-  const key = await importJWK(jwk, header.alg);
+  if (typeof jwk.alg !== 'string' || !ALGORITHMS.includes(jwk.alg) || header.alg !== jwk.alg) {
+    throw new Error('id token: alg does not match the JWK');
+  }
+  const key = await importJWK(jwk, jwk.alg);
   const { payload } = await jwtVerify(idToken, key, {
     issuer: cfg.issuer,
     audience: cfg.clientId,
     clockTolerance: 30,
-    algorithms: [header.alg],
+    algorithms: [jwk.alg],
+    requiredClaims: ['exp', 'iat', 'sub'],
   });
   if (options.nonce !== undefined && payload.nonce !== options.nonce) throw new Error('id token: nonce mismatch');
+  if (options.sub !== undefined && payload.sub !== options.sub) throw new Error('id token: sub changed');
   return payload;
 }

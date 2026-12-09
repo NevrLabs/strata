@@ -47,6 +47,9 @@ jobs:
           OPERATOR_TOKEN: ${{ secrets.OPERATOR_TOKEN }}
         run: |
           set -euo pipefail
+          for name in OIDC_CLIENT_SECRET SESSION_SECRET OPERATOR_TOKEN; do
+            if [ -z "${!name}" ]; then echo "::error::GitHub secret $name is empty"; exit 1; fi
+          done
           printf '%s' "$OIDC_CLIENT_SECRET" | pnpm exec wrangler secret put OIDC_CLIENT_SECRET
           printf '%s' "$SESSION_SECRET" | pnpm exec wrangler secret put SESSION_SECRET
           printf '%s' "$OPERATOR_TOKEN" | pnpm exec wrangler secret put OPERATOR_TOKEN

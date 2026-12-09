@@ -1,10 +1,10 @@
-import { importJWK, jwtVerify, type JWK } from 'jose';
+import { importJWK, jwtVerify } from 'jose';
 
 import type { Reader } from '../store/types';
 import { agentClearance, mapClearance } from './claims';
 import { authConfig, type AuthEnv } from './config';
 import { unb64u } from './cookies';
-import { jwks } from './oidc';
+import { ALGORITHMS, findKey } from './oidc';
 
 /**
  * Bearer verification for agents (design §5, K11). Cookie sessions are never
@@ -12,7 +12,6 @@ import { jwks } from './oidc';
  * and middleware that only builds a Reader falls back to anonymous.
  */
 
-const ALGORITHMS = ['RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512', 'ES256', 'ES384', 'ES512', 'EdDSA'];
 /** RFC 9068 and the `typ` Zitadel and most OIDC providers put on access tokens. */
 const TYPES = ['at+jwt', 'JWT'];
 const INTEGER_CLAIMS = ['exp', 'nbf', 'iat', 'auth_time'];
@@ -226,7 +225,17 @@ export async function verifyBearer(request: Request, env: AuthEnv): Promise<Read
   if (typeof rawHeader.kid !== 'string') throw new Error('bearer: unknown kid');
 
   if (rawPayload.iss !== cfg.issuer) throw new Error('bearer: wrong iss');
-  if (!audience(rawPayload.aud).includes(cfg.clientId)) throw new Error('bearer: aud miss');
+  // Agents are access tokens from an allowlisted agent client (design §5). The
+  // wiki's own client never qualifies, so a leaked ID token is not a bearer,
+  // and a machine (client_credentials) token from any other client is refused
+  // even on IdPs that send no `gty`.
+  if (cfg.agentClientIds.length === 0 || !cfg.agentAudience) throw new Error('bearer: agents not configured');
+  if (!audience(rawPayload.aud).includes(cfg.agentAudience)) throw new Error('bearer: aud miss');
+  const client = rawPayload.client_id ?? rawPayload.azp;
+  if (typeof client !== 'string' || !cfg.agentClientIds.includes(client)) throw new Error('bearer: client not allowed');
+  for (const claim of ['nonce', 'at_hash', 'c_hash']) {
+    if (claim in rawPayload) throw new Error('bearer: id token');
+  }
   const sub = rawPayload.sub;
   if (typeof sub !== 'string' || sub === '') throw new Error('bearer: bad sub');
   integerClaim(rawPayload, 'exp', true);
@@ -242,15 +251,14 @@ export async function verifyBearer(request: Request, env: AuthEnv): Promise<Read
     if (typeof rawPayload.gty !== 'string' || MACHINE_GRANTS.has(rawPayload.gty)) throw new Error('bearer: machine token');
   }
 
-  const keys = await jwks(cfg.issuer);
-  const jwk: JWK | undefined = keys.find((key) => key.kid === rawHeader.kid);
+  const jwk = await findKey(cfg.issuer, rawHeader.kid);
   if (!jwk) throw new Error('bearer: unknown kid');
   if (jwk.alg !== alg) throw new Error('bearer: alg does not match the JWK');
 
   const key = await importJWK(jwk, alg);
   await jwtVerify(token, key, {
     issuer: cfg.issuer,
-    audience: cfg.clientId,
+    audience: cfg.agentAudience,
     clockTolerance: 30,
     algorithms: [alg],
   });

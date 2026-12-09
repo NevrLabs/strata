@@ -12,7 +12,7 @@ let idp: FakeIdp;
 let fake: FakeD1;
 let env: AuthEnv;
 
-const secret = 'session-secret';
+const secret = 'session-secret-that-is-at-least-32-chars';
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
 const now = (): number => Math.floor(Date.now() / 1000);
 const withCookie = (id: string): Request =>
@@ -102,5 +102,25 @@ describe('refresh single-flight (K6)', () => {
     expect(reader.kind).toBe('anonymous');
     expect(idp.tokenCalls).toBe(1);
     expect(fake.rows.size).toBe(0);
+  });
+  it('the D1 lock alone serialises refresh across isolates (two module instances)', async () => {
+    const id = await expiredSession();
+    // A second isolate has its own in-memory single-flight map: only the D1 lock can serialise it.
+    vi.resetModules();
+    const other = await import('../../src/auth');
+    const [a, b] = await Promise.all([
+      resolveReader(withCookie(id), env, ctx),
+      other.resolveReader(withCookie(id), env, ctx),
+    ]);
+    expect(idp.tokenCalls).toBe(1);
+    expect(a.kind).toBe('user');
+    expect(b.kind).toBe('user');
+  });
+
+  it('a refreshed ID token for a different sub is refused (session not hijacked)', async () => {
+    const id = await expiredSession();
+    idp.sub = 'someone-else';
+    const reader = await resolveReader(withCookie(id), env, ctx);
+    expect(reader.kind).toBe('anonymous');
   });
 });

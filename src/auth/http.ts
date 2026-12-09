@@ -10,9 +10,21 @@ export function isSameOrigin(request: Request): boolean {
   }
 }
 
-/** `next` must be a same-origin absolute path; anything else falls back to `/`. */
+const NEXT_BASE = 'https://strata.invalid';
+
+/**
+ * `next` must stay on this origin. Resolve it the way a browser will (the URL
+ * parser drops tabs and newlines and treats `\` as `/`), keep it only if the
+ * origin is unchanged, and return the normalised path, never the raw input.
+ */
 export function safeNext(value: string | null): string {
-  if (!value || !value.startsWith('/') || value.startsWith('//')) return '/';
-  if (value.includes('\\') || value.includes('\n') || value.includes('\r')) return '/';
-  return value;
+  if (!value || !value.startsWith('/')) return '/';
+  try {
+    const url = new URL(value, NEXT_BASE);
+    if (url.origin !== NEXT_BASE) return '/';
+    const path = `${url.pathname}${url.search}${url.hash}`;
+    return path.startsWith('//') ? '/' : path;
+  } catch {
+    return '/';
+  }
 }

@@ -60,8 +60,7 @@ async function refreshSession(env: AuthEnv, idHash: string, now: number): Promis
   const cfg = authConfig(env);
   if (!cfg) return null;
 
-  const session = await readSession(env, idHash);
-  if (!session) return null;
+  if (!(await readSession(env, idHash))) return null;
 
   if (!(await claimRefreshLock(env, idHash, now, now + REFRESH_LOCK_SECONDS))) {
     // Another isolate holds the lock. Wait for its write; fail closed after 2 s.
@@ -73,6 +72,17 @@ async function refreshSession(env: AuthEnv, idHash: string, now: number): Promis
     }
     return null;
   }
+
+  // Re-read under the lock: another isolate may have rotated the refresh token
+  // between our first read and the lock, and refresh-token reuse detection
+  // would revoke the whole family if we sent the old one.
+  const locked = await readSession(env, idHash);
+  if (!locked) return null;
+  if (locked.accessExp > now) {
+    await releaseRefreshLock(env, idHash);
+    return locked;
+  }
+  const session = locked;
 
   const blob = session.refreshEnc ? await unseal<RefreshBlob>(cfg.sessionSecret, session.refreshEnc) : null;
   if (!blob?.refresh_token) {
@@ -103,7 +113,7 @@ async function refreshSession(env: AuthEnv, idHash: string, now: number): Promis
 
   let claims;
   try {
-    claims = await verifyIdToken(cfg, tokens.id_token);
+    claims = await verifyIdToken(cfg, tokens.id_token, { sub: session.sub });
   } catch {
     await releaseRefreshLock(env, idHash);
     return null;

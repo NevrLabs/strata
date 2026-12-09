@@ -61,6 +61,14 @@ describe('safeNext', () => {
     expect(safeNext('//evil.test/')).toBe('/');
     expect(safeNext('/\\evil.test')).toBe('/');
   });
+
+  it('rejects what a browser would resolve off-origin (tab, newline, dot segments)', () => {
+    expect(safeNext('/\t/evil.test')).toBe('/');
+    expect(safeNext('/\n/evil.test')).toBe('/');
+    expect(safeNext('/.//evil.test')).toBe('/');
+    expect(safeNext('/%09/evil.test')).toBe('/%09/evil.test');
+    expect(safeNext('/docs/a?b=1#c')).toBe('/docs/a?b=1#c');
+  });
 });
 
 describe('tx cookie sealing', () => {
