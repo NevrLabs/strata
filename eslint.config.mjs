@@ -63,7 +63,8 @@ export default [
   },
   {
     // Auth routes and the middleware read OIDC vars and secrets from `env`
-    // (design §5) and pass it to `src/auth/`; the syntax rules still forbid D1 there.
+    // (design §5) and pass it to `src/auth/`; the syntax rules still forbid D1.
+    // No other route sees `env`: they get `locals.refreshNow` (a capability) instead.
     files: ['src/auth/routes/**', 'src/middleware.ts'],
     rules: { 'no-restricted-imports': 'off' },
   },

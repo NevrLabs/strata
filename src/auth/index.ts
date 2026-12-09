@@ -56,11 +56,12 @@ function sleep(milliseconds: number): Promise<void> {
  * revocations land, within one access-token lifetime), and keep the session
  * row's hard cap.
  */
-async function refreshSession(env: AuthEnv, idHash: string, now: number): Promise<SessionRow | null> {
+async function refreshSession(env: AuthEnv, idHash: string, now: number, force = false): Promise<SessionRow | null> {
   const cfg = authConfig(env);
   if (!cfg) return null;
 
-  if (!(await readSession(env, idHash))) return null;
+  const seen = await readSession(env, idHash);
+  if (!seen) return null;
 
   if (!(await claimRefreshLock(env, idHash, now, now + REFRESH_LOCK_SECONDS))) {
     // Another isolate holds the lock. Wait for its write; fail closed after 2 s.
@@ -68,7 +69,10 @@ async function refreshSession(env: AuthEnv, idHash: string, now: number): Promis
       await sleep(100);
       const latest = await readSession(env, idHash);
       if (!latest) return null;
-      if (latest.accessExp > now) return latest;
+      // A forced refresh must see the holder's write, not just a live token:
+      // the row is rewritten (and the lock cleared) in one statement, so a
+      // changed `refreshEnc` is the finished refresh. Otherwise fail closed.
+      if (force ? latest.refreshEnc !== seen.refreshEnc : latest.accessExp > now) return latest;
     }
     return null;
   }
@@ -78,7 +82,7 @@ async function refreshSession(env: AuthEnv, idHash: string, now: number): Promis
   // would revoke the whole family if we sent the old one.
   const locked = await readSession(env, idHash);
   if (!locked) return null;
-  if (locked.accessExp > now) {
+  if (!force && locked.accessExp > now) {
     await releaseRefreshLock(env, idHash);
     return locked;
   }
@@ -134,14 +138,22 @@ async function refreshSession(env: AuthEnv, idHash: string, now: number): Promis
 }
 
 /**
+ * K7/F1: a bearer is verified only for the JSON API. Every other route builds
+ * its reader from the cookie alone and ignores `Authorization`, so an agent
+ * token can read but never inherit a user's `page:*` perms on the editor.
+ */
+export const bearerScope = (request: Request): boolean => new URL(request.url).pathname.startsWith('/_strata/api/');
+
+/**
  * The one Reader builder (design §2). A bearer token is verified on its own and
- * never falls back to a cookie (K7). A bad bearer does not throw here: routes
- * that require an agent call `verifyBearer` directly and answer 401.
+ * never falls back to a cookie (K7), but only inside the bearer API's scope. A
+ * bad bearer does not throw here: routes that require an agent call
+ * `verifyBearer` directly and answer 401.
  */
 export async function resolveReader(request: Request, env: AuthEnv, ctx: ExecutionContext): Promise<Reader> {
   void ctx;
 
-  if (request.headers.has('authorization')) {
+  if (bearerScope(request) && request.headers.has('authorization')) {
     try {
       return await verifyBearer(request, env);
     } catch {
@@ -170,4 +182,26 @@ export async function resolveReader(request: Request, env: AuthEnv, ctx: Executi
   }
 
   return session ? readerFromSession(session) : anonymousReader;
+}
+
+/**
+ * §6: before a level is lowered, the reader is re-checked against the IdP. A
+ * forced refresh recomputes clearance and perms from a fresh ID token, so a
+ * revocation lands now rather than within one access-token lifetime. Anything
+ * short of a verified refresh is anonymous: the caller then refuses the write.
+ */
+export async function refreshNow(request: Request, env: AuthEnv): Promise<Reader> {
+  const cfg = authConfig(env);
+  if (!cfg) return anonymousReader;
+
+  const cookie = readCookie(request, SESSION_COOKIE);
+  if (!cookie) return anonymousReader;
+
+  const now = Math.floor(Date.now() / 1000);
+  const idHash = await sha256Hex(cookie);
+  const session = await readSession(env, idHash);
+  if (!session || session.expiresAt <= now) return anonymousReader;
+
+  const refreshed = await singleFlight(idHash, () => refreshSession(env, idHash, now, true));
+  return refreshed ? readerFromSession(refreshed) : anonymousReader;
 }

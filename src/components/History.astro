@@ -1,0 +1,86 @@
+---
+import { LEVELS } from '../levels';
+import type { Revision } from '../store/types';
+import Badge from './Badge.astro';
+
+interface Props {
+  path: string;
+  revisions: Revision[];
+  /** The published revision's id, or null while the page has none. */
+  publishedId: number | null;
+}
+
+const { path, revisions, publishedId } = Astro.props;
+const pageHref = path === '/' ? '/docs/' : `/docs${path}`;
+---
+
+<p class="strata-history__links">
+  <a href={pageHref}>View page</a>
+  <a href={`/_strata/edit${path === '/' ? '/' : path}`}>Edit</a>
+</p>
+
+{
+  revisions.length === 0 ? (
+    <p>No revisions you can see.</p>
+  ) : (
+    <table class="strata-history">
+      <thead>
+        <tr>
+          <th>When</th>
+          <th>Title</th>
+          <th>Level</th>
+          <th>Author</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {revisions.map((revision, index) => (
+          <tr>
+            <td>{revision.created_at}</td>
+            <td>
+              {revision.title}
+              {revision.id === publishedId && <span class="strata-history__published"> · published</span>}
+            </td>
+            <td>
+              <Badge level={revision.level} />
+              <span class="strata-history__level">{LEVELS[revision.level - 1] ?? revision.level}</span>
+            </td>
+            <td>{revision.author_name}</td>
+            <td>
+              {index + 1 < revisions.length && (
+                <a href={`/_strata/diff/${revisions[index + 1].id}/${revision.id}`}>diff</a>
+              )}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+<style>
+  .strata-history {
+    width: 100%;
+    margin-block: 1rem;
+    border-collapse: collapse;
+    font-size: var(--sl-text-sm);
+  }
+  .strata-history th,
+  .strata-history td {
+    padding: 0.4rem 0.6rem;
+    border-bottom: 1px solid var(--sl-color-gray-6);
+    text-align: start;
+  }
+  .strata-history__published {
+    color: var(--sl-color-green-high);
+  }
+  .strata-history__level {
+    margin-inline-start: 0.4rem;
+    color: var(--sl-color-gray-3);
+  }
+  .strata-history__links {
+    display: flex;
+    gap: 1rem;
+    font-size: var(--sl-text-sm);
+  }
+</style>

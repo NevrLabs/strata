@@ -198,5 +198,37 @@ code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/_strata/login")
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/_strata/logout")
 [ "$code" = 403 ] && ok "/_strata/logout refuses a cross-origin POST (K8)" || bad "/_strata/logout answered $code"
 
+# --- P3 wiring: the editor, its endpoints and its script are routed ----------
+# The editor needs page:write, so it is Strata's one 404 for this anonymous run.
+# (Not compared byte-for-byte with /docs/*: the renderer is shared, but the URL
+# differs, so a canonical or current-link marker may differ; the K2 byte checks
+# above own the page-object case.)
+code=$(curl -s -o edit404.html -w '%{http_code}' "$BASE/_strata/edit/public")
+if [ "$code" = 404 ] && grep -q 'This page could not be found' edit404.html; then
+  ok "the editor without page:write renders Strata's 404"
+else
+  bad "the editor answered $code without Strata's 404 page"
+  head -5 edit404.html
+fi
+
+# The browser script is served from same origin, so script-src 'self' covers it.
+curl -s -D editjs.hdr -o edit.js "$BASE/_strata/edit/client.js"
+if [ "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/_strata/edit/client.js")" = 200 ] &&
+  grep -qi '^content-type: text/javascript' editjs.hdr && grep -q 'data-strata-editor' edit.js; then
+  ok "/_strata/edit/client.js serves the editor script"
+else
+  bad "the editor script is not served (the editor would be inert)"
+  head -5 editjs.hdr
+fi
+
+# Every editor write is same-origin (K8); this run has no session, so a
+# same-origin POST is a 403 for permissions rather than a 404.
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+  -H 'Origin: https://evil.example' -d '{"action":"save","level":1}' "$BASE/_strata/edit/write/public")
+[ "$code" = 403 ] && ok "/_strata/edit/write refuses a cross-origin POST (K8)" || bad "editor write answered $code"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+  -H "Origin: $BASE" -d '{"action":"save","level":1}' "$BASE/_strata/edit/write/public")
+[ "$code" = 403 ] && ok "/_strata/edit/write needs page:write" || bad "editor write answered $code without a session"
+
 rm -f object.bin
 exit $fail

@@ -1,11 +1,13 @@
 import { defineMiddleware } from 'astro:middleware';
 import { env } from 'cloudflare:workers';
 
-import { resolveReader } from './auth';
+import { refreshNow, resolveReader } from './auth';
 import { CSP } from './csp';
 
 export const onRequest = defineMiddleware(async (context, next) => {
   // §2: the one Reader per request; anonymous when sign-in is not configured.
+  // K1: routes get the capability, never the env (which holds the secrets).
+  context.locals.refreshNow = () => refreshNow(context.request, env);
   context.locals.reader = await resolveReader(context.request, env, context.locals.cfContext as ExecutionContext);
 
   const response = await next();

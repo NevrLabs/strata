@@ -1,0 +1,141 @@
+---
+import { LEVELS, TOP_LEVEL } from '../levels';
+import { pageLinks, renderMarkdown } from '../render/markdown';
+import { visiblePaths } from '../store/pages';
+import type { EditTarget } from '../store/write';
+
+interface Props {
+  path: string;
+  target: EditTarget | null;
+  clearance: number;
+  canClassify: boolean;
+  canManage: boolean;
+}
+
+const { path, target, clearance, canClassify, canManage } = Astro.props;
+
+// §6: a new page gets min(top, the writer's clearance), and the store enforces
+// it — a writer without `page:classify` cannot choose a level at all.
+const level = target?.level ?? Math.min(TOP_LEVEL, clearance);
+const labels = LEVELS.slice(0, Math.max(clearance, 1));
+const head = target?.head_revision_id ?? null;
+const published = target?.published_revision_id ?? null;
+
+const bodyMd = target?.body_md ?? '';
+const visible = await visiblePaths(Astro.locals.reader, pageLinks(bodyMd, path));
+const { html } = renderMarkdown(bodyMd, { currentPath: path, visible });
+---
+
+<div
+  class="strata-editor"
+  data-strata-editor
+  data-path={path}
+  data-head={head ?? ''}
+  data-published={published ?? ''}
+  data-level={level}
+>
+  <div class="strata-editor__fields">
+    <label>Title<input name="title" value={target?.title ?? ''} /></label>
+    <label>
+      Level
+      <select name="level" disabled={!canClassify}>
+        {
+          labels.map((label, index) => (
+            <option value={index + 1} selected={index + 1 === level}>
+              {label}
+            </option>
+          ))
+        }
+      </select>
+    </label>
+    <label>Order<input name="order" type="number" value={target?.order ?? 0} /></label>
+    <label>Description<input name="description" value={target?.description ?? ''} /></label>
+  </div>
+
+  <div class="strata-editor__panes">
+    <textarea name="body_md" spellcheck="false" rows="24">{bodyMd}</textarea>
+    <div class="strata-editor__preview" data-preview><Fragment set:html={html} /></div>
+  </div>
+
+  <div class="strata-editor__actions">
+    <button type="button" data-action="save">Save</button>
+    <button type="button" data-action="publish" disabled={head === null || head === published}>Publish</button>
+    {canManage && <button type="button" data-action="archive">Archive</button>}
+    <span data-note role="status"></span>
+  </div>
+
+  <pre class="strata-editor__conflict" data-conflict hidden></pre>
+
+  <script is:inline src="/_strata/edit/client.js" defer></script>
+</div>
+
+<style>
+  .strata-editor__fields {
+    display: grid;
+    grid-template-columns: 2fr 1fr 1fr 2fr;
+    gap: 0.75rem;
+    margin-block: 1rem;
+  }
+  .strata-editor__fields label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-3);
+  }
+  .strata-editor__fields input,
+  .strata-editor__fields select {
+    padding: 0.35rem 0.5rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.25rem;
+    background: var(--sl-color-black);
+    color: var(--sl-color-white);
+    font-size: var(--sl-text-base);
+  }
+  .strata-editor__panes {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+    align-items: start;
+  }
+  .strata-editor__panes textarea {
+    width: 100%;
+    padding: 0.75rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.25rem;
+    background: var(--sl-color-black);
+    color: var(--sl-color-white);
+    font-family: var(--sl-font-mono);
+    font-size: var(--sl-text-sm);
+  }
+  .strata-editor__preview {
+    padding: 0.75rem 1rem;
+    border: 1px dashed var(--sl-color-gray-5);
+    border-radius: 0.25rem;
+    min-height: 10rem;
+  }
+  .strata-editor__actions {
+    display: flex;
+    gap: 0.75rem;
+    align-items: center;
+    margin-block: 1rem;
+  }
+  .strata-editor__actions button {
+    padding: 0.4rem 0.9rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.25rem;
+    background: var(--sl-color-gray-6);
+    color: var(--sl-color-white);
+    cursor: pointer;
+  }
+  .strata-editor__conflict {
+    padding: 0.75rem;
+    border: 1px solid var(--sl-color-orange-high);
+    border-radius: 0.25rem;
+    overflow-x: auto;
+  }
+  [data-note] {
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-3);
+  }
+</style>

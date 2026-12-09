@@ -40,6 +40,15 @@ export function strata({ levels = ['Public', 'Internal', 'Confidential', 'Restri
               injectRoute({ pattern: '/_strata/files/[id]', entrypoint: route('files.ts') });
               injectRoute({ pattern: '/_strata/api/[...rest]', entrypoint: route('api.ts') });
               injectRoute({ pattern: '/_strata/admin/import', entrypoint: route('import.ts') });
+              // P3: the editor, its JSON write + preview endpoints, and its
+              // browser script. The script is served so `script-src 'self'`
+              // covers it and the §8 hash list stays unchanged.
+              injectRoute({ pattern: '/_strata/edit/[...path]', entrypoint: route('edit.astro') });
+              injectRoute({ pattern: '/_strata/edit/preview', entrypoint: route('edit-preview.ts') });
+              injectRoute({ pattern: '/_strata/edit/write/[...path]', entrypoint: route('edit-write.ts') });
+              injectRoute({ pattern: '/_strata/edit/client.js', entrypoint: route('edit-client.ts') });
+              injectRoute({ pattern: '/_strata/history/[...path]', entrypoint: route('history.astro') });
+              injectRoute({ pattern: '/_strata/diff/[...ids]', entrypoint: route('diff.astro') });
               for (const authRoute of authRoutes) injectRoute(authRoute);
             },
           },

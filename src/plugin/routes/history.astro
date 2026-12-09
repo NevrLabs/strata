@@ -1,0 +1,27 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+
+import History from '../../components/History.astro';
+import { getPage, listPages } from '../../store/pages';
+import { canonicalPath } from '../../store/paths';
+import { listRevisions } from '../../store/revisions';
+import { buildSidebar } from '../../store/sidebar';
+
+const reader = Astro.locals.reader;
+const path = canonicalPath('/' + (Astro.params.path ?? ''));
+if (path === '') return Astro.rewrite('/404');
+
+// §2 decides both halves: the page must be visible to this reader, and
+// `listRevisions` then drops every revision above their clearance — with no
+// "N hidden" counter to hint at what was filtered out.
+const page = await getPage(reader, path);
+if (!page) return Astro.rewrite('/404');
+
+const revisions = await listRevisions(reader, page.id);
+const sidebar = buildSidebar(await listPages(reader));
+const publishedId = page.status === 'published' ? page.revision_id : null;
+---
+
+<StarlightPage frontmatter={{ title: `History: ${page.title}` }} sidebar={sidebar}>
+  <History path={path} revisions={revisions} publishedId={publishedId} />
+</StarlightPage>
