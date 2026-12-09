@@ -48,6 +48,18 @@ export function mapClearance(claims: Record<string, unknown>, mapping: ClaimMapp
 }
 
 /**
+ * What the header shows for a signed-in reader: the ID token's `name`, else its
+ * `preferred_username`, else nothing (the caller falls back to the subject).
+ */
+export function displayName(claims: Record<string, unknown>): string | null {
+  for (const key of ['name', 'preferred_username']) {
+    const value = claims[key];
+    if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 120);
+  }
+  return null;
+}
+
+/**
  * An agent sees at most one level below the install's top (design §5): a
  * constant per install, never per request.
  */

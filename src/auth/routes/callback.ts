@@ -1,7 +1,7 @@
 import type { APIRoute } from 'astro';
 import { env } from 'cloudflare:workers';
 
-import { mapClearance } from '../claims';
+import { displayName, mapClearance } from '../claims';
 import { authConfig } from '../config';
 import {
   SESSION_COOKIE,
@@ -57,6 +57,7 @@ export const GET: APIRoute = async ({ request }) => {
     const { clearance, perms } = mapClearance(claims, cfg.mapping);
     identity = {
       sub,
+      name: displayName(claims),
       clearance,
       perms,
       idToken: tokens.id_token,
@@ -72,6 +73,7 @@ export const GET: APIRoute = async ({ request }) => {
   try {
     id = await createSession(env, {
       sub: identity.sub,
+      name: identity.name,
       clearance: identity.clearance,
       perms: identity.perms,
       refreshEnc: identity.refreshToken

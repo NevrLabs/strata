@@ -91,6 +91,12 @@ if [ "$code" = 404 ] && grep -q 'Not found' body404.html; then
 else
   bad "unknown path returned $code without Strata's 404 page"
 fi
+# A 404 served directly (no rewrite) must not reflect the requested path either (K2, R-P6 m1).
+if grep -q 'href="/_strata/login"' body404.html && ! grep -q 'no-such-page' body404.html; then
+  ok "the directly served 404 carries no next and does not name the requested path"
+else
+  bad "the directly served 404 carries a next, or names the requested path"
+fi
 
 # --- K3: links, sidebar and search never expose a hidden page -------------------
 curl -s "$BASE/docs/public" -o public.html
@@ -104,10 +110,10 @@ if ! grep -q '/docs/secret' public.html; then
 else
   bad "the sidebar lists the level-4 page"
 fi
-if grep -q 'href="/_strata/login' public.html; then
-  ok "the header shows a sign-in link for anonymous readers"
+if grep -q 'href="/_strata/login?next=%2Fdocs%2Fpublic"' public.html; then
+  ok "the header shows a sign-in link that returns to the page (next=/docs/public)"
 else
-  bad "the header has no sign-in link (the SocialIcons override is not rendered)"
+  bad "the header's sign-in link is missing or does not carry next=/docs/public"
 fi
 
 hits=$(curl -s "$BASE/_strata/search?q=needle")
@@ -158,6 +164,14 @@ if cmp -s import404.html page404.html; then
   ok "the operator 404 is the same bytes as any other 404"
 else
   bad "the operator 404 differs from the one renderer"
+fi
+# A 404 page sends no `next` (it would be `/404`): sign-in returns the reader via
+# the Referer instead, and the requested path is never reflected into the body
+# (K2, R-P5A m2).
+if grep -q 'href="/_strata/login"' page404.html && ! grep -q 'nothing-here' page404.html; then
+  ok "the 404 page's sign-in link carries no next and reflects no requested path"
+else
+  bad "the 404 page's sign-in link carries a next, or the body names the requested path"
 fi
 
 # --- K5: no cached copy survives a level change --------------------------------

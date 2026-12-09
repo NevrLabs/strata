@@ -31,7 +31,7 @@ interface RefreshBlob {
 }
 
 export function readerFromSession(session: SessionRow): Reader {
-  return { kind: 'user', sub: session.sub, clearance: session.clearance, perms: session.perms };
+  return { kind: 'user', sub: session.sub, name: session.name, clearance: session.clearance, perms: session.perms };
 }
 
 const inflight = new Map<string, Promise<SessionRow | null>>();
