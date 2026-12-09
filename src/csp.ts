@@ -15,6 +15,8 @@ export const SCRIPT_HASHES = [
   "'sha256-ucPfdYc9FPIvbmnn9ECv3eLKYLt8/heMPFQ+hNTn6jY='",
   "'sha256-wX2yOADeV+NMngflD5uYi3vl50SHC4sfM1EmylVjlX4='",
   "'sha256-yiTapURQAzVYqJIJXL03Gepg/022hHZUVvS4f8isCN8='",
+  // Strata's own `src/components/Search.astro` script, which Astro inlines (small module).
+  "'sha256-utcnBw5Lo+mfcJYH4TtssNknLnaglVs0T1NpM+OYHHg='",
 ];
 
 export const CSP = [
