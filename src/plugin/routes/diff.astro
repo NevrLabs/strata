@@ -1,0 +1,65 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+
+import Badge from '../../components/Badge.astro';
+import { diffView } from '../reads';
+import { listPages } from '../../store/pages';
+import { buildSidebar } from '../../store/sidebar';
+
+const reader = Astro.locals.reader;
+const ids = (Astro.params.ids ?? '').split('/');
+
+// §2/K2: both revisions visible, or the one 404 — a hidden side and a missing
+// side are the same answer. A top-level side is a read, so it is audited (K12).
+const view = ids.length === 2 ? await diffView(Astro.locals, Astro.request.method, ids[0], ids[1]) : null;
+if (!view) return Astro.rewrite('/404');
+
+const sidebar = buildSidebar(await listPages(reader));
+---
+
+<StarlightPage
+  frontmatter={{ title: `Diff ${view.before.id} → ${view.after.id}` }}
+  sidebar={sidebar}
+>
+  <p class="strata-diff__meta">
+    <Badge level={view.after.level} />
+    <span>{view.before.title} → {view.after.title}</span>
+    <span>{view.before.created_at} → {view.after.created_at}</span>
+  </p>
+
+  <div class="strata-diff">
+    {
+      view.lines.map((line) => (
+        <div class={`strata-diff__line strata-diff__${line.kind}`}>{line.text === '' ? '\u00a0' : line.text}</div>
+      ))
+    }
+  </div>
+</StarlightPage>
+
+<style>
+  .strata-diff {
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.25rem;
+    padding: 0.75rem 1rem;
+    font-family: var(--sl-font-mono);
+    font-size: var(--sl-text-sm);
+    overflow-x: auto;
+    margin-block: 1rem;
+  }
+  .strata-diff__line {
+    white-space: pre-wrap;
+  }
+  .strata-diff__add {
+    color: var(--sl-color-green-high);
+  }
+  .strata-diff__remove {
+    color: var(--sl-color-red-high);
+  }
+  .strata-diff__meta {
+    display: flex;
+    gap: 1rem;
+    align-items: center;
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-3);
+  }
+</style>

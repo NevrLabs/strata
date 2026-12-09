@@ -1,0 +1,63 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+
+import Editor from '../../components/Editor.astro';
+import { canWrite, listPages } from '../../store/pages';
+import { canonicalPath } from '../../store/paths';
+import { buildSidebar } from '../../store/sidebar';
+import { editorView } from '../reads';
+
+const reader = Astro.locals.reader;
+// §6: the editor needs page:write. Anyone else gets the one 404, which leaks
+// nothing about the path.
+if (!canWrite(reader)) return Astro.rewrite('/404');
+
+const path = canonicalPath('/' + (Astro.params.path ?? ''));
+if (path === '') return Astro.rewrite('/404');
+
+// A page that does not exist yet and a page this reader may not see are both
+// null: the editor opens empty for the path, and saving decides (K2). A page
+// whose head is hidden behind a visible published revision is `blind` (F5), and
+// the top-level read is audited here (K12).
+const { target, blind } = await editorView(Astro.locals, Astro.request.method, path);
+const sidebar = buildSidebar(await listPages(reader));
+const perms = reader.perms;
+const historyHref = `/_strata/history${path === '/' ? '/' : path}`;
+const title = target ? `Edit: ${target.title || path}` : blind ? "You can't edit this page" : `New page: ${path}`;
+---
+
+<StarlightPage frontmatter={{ title }} sidebar={sidebar}>
+  <p class="strata-edit__meta">
+    <code>{path}</code>
+    <a href={historyHref}>History</a>
+    {target?.source === 'repo' && <strong>Synced from git: read-only here.</strong>}
+    {target !== null && target.head_revision_id !== target.published_revision_id && (
+      <span>Unpublished changes.</span>
+    )}
+  </p>
+
+  {blind ? (
+    <p class="strata-edit__blind">You can't edit this page.</p>
+  ) : (
+    <Editor
+      path={path}
+      target={target}
+      clearance={reader.clearance}
+      canClassify={perms.includes('page:classify')}
+      canManage={perms.includes('space:manage')}
+    />
+  )}
+</StarlightPage>
+
+<style>
+  .strata-edit__blind {
+    color: var(--sl-color-gray-3);
+  }
+  .strata-edit__meta {
+    display: flex;
+    gap: 1rem;
+    align-items: center;
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-3);
+  }
+</style>

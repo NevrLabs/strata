@@ -15,8 +15,19 @@ interface PageJson {
   body_md: string;
 }
 
+/**
+ * These calls stand in for a request the middleware resolved from a bearer
+ * token: since K7 the API ignores cookies, so the header is what makes the
+ * harness reader authoritative (and `reader` is that token's reader).
+ */
 const call = async (rest: string, reader = anonymousReader, method = 'GET') => {
-  const { context } = fakeContext({ reader, params: { rest }, method });
+  const { context } = fakeContext({
+    // A verified bearer becomes an agent reader in the middleware.
+    reader: reader.kind === 'user' ? { ...reader, kind: 'agent' } : reader,
+    params: { rest },
+    method,
+    headers: { authorization: 'Bearer test' },
+  });
   return GET(context);
 };
 
@@ -105,5 +116,40 @@ describe('JSON read API (K2)', () => {
       expect(response.status).toBe(404);
       expect(await response.text()).toBe(missing);
     }
+  });
+});
+
+describe('bearer API ignores cookies (K7)', () => {
+  /**
+   * `locals.reader` stands in for whatever the middleware built. With a session
+   * cookie and no bearer it would be a signed-in user at the top clearance; the
+   * API must treat that request as anonymous anyway.
+   */
+  const signedIn = readerAt(TOP);
+
+  const cookieCall = async (rest: string, authorization?: string) => {
+    const { context } = fakeContext({
+      reader: signedIn,
+      params: { rest },
+      headers: authorization === undefined ? {} : { authorization },
+    });
+    return GET(context);
+  };
+
+  it('is anonymous on a cookie-only request', async () => {
+    await seed();
+
+    for (const rest of ['pages/secret', 'pages/internal']) {
+      const response = await cookieCall(rest);
+      expect(response.status).toBe(404);
+      const missing = await cookieCall('pages/nothing-here');
+      expect(await response.text()).toBe(await missing.text());
+    }
+
+    // A cookie reader with an Authorization header (e.g. `/_strata/%61pi/…`,
+    // which the scope check sees undecoded) is still anonymous (R2-P3 N1).
+    expect((await cookieCall('pages/secret', 'Bearer test')).status).toBe(404);
+    // The token's own reader is served, so the 404s above are K7, not a broken fixture.
+    expect((await call('pages/secret', readerAt(TOP))).status).toBe(200);
   });
 });

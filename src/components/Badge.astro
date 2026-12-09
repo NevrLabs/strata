@@ -1,0 +1,50 @@
+---
+import { LEVELS } from '../levels';
+
+interface Props {
+  level: number;
+  /** Set to render the writers' Edit link next to the label. */
+  path?: string;
+  editable?: boolean;
+}
+
+const { level, path, editable = false } = Astro.props;
+const label = LEVELS[level - 1] ?? `Level ${level}`;
+const editHref = path === undefined ? null : `/_strata/edit${path === '/' ? '/' : path}`;
+---
+
+<span class={`strata-badge strata-badge--${level}`} title={`Classification: ${label}`}>{label}</span>
+{
+  editable && editHref && (
+    <a class="strata-badge__edit" href={editHref}>
+      Edit
+    </a>
+  )
+}
+
+<style>
+  .strata-badge {
+    display: inline-block;
+    padding: 0.05rem 0.45rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 999px;
+    font-size: var(--sl-text-xs);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--sl-color-gray-2);
+    vertical-align: middle;
+  }
+  .strata-badge--1 {
+    border-color: var(--sl-color-green-high);
+    color: var(--sl-color-green-high);
+  }
+  .strata-badge--3,
+  .strata-badge--4 {
+    border-color: var(--sl-color-orange-high);
+    color: var(--sl-color-orange-high);
+  }
+  .strata-badge__edit {
+    margin-inline-start: 0.5rem;
+    font-size: var(--sl-text-sm);
+  }
+</style>
