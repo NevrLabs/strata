@@ -70,25 +70,50 @@ export interface AuditRow {
  * Reading the log needs `space:manage`; it is the only read path on `audit`.
  *
  * K2: the permission is not a clearance. A row shows only what the reader may
- * see: a row that names no page (a system event) always, and otherwise a row
- * whose page's head is at or below the reader's clearance and whose own levels
- * are too. A page above the clearance leaves no trace here, so the log cannot
- * tell a hidden page from a missing one.
+ * see. A row that names a page shows when that page is at or below the
+ * reader's clearance and the row carries no level above it. A row that names
+ * no page (a system event) shows unless its detail points at a page above the
+ * clearance: a sync's refusal names the page it refused, by path or by file,
+ * and would otherwise tell a limited manager that the page exists (R-P8 M1).
+ * So a page above the clearance leaves no trace here, and the log cannot tell
+ * a hidden page from a missing one.
+ *
+ * A page's level is the higher of its head and its published level: a reader
+ * may not read a page whose published level is above them, whatever its draft
+ * says (R-P8 m2).
  */
 export async function listAudit(reader: Reader, limit = 50): Promise<AuditRow[]> {
   if (!reader.perms.includes('space:manage')) return [];
   const { results } = await env.DB.prepare(
-    `SELECT a.id, a.at, a.actor_sub, a.action, a.page_id, a.revision_id, a.from_level, a.to_level, a.detail_json
-     FROM audit a
-     LEFT JOIN pages p ON p.id = a.page_id
-     LEFT JOIN revisions h ON h.id = p.head_revision_id
-     WHERE a.page_id IS NULL
-       OR (h.level IS NOT NULL AND h.level <= ?
-           AND (a.from_level IS NULL OR a.from_level <= ?)
-           AND (a.to_level IS NULL OR a.to_level <= ?))
-     ORDER BY a.id DESC LIMIT ?`,
+    `WITH seen AS MATERIALIZED (
+       -- ponytail: every page is classified once per call; index it when the
+       -- wiki holds more than a few thousand pages.
+       SELECT p.id,
+              h.id IS NOT NULL AND MAX(h.level, COALESCE(s.level, 0)) <= ?1 AS ok
+       FROM pages p
+       LEFT JOIN revisions h ON h.id = p.head_revision_id
+       LEFT JOIN revisions s ON s.id = p.published_revision_id
+     ),
+     rows AS (
+       SELECT a.*,
+              json_extract(CASE WHEN json_valid(a.detail_json) THEN a.detail_json END, '$.path') AS page_path,
+              json_extract(CASE WHEN json_valid(a.detail_json) THEN a.detail_json END, '$.originPath') AS origin_path
+       FROM audit a
+     )
+     SELECT id, at, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json
+     FROM rows
+     WHERE (page_id IS NOT NULL
+            AND (SELECT ok FROM seen WHERE id = page_id) = 1
+            AND (from_level IS NULL OR from_level <= ?1)
+            AND (to_level IS NULL OR to_level <= ?1))
+        OR (page_id IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM pages d
+              WHERE (SELECT ok FROM seen WHERE id = d.id) = 0
+                AND (d.path = rows.page_path OR d.origin_path = rows.origin_path)))
+     ORDER BY id DESC LIMIT ?2`,
   )
-    .bind(reader.clearance, reader.clearance, reader.clearance, limit)
+    .bind(reader.clearance, limit)
     .all<AuditRow>();
   return results;
 }

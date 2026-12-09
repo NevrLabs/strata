@@ -255,6 +255,36 @@ describe('git sync in (P4)', () => {
     expect(mock.counts.blob).toBe(1);
   });
 
+  it('keeps a refusal that names a hidden page out of a limited manager’s log (R-P8 M1)', async () => {
+    const repo = 't/audit-hidden';
+    const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
+    // A web page above the manager's clearance sits where a file would land.
+    await importPages(operator(), [{ path: '/audit-web', title: 'Web', level: 4, body_md: 'WEB' }]);
+    const mock = githubMock(repo, [doc('docs/audit-web.md', 1), doc('docs/audit-repo.md', 4)]);
+    await reconcile(id, mock);
+    expect(await count(repo, 'sync_conflict')).toBe(1);
+    expect((await getPage(systemReader, '/audit-repo'))!.level).toBe(4);
+
+    // One file comes back unusable, so its refusal names a hidden page by its
+    // file path. The other names a page that does not exist.
+    mock.setHeadSha('head-2');
+    mock.setFiles([doc('docs/audit-web.md', 1), doc('docs/audit-repo.md', 9), doc('docs/audit-bad.md', 9)]);
+    await reconcile(id, mock);
+
+    const refusals = async (reader: ReturnType<typeof operator>) =>
+      (await listAudit(reader, 500))
+        .filter((row) => detail(row).repo === repo)
+        // A run records a conflict on every pass, so compare what is there, not how often.
+        .map((row) => `${row.action} ${detail(row).path ?? detail(row).originPath}`);
+    const distinct = async (reader: ReturnType<typeof operator>) => [...new Set(await refusals(reader))].sort();
+    expect(await distinct(operator(2))).toEqual(['sync_error docs/audit-bad.md']);
+    expect(await distinct(operator())).toEqual([
+      'sync_conflict /audit-web',
+      'sync_error docs/audit-bad.md',
+      'sync_error docs/audit-repo.md',
+    ]);
+  });
+
   it('keeps a page whose file is renamed onto the same page path (R2-P4 N1)', async () => {
     const repo = 't/rename';
     const file = doc('docs/renamed.md', 1, 'Renamed');

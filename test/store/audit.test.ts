@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { audit, auditRead, listAudit } from '../../src/store/audit';
+import { importPages } from '../../src/store/import';
 import { getPage } from '../../src/store/pages';
 import { anonymousReader } from '../../src/store/types';
 import { operator, readerAt, seed, TOP } from './fixtures';
@@ -33,20 +34,36 @@ describe('read audit (K12)', () => {
     await seed();
     const secret = await getPage(readerAt(TOP), '/secret');
     await auditRead(readerAt(TOP), secret!, TOP);
+    // A page imported at 1, then 4, then 2. Its head is visible to a level-2
+    // manager, but two of its rows pass through a level they may not see.
+    const step = (level: number, body: string) => [{ path: '/ladder', title: 'Ladder', level, body_md: body }];
+    await importPages(admin, step(1, 'one'));
+    await importPages(admin, step(4, 'two'));
+    await importPages(admin, step(2, 'three'));
+    // A page published at 4 whose head was lowered to 2 in a draft. It is still
+    // not readable at level 2, so none of its rows are, even one that carries
+    // no level of its own (R-P8 m2).
+    await importPages(admin, [{ path: '/lowered', title: 'Lowered', level: 4, body_md: 'four' }]);
+    await importPages(admin, [{ path: '/lowered', title: 'Lowered', level: 2, body_md: 'draft', draft: true }]);
+    const lowered = (await getPage(admin, '/lowered'))!;
+    await audit(admin, { action: 'save', pageId: lowered.id, detail: { note: 'draft' } });
     // A system event names no page.
     await audit(operator(2), { action: 'settings_change', detail: { setting: 'site_title' } });
 
     const manager = operator(2);
     const rows = await listAudit(manager, 100);
     const hidden = new Set<number>();
-    for (const path of ['/secret', '/secret/deeper']) hidden.add((await getPage(admin, path))!.id);
+    for (const path of ['/secret', '/secret/deeper', '/lowered']) hidden.add((await getPage(admin, path))!.id);
+    const ladderPage = (await getPage(admin, '/ladder'))!.id;
 
     expect(rows.length).toBeGreaterThan(0);
     // No row names a page above the clearance, and none carries a level above it.
     expect(rows.some((row) => row.page_id !== null && hidden.has(row.page_id))).toBe(false);
     expect(rows.some((row) => (row.from_level ?? 0) > 2 || (row.to_level ?? 0) > 2)).toBe(false);
+    // The ladder page is visible, so exactly its first import is.
+    expect(rows.filter((row) => row.page_id === ladderPage).map((row) => row.to_level)).toEqual([1]);
     // What the manager may see is still there, system events included.
-    expect(rows.some((row) => row.page_id !== null && !hidden.has(row.page_id))).toBe(true);
+    expect(rows.some((row) => row.page_id !== null && !hidden.has(row.page_id) && row.page_id !== ladderPage)).toBe(true);
     expect(rows.some((row) => row.page_id === null && row.action === 'settings_change')).toBe(true);
 
     // A full clearance still reads the whole trail.
