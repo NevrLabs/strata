@@ -29,16 +29,17 @@ export function strata({ levels = DEFAULT_LEVELS }: StrataOptions = {}): Starlig
   return {
     name: 'strata',
     hooks: {
-      'config:setup'({ addIntegration, config, logger, updateConfig }) {
-        // F13: the one ladder the runtime sees is this list, as a virtual module.
-        updateConfig({ vite: { plugins: [configPlugin(levels)] } });
+      'config:setup'({ addIntegration, config, logger }) {
         if (config.prerender !== false) {
           logger.warn('Strata needs `prerender: false` in the Starlight config.');
         }
         addIntegration({
           name: 'strata-routes',
           hooks: {
-            'astro:config:setup': ({ injectRoute }) => {
+            'astro:config:setup': ({ injectRoute, updateConfig }) => {
+              // F13: the one ladder the runtime sees is this list, as a virtual
+              // module (`src/levels.ts` re-exports it).
+              updateConfig({ vite: { plugins: [configPlugin(levels)] } });
               injectRoute({ pattern: '/docs/[...slug]', entrypoint: route('Page.astro') });
               // One 404 renderer (K2). Starlight's own 404 route is disabled by the install.
               injectRoute({ pattern: '/404', entrypoint: route('NotFound.astro') });

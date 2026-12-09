@@ -6,24 +6,35 @@ import { CONFIG_ID } from '../../src/plugin/config';
 import { strata } from '../../src/plugin/index';
 
 type PluginModule = { name: string; load: (id: string) => string | null };
+type AstroSetup = (options: {
+  injectRoute: (route: unknown) => void;
+  updateConfig: (update: { vite: { plugins: PluginModule[] } }) => void;
+}) => void;
+type Integration = { name: string; hooks: { 'astro:config:setup': AstroSetup } };
 type Setup = (options: {
   addIntegration: (integration: unknown) => void;
   config: { prerender: boolean };
   logger: { warn: (message: string) => void };
-  updateConfig: (update: { vite: { plugins: PluginModule[] } }) => void;
 }) => void;
 
 /** The source the plugin registers as `virtual:strata/config`, for these levels. */
 function emitted(levels?: string[]): string {
   const plugin = strata(levels ? { levels } : {}) as StarlightPlugin;
+  let integration: Integration | undefined;
   const setup = (plugin.hooks as unknown as Record<string, Setup>)['config:setup'];
-  let source = '';
   setup({
-    addIntegration: () => {},
+    addIntegration: (value) => {
+      integration = value as Integration;
+    },
     config: { prerender: false },
     logger: { warn: () => {} },
+  });
+
+  let source = '';
+  (integration as Integration).hooks['astro:config:setup']({
+    injectRoute: () => {},
     updateConfig: ({ vite }) => {
-      source = vite.plugins.find((plugin) => plugin.name === 'strata-config')?.load('\0' + CONFIG_ID) ?? '';
+      source = vite.plugins.find((entry) => entry.name === 'strata-config')?.load('\0' + CONFIG_ID) ?? '';
     },
   });
   return source;
