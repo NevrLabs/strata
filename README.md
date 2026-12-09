@@ -27,11 +27,13 @@ jobs:
 
 Create the source once with the operator token: `POST /_strata/admin/sync-sources` with `{ "name": "acme", "path_prefix": "" }`. Store the returned token as the repo secret `STRATA_SYNC_TOKEN`. It is shown once; only its hash is kept. `STRATA_URL` is the wiki's origin.
 
-**The path the workflow sends is the page's path.** `path-prefix` is put in front of every file, so with `acme/` the file `docs/install.md` is the page `/acme/install`, served at `/docs/acme/install`. Use one prefix per repository: a page at the same path from two sources is a conflict, and the page that is already there wins. A source's `path_prefix` only narrows what it accepts to paths under it; leave it empty.
+**The path the workflow sends is the page's path.** `path-prefix` is put in front of every file, so with `acme/` the file `docs/install.md` is the page `/acme/install`, served at `/docs/acme/install`. Use one prefix per repository: a page at the same path from two sources is a conflict, and the page that is already there wins. On the push path a source's `path_prefix` only narrows what it accepts, to paths under it, and the caller's `path-prefix` must then equal it. Leave both empty unless two sources share a repository. (The optional cron pull removes the prefix instead.)
 
 A file without a `level:` in its frontmatter publishes at the top level, so only top-clearance readers see it.
 
-A run ends by sending the full list of the files it pushed, and a page of the source missing from that list is archived.
+A run ends by sending the full list of the files it pushed, as it pushed them. The wiki works out each listed file's page with the push's own rule and archives the source's pages at any other path. A listing that names a file the source would have refused on a push is rejected and archives nothing.
+
+A source that pushed under an earlier version, which removed the prefix, keeps its old pages at the root until its next run. That run archives them once the same file arrives under its full path.
 
 Link pages the way the repository links its files (`./adr/001.md`, and `index.md` for a folder) or the way Starlight does (`./adr/001.html`). Both open the page. A link to a page the reader may not see is plain text.
 

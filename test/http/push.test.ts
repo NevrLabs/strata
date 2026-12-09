@@ -7,7 +7,7 @@ import { listAudit } from '../../src/store/audit';
 import { importPages } from '../../src/store/import';
 import { getPage } from '../../src/store/pages';
 import { listRevisions } from '../../src/store/revisions';
-import { MAX_SYNC_BATCH, listRepoPages } from '../../src/store/sync';
+import { MAX_SYNC_BATCH, listRepoPages, systemReader, upsertRepoPage } from '../../src/store/sync';
 import { anonymousReader } from '../../src/store/types';
 import { operator } from '../store/fixtures';
 import { readSyncSource } from '../sync/db';
@@ -387,6 +387,45 @@ describe('push sync (P7)', () => {
     expect((await finish(token, ['docs/vocab.md', '/docs/other'])).status).toBe(400);
     expect((await finish(token, ['docs/vocab.txt'])).status).toBe(400);
     expect(await getPage(operator(), '/docs/vocab')).not.toBeNull();
+
+    // A source with a prefix, called without it: every file was refused, so the
+    // listing describes a run that did not land. It must not archive the pages.
+    const prefixed = await createSource('wipe-owner', 'acme/');
+    await pushFiles(prefixed.token, [{ path: 'acme/wipe.md', body: 'wipe body' }]);
+    expect((await finish(prefixed.token, ['wipe.md'])).status).toBe(400);
+    expect(await getPage(operator(), '/acme/wipe')).not.toBeNull();
+  });
+
+  it('matches a listing by the page its path names, so one file spelled two ways is one page (R-P9 M1)', async () => {
+    const { token } = await createSource('spell-owner');
+    await pushFiles(token, [{ path: 'docs/spell.md', body: 'spell body' }]);
+
+    for (const listing of [['./docs/spell.md'], ['/docs/spell.md'], ['docs//spell.md']]) {
+      expect(await (await finish(token, listing)).json()).toEqual({ archived: 0, remaining: 0 });
+    }
+    expect(await getPage(operator(), '/docs/spell')).toMatchObject({ status: 'published', body_md: 'spell body' });
+  });
+
+  it('archives a page left where an earlier rule put it, once its file is pushed where the rule puts it now (R-P9 M2)', async () => {
+    const { token, id } = await createSource('legacy-owner', 'ns/');
+    // The first deploy of the push removed the source's prefix, so this file
+    // was the page /legacy-x.
+    await upsertRepoPage(systemReader, {
+      source: (await readSyncSource(id))!,
+      path: '/legacy-x',
+      originPath: 'ns/x.md',
+      blobSha: 'old-rule',
+      title: 'X',
+      level: 1,
+      order: 0,
+      body: 'stale',
+    });
+    await pushFiles(token, [{ path: 'ns/x.md', body: 'fresh' }]);
+
+    expect(await (await finish(token, ['ns/x.md'])).json()).toEqual({ archived: 1, remaining: 0 });
+    const pages = await listRepoPages(id);
+    expect(pages.find((page) => page.path === '/legacy-x')?.status).toBe('archived');
+    expect(pages.find((page) => page.path === '/ns/x')).toMatchObject({ status: 'published' });
   });
 
   it('accepts from a source with a prefix only the paths under it', async () => {

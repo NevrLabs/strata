@@ -6,10 +6,12 @@ import {
   defaultTitle,
   globToRegExp,
   normalizePrefix,
+  pagePathFromRel,
   parseFrontmatter,
   resolveLevel,
   selectFiles,
 } from '../../sync/reconcile';
+import { canonicalPath } from '../../store/paths';
 import {
   MAX_BODY_BYTES,
   MAX_SYNC_BATCH,
@@ -80,6 +82,15 @@ interface PushEntry {
 const isPushedPath = (path: unknown): path is string =>
   typeof path === 'string' && path.length > 3 && path.endsWith('.md');
 
+/**
+ * What a push to this source may carry: a Markdown file under its glob and,
+ * when it has one, its prefix. The finish listing is held to the same rule.
+ */
+const acceptsPath = (source: PushOwner, path: string): boolean => {
+  const prefix = normalizePrefix(source.path_prefix);
+  return path.endsWith('.md') && globToRegExp(source.glob).test(path) && (prefix === '' || path.startsWith(prefix));
+};
+
 async function applyFiles(source: PushOwner, data: { files?: unknown }): Promise<Response> {
   const files = data.files;
   if (!Array.isArray(files)) return jsonResponse({ error: 'files must be an array' }, 400);
@@ -107,11 +118,9 @@ async function applyFiles(source: PushOwner, data: { files?: unknown }): Promise
   // path the caller sends is the page's path, so `warden/x.md` is the page
   // `/warden/x` (P9). The pull removes it instead, because a repository's
   // `docs/` folder is not a place on the wiki.
-  const prefix = normalizePrefix(source.path_prefix);
-  const glob = globToRegExp(source.glob);
   const owned: PushEntry[] = [];
   for (const entry of entries) {
-    if (!entry.path.endsWith('.md') || !glob.test(entry.path) || (prefix !== '' && !entry.path.startsWith(prefix))) {
+    if (!acceptsPath(source, entry.path)) {
       errors.push({ path: entry.path, reason: 'outside this source' });
       continue;
     }
@@ -205,9 +214,23 @@ async function finish(
     );
   }
 
-  const listed = new Set(paths as string[]);
+  // The listing is held to the rule the push applied. A path this source would
+  // have refused was never written, so a listing that holds one describes a
+  // run that did not land (a caller that forgot the source's prefix, say) and
+  // must not archive anything (R-P9 M2).
+  if ((paths as string[]).some((path) => !acceptsPath(source, path))) {
+    return jsonResponse({ error: 'the paths list names a file this source does not accept; nothing was archived' }, 400);
+  }
+
   const pages = await listRepoPages(source.id);
-  const leaving = pages.filter((page) => page.status !== 'archived' && !listed.has(page.origin_path));
+  // A page stays when its path is the one the rule derives from a listed file.
+  // Deriving it here, with the push's own rule, is what lets the client send
+  // file paths: two spellings of one file (`docs/x.md`, `./docs/x.md`) name one
+  // page, where a comparison of raw strings would have found neither and
+  // archived it. It also archives a page left where an earlier rule put it
+  // (R-P9 M1, M2).
+  const kept = new Set((paths as string[]).map((path) => canonicalPath(pagePathFromRel(path))));
+  const leaving = pages.filter((page) => page.status !== 'archived' && !kept.has(page.path));
   const batch = leaving.slice(0, MAX_SYNC_BATCH);
   await archiveRepoPages(systemReader, batch, source);
   const remaining = leaving.length - batch.length;
