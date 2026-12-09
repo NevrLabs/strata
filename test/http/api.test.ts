@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { GET } from '../../src/plugin/routes/api';
 import { listAudit } from '../../src/store/audit';
-import { anonymousReader } from '../../src/store/types';
+import { importPages } from '../../src/store/import';
+import { anonymousReader, type Reader } from '../../src/store/types';
 import { operator, readerAt, seed, TOP } from '../store/fixtures';
 import { fakeContext } from './context';
 
@@ -153,3 +154,42 @@ describe('bearer API ignores cookies (K7)', () => {
     expect((await call('pages/secret', readerAt(TOP))).status).toBe(200);
   });
 });
+
+describe('agent search (N5)', () => {
+  const agentAt = (clearance: number) => ({ ...readerAt(clearance), kind: 'agent' as const });
+
+  const search = async (q: string, reader: Reader = anonymousReader) => {
+    const { context } = fakeContext({
+      reader,
+      params: { rest: 'search' },
+      url: `https://strata.test/_strata/api/search?q=${encodeURIComponent(q)}`,
+      headers: { authorization: 'Bearer test' },
+    });
+    return GET(context);
+  };
+
+  it('runs the cookie route\'s query at the agent\'s clearance', async () => {
+    await seed();
+
+    const hits = await json<{ path: string }[]>(await search('page', agentAt(2)));
+    expect(hits.map((hit) => hit.path)).toEqual(['/', '/public', '/internal']);
+
+    // A cookie reader is anonymous here (K7): nothing above level 1 comes back.
+    expect(await json<unknown[]>(await search('page', readerAt(TOP)))).toEqual([]);
+  });
+
+  it('audits a top-level hit through the API (K12)', async () => {
+    await seed();
+    await importPages(operator(), [
+      { path: '/top-api-search', title: 'Top API search', level: TOP, body_md: 'wombat lives here' },
+    ]);
+    const reads = async () => (await listAudit(operator(), 100)).filter((row) => row.action === 'read').length;
+
+    expect(await reads()).toBe(0);
+    expect(await json<unknown[]>(await search('wombat', agentAt(TOP)))).toHaveLength(1);
+    expect(await reads()).toBe(1);
+    expect(await json<unknown[]>(await search('wombat', agentAt(TOP - 1)))).toEqual([]);
+    expect(await reads()).toBe(1);
+  });
+});
+
