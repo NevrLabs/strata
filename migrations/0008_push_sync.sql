@@ -3,10 +3,13 @@
 -- the cron pull (P4); they become nullable so a push source needs neither
 -- (a push source keeps its operator's name label in `repo`).
 -- SQLite cannot relax a column in place, so the table is rebuilt. Rows keep
--- their ids. Dropping a parent table that `pages` still references trips the
--- FK at commit even under `defer_foreign_keys` (the DROP's implicit DELETE
--- counts as an unresolved violation), so the children are detached for the
--- swap and re-attached to the same ids afterwards.
+-- their ids. `pages` carries a FK on this table, and dropping a parent table
+-- that children still reference would leave unresolved violations that fail
+-- the transaction at commit — and D1 allows no temp table to hold a mapping
+-- across the swap (SQLITE_AUTH). So the children detach themselves: each
+-- `sync_source_id` flips negative for the swap, which preserves its own
+-- mapping, and the restore flips it back onto the rebuilt table (same ids),
+-- resolving the deferred violations the way D1's foreign-key docs describe.
 PRAGMA defer_foreign_keys = ON;
 
 CREATE TABLE sync_sources_push (
@@ -26,17 +29,12 @@ CREATE TABLE sync_sources_push (
 INSERT INTO sync_sources_push (id, repo, branch, glob, path_prefix, last_applied_sha, cursor, last_run_seq)
   SELECT id, repo, branch, glob, path_prefix, last_applied_sha, cursor, last_run_seq FROM sync_sources;
 
-CREATE TEMP TABLE pages_detached AS
-  SELECT id AS page_id, sync_source_id AS source_id FROM pages WHERE sync_source_id IS NOT NULL;
-UPDATE pages SET sync_source_id = NULL;
+UPDATE pages SET sync_source_id = -sync_source_id;
 
 DROP TABLE sync_sources;
 ALTER TABLE sync_sources_push RENAME TO sync_sources;
 
-UPDATE pages
-   SET sync_source_id = (SELECT source_id FROM pages_detached WHERE page_id = pages.id)
- WHERE id IN (SELECT page_id FROM pages_detached);
-DROP TABLE pages_detached;
+UPDATE pages SET sync_source_id = -sync_source_id WHERE sync_source_id < 0;
 
 -- The pull's uniqueness (same repo, branch and prefix is one source), rebuilt.
 CREATE UNIQUE INDEX sync_sources_pull ON sync_sources (repo, branch, path_prefix);
