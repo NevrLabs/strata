@@ -94,10 +94,8 @@ describe('editor write route (§6, K8, K9)', () => {
     expect((await post('/public', { action: 'save', level: 1 }, anonymousReader)).response.status).toBe(403);
 
     const base = await head(writer(2));
-    expect(
-      (await post('/public', { action: 'save', level: 3, body_md: 'x', base_revision_id: base }, writer(2))).response
-        .status,
-    ).toBe(403);
+    const tooHigh = { action: 'save', title: 'Public', level: 3, body_md: 'x', base_revision_id: base };
+    expect((await post('/public', tooHigh, writer(2))).response.status).toBe(403);
   });
 
   it('refuses a level drop for a user until the IdP re-checks them (§6)', async () => {
