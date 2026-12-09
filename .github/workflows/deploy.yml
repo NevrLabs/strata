@@ -39,5 +39,20 @@ jobs:
       - name: Apply D1 migrations
         run: pnpm exec wrangler d1 migrations apply strata-wiki --remote
 
+      # Secrets live only in GitHub; never in wrangler.jsonc. Idempotent on re-deploy.
+      - name: Push Worker secrets
+        env:
+          OIDC_CLIENT_SECRET: ${{ secrets.OIDC_CLIENT_SECRET }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          OPERATOR_TOKEN: ${{ secrets.OPERATOR_TOKEN }}
+        run: |
+          set -euo pipefail
+          for name in OIDC_CLIENT_SECRET SESSION_SECRET OPERATOR_TOKEN; do
+            if [ -z "${!name}" ]; then echo "::error::GitHub secret $name is empty"; exit 1; fi
+          done
+          printf '%s' "$OIDC_CLIENT_SECRET" | pnpm exec wrangler secret put OIDC_CLIENT_SECRET
+          printf '%s' "$SESSION_SECRET" | pnpm exec wrangler secret put SESSION_SECRET
+          printf '%s' "$OPERATOR_TOKEN" | pnpm exec wrangler secret put OPERATOR_TOKEN
+
       - name: Deploy
         run: pnpm exec wrangler deploy
