@@ -60,6 +60,15 @@ describe('rendering (§3, K3, K4)', () => {
 
     // Query and fragment survive the rewrite.
     expect(render('[i](install?x=1#top)', ['/install'], '/guide').html).toContain('href="/docs/install?x=1#top"');
+  });
+
+  it('re-encodes the resolved path, so the browser opens the page that was checked (R-P5A m1)', () => {
+    const href = render('[x](/docs/a%3Fb)', ['/a?b']).html.match(/href="([^"]+)"/)?.[1];
+    expect(href).toBe('/docs/a%3Fb');
+    expect(decodeURIComponent(new URL(href as string, 'https://wiki.test').pathname)).toBe('/docs/a?b');
+  });
+
+  it('strips a hidden target on the same resolution (F8)', () => {
     // A hidden target is stripped on the same resolution.
     expect(render('[i](install)', [], '/guide').html).not.toContain('<a');
   });

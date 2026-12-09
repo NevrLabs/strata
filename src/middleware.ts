@@ -25,7 +25,10 @@ export const onRequest = defineMiddleware(async (context, next) => {
 
   // K5: nothing rendered from D1 is ever cached.
   if (!response.headers.has('Cache-Control')) response.headers.set('Cache-Control', 'private, no-store');
-  if (!response.headers.has('Referrer-Policy')) response.headers.set('Referrer-Policy', 'no-referrer');
+  // `same-origin`, not `no-referrer`: under `no-referrer` Chromium sends
+  // `Origin: null` on same-site form POSTs, and the K8 check refuses sign-out
+  // (R-P5A M1). Cross-origin requests still get no referrer.
+  if (!response.headers.has('Referrer-Policy')) response.headers.set('Referrer-Policy', 'same-origin');
 
   // K10 keeps its own, stricter policy on attachments.
   if (!response.headers.has('X-Content-Type-Options')) response.headers.set('X-Content-Type-Options', 'nosniff');

@@ -150,9 +150,11 @@ What the Strata plugin adds to the Starlight project (through `addIntegration`, 
 
 One header block, set by the middleware on every Worker response:
 
-`Content-Security-Policy: default-src 'self'; script-src 'self' <hashes>; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: private, no-store`.
+`Content-Security-Policy: default-src 'self'; script-src 'self' <hashes>; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` (`no-referrer` makes Chromium send `Origin: null` on same-site form POSTs, which the K8 check refuses), `Cache-Control: private, no-store`.
 
 `<hashes>` are the SHA-256 hashes of the inline scripts Starlight emits, kept as a fixed list in `src/csp.ts` (never computed from a response body, so an injected script stays blocked). CI renders pages and fails when one carries an inline script not in that list, which is how a Starlight upgrade surfaces. The policy goes in a response header, not a `<meta>` tag, because `frame-ancestors` is ignored in `<meta>`. Static assets get the same CSP and `nosniff` through `public/_headers`. Attachments get the stricter K10 policy instead.
+
+Sign-out answers a 200 page that hands off to the IdP's `end_session_endpoint` by `<meta http-equiv="refresh">`, not a 302: `form-action 'self'` also covers redirects that follow a form POST, so a 302 to the IdP would be blocked and the IdP session would survive.
 
 ## 9. Operations
 

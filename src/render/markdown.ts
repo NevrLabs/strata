@@ -64,7 +64,7 @@ function resolvePageLinkOnce(href: string, currentPath: string): PageLink | null
 
   const path = canonicalPath(pathname.slice('/docs'.length));
   if (path === '') return null;
-  return { path, href: pageUrl(path) + url.search + url.hash };
+  return { path, href: pageUrl(path.split('/').map(encodeURIComponent).join('/')) + url.search + url.hash };
 }
 
 /**
