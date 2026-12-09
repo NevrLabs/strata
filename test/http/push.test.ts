@@ -451,17 +451,20 @@ describe('push sync (P7)', () => {
       order: 0,
       body: 'stale',
     });
-    await pushFiles(token, [{ path: 'ns/z.md', body: 'fresh' }, { path: 'ns/a.md', body: 'a' }]);
+    await pushFiles(token, [{ path: 'ns/a.md', body: 'a' }]);
 
-    // The caller forgot the prefix: every current page would go, and the old page alone would stay.
+    // The caller forgot the prefix. The old page must count, or every current page would go.
     expect((await finish(token, ['z.md', 'a.md'])).status).toBe(400);
-    const pages = await listRepoPages(id);
+    let pages = await listRepoPages(id);
+    expect(pages.find((page) => page.path === '/legacy-z')).toMatchObject({ status: 'published' });
     expect(pages.find((page) => page.path === '/ns/a')).toMatchObject({ status: 'published' });
-    expect(pages.find((page) => page.path === '/ns/z')).toMatchObject({ status: 'published' });
-    // A listing with the prefix still clears the old page, because its replacement is live.
+
+    // The file arrives under its full path: the old page goes and the current one stays.
+    await pushFiles(token, [{ path: 'ns/z.md', body: 'fresh' }]);
     expect(await (await finish(token, ['ns/z.md', 'ns/a.md'])).json()).toEqual({ archived: 1, remaining: 0 });
-    expect(pages.find((page) => page.path === '/legacy-z')?.status).toBe('published');
-    expect((await listRepoPages(id)).find((page) => page.path === '/legacy-z')?.status).toBe('archived');
+    pages = await listRepoPages(id);
+    expect(pages.find((page) => page.path === '/legacy-z')?.status).toBe('archived');
+    expect(pages.find((page) => page.path === '/ns/a')?.status).toBe('published');
   });
 
   it('still finishes a listing that repeats files the source refused, as long as it names the pages', async () => {
