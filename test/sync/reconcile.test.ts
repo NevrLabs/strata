@@ -271,9 +271,10 @@ describe('git sync in (P4)', () => {
     mock.setFiles([doc('docs/audit-web.md', 1), doc('docs/audit-repo.md', 9), doc('docs/audit-bad.md', 9)]);
     await reconcile(id, mock);
 
+    const isRefusal = (row: AuditLine) => row.action === 'sync_conflict' || row.action === 'sync_error';
     const refusals = async (reader: ReturnType<typeof operator>) =>
       (await listAudit(reader, 500))
-        .filter((row) => detail(row).repo === repo)
+        .filter((row) => isRefusal(row) && detail(row).repo === repo)
         // A run records a conflict on every pass, so compare what is there, not how often.
         .map((row) => `${row.action} ${detail(row).path ?? detail(row).originPath}`);
     const distinct = async (reader: ReturnType<typeof operator>) => [...new Set(await refusals(reader))].sort();
