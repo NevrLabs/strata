@@ -46,7 +46,11 @@ export interface Attachment {
   level: number;
 }
 
+/** A search hit. The ids are what K12's read audit needs for a top-level hit. */
 export interface SearchHit {
+  id: number;
+  revision_id: number;
+  level: number;
   title: string;
   path: string;
   snippet: string;

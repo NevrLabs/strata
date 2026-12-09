@@ -14,7 +14,10 @@ const escapeLike = (query: string): string => query.replace(/[\\%_]/g, (char) =>
 export async function searchPages(reader: Reader, query: string): Promise<SearchHit[]> {
   const pattern = `%${escapeLike(query)}%`;
   const { results } = await env.DB.prepare(
-    `SELECT p.path,
+    `SELECT p.id,
+            r.id AS revision_id,
+            r.level,
+            p.path,
             r.title,
             substr(r.body_md, max(1, instr(lower(r.body_md), lower(?)) - 40), 160) AS snippet
      FROM pages p
