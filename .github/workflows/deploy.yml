@@ -56,3 +56,20 @@ jobs:
 
       - name: Deploy
         run: pnpm exec wrangler deploy
+
+      # Git sync in (G4) is optional: without all three secrets the cron logs
+      # "sync: not configured" and returns, so a partial set is not pushed.
+      - name: Push sync secrets (optional)
+        env:
+          GITHUB_APP_ID: ${{ secrets.GITHUB_APP_ID }}
+          GITHUB_APP_PRIVATE_KEY: ${{ secrets.GITHUB_APP_PRIVATE_KEY }}
+          GITHUB_INSTALLATION_ID: ${{ secrets.GITHUB_INSTALLATION_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "$GITHUB_APP_ID" ] && [ -n "$GITHUB_APP_PRIVATE_KEY" ] && [ -n "$GITHUB_INSTALLATION_ID" ]; then
+            printf '%s' "$GITHUB_APP_ID" | pnpm exec wrangler secret put GITHUB_APP_ID
+            printf '%s' "$GITHUB_APP_PRIVATE_KEY" | pnpm exec wrangler secret put GITHUB_APP_PRIVATE_KEY
+            printf '%s' "$GITHUB_INSTALLATION_ID" | pnpm exec wrangler secret put GITHUB_INSTALLATION_ID
+          else
+            echo "GitHub App sync secrets are not all set; the cron will log 'not configured' and skip."
+          fi
