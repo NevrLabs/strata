@@ -24,6 +24,8 @@ export interface Page extends PageSummary {
   status: 'draft' | 'published' | 'archived';
   body_md: string;
   level: number;
+  /** The file a repo sync took the page from; `null` for a page written on the web. */
+  origin_path?: string | null;
 }
 
 /** One stored revision. `level` is the revision's own classification. */
