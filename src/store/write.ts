@@ -45,12 +45,14 @@ export interface EditTarget {
   level: number | null;
   description: string | null;
   body_md: string | null;
+  /** The file a repo sync took the page from; absent for a page written on the web. */
+  origin_path?: string | null;
 }
 
 // The editor edits the head revision, so its title and order win over the page
 // row's (`pages.title`/`"order"` only cache the published ones, §4). A revision
 // with no order keeps the page's (N4).
-const TARGET_COLUMNS = `p.id, p.path, p.status, p.source, p.head_revision_id, p.published_revision_id,
+const TARGET_COLUMNS = `p.id, p.path, p.status, p.source, p.origin_path, p.head_revision_id, p.published_revision_id,
   COALESCE(r."order", p."order") AS "order", r.level, r.description, r.body_md, COALESCE(r.title, p.title) AS title`;
 
 /**

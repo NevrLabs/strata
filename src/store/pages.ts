@@ -31,7 +31,7 @@ const SUMMARY_COLUMNS = `p.id, p.path,
 
 export async function getPage(reader: Reader, path: string): Promise<Page | null> {
   const row = await env.DB.prepare(
-    `SELECT ${SUMMARY_COLUMNS}, r.id AS revision_id, r.body_md, r.level
+    `SELECT ${SUMMARY_COLUMNS}, p.origin_path, r.id AS revision_id, r.body_md, r.level
      ${VISIBLE_FROM}
      WHERE p.path = ? AND ${VISIBLE_WHERE}`,
   )

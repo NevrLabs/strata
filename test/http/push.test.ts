@@ -418,6 +418,52 @@ describe('push sync (P7)', () => {
     expect(await listRepoPages(id)).toEqual([expect.objectContaining({ path: '/legacy-refused', status: 'published' })]);
   });
 
+  it('archives a page left where an earlier rule put it once its file is gone from the listing (R3-P9 N1)', async () => {
+    const { token, id } = await createSource('legacy-gone-owner', 'ns/');
+    await upsertRepoPage(systemReader, {
+      source: (await readSyncSource(id))!,
+      path: '/legacy-gone',
+      originPath: 'ns/gone.md',
+      blobSha: 'old-rule',
+      title: 'Gone',
+      level: 1,
+      order: 0,
+      body: 'stale',
+    });
+    await pushFiles(token, [{ path: 'ns/kept.md', body: 'kept' }]);
+
+    // The file was deleted from the repository, so no later run brings the page that replaces it.
+    expect(await (await finish(token, ['ns/kept.md'])).json()).toEqual({ archived: 1, remaining: 0 });
+    const pages = await listRepoPages(id);
+    expect(pages.find((page) => page.path === '/legacy-gone')?.status).toBe('archived');
+    expect(pages.find((page) => page.path === '/ns/kept')).toMatchObject({ status: 'published' });
+  });
+
+  it('refuses a listing that names none of the source while a page from an earlier rule is still live (R3-P9 N2)', async () => {
+    const { token, id } = await createSource('legacy-guard-owner', 'ns/');
+    await upsertRepoPage(systemReader, {
+      source: (await readSyncSource(id))!,
+      path: '/legacy-z',
+      originPath: 'ns/z.md',
+      blobSha: 'old-rule',
+      title: 'Z',
+      level: 1,
+      order: 0,
+      body: 'stale',
+    });
+    await pushFiles(token, [{ path: 'ns/z.md', body: 'fresh' }, { path: 'ns/a.md', body: 'a' }]);
+
+    // The caller forgot the prefix: every current page would go, and the old page alone would stay.
+    expect((await finish(token, ['z.md', 'a.md'])).status).toBe(400);
+    const pages = await listRepoPages(id);
+    expect(pages.find((page) => page.path === '/ns/a')).toMatchObject({ status: 'published' });
+    expect(pages.find((page) => page.path === '/ns/z')).toMatchObject({ status: 'published' });
+    // A listing with the prefix still clears the old page, because its replacement is live.
+    expect(await (await finish(token, ['ns/z.md', 'ns/a.md'])).json()).toEqual({ archived: 1, remaining: 0 });
+    expect(pages.find((page) => page.path === '/legacy-z')?.status).toBe('published');
+    expect((await listRepoPages(id)).find((page) => page.path === '/legacy-z')?.status).toBe('archived');
+  });
+
   it('still finishes a listing that repeats files the source refused, as long as it names the pages', async () => {
     const created = (await (await createRaw({ name: 'glob-owner', glob: 'docs/**' })).json()) as { token: string };
     const { response } = await pushFiles(created.token, [

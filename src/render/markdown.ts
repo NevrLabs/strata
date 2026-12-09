@@ -45,14 +45,29 @@ interface PageLink {
 }
 
 /**
+ * A page synced from an `index.md` is its folder (`warden/guide/index.md` is
+ * `/warden/guide`), so the links inside that file start in the folder. Every
+ * other page is a file next to its links. A page written on the web has no
+ * source file and keeps the file rule.
+ */
+export const isIndexSource = (originPath: string | null | undefined): boolean =>
+  /(^|\/)index\.md$/.test(originPath ?? '');
+
+const indexBase = (currentPath: string, fromIndex: boolean): string => {
+  const base = pageUrl(currentPath);
+  return ORIGIN + base + (fromIndex && !base.endsWith('/') ? '/' : '');
+};
+
+/**
  * F8: one resolution per link, against the URL the browser is on — the sidebar's
  * `/docs<path>`, no trailing slash, so `install` on `/docs/guide` is `/docs/install`.
  * Both the visibility check and the emitted `href` use this one result.
+ * `fromIndex` starts relative links inside the page's folder instead (P10).
  */
-function resolvePageLinkOnce(href: string, currentPath: string): PageLink | null {
+function resolvePageLinkOnce(href: string, currentPath: string, fromIndex = false): PageLink | null {
   let url: URL;
   try {
-    url = new URL(href, ORIGIN + pageUrl(currentPath));
+    url = new URL(href, indexBase(currentPath, fromIndex));
   } catch {
     return null;
   }
@@ -76,8 +91,8 @@ function resolvePageLinkOnce(href: string, currentPath: string): PageLink | null
  * reference to a stored page (external, an asset, `/_strata/…`). Stored pages are
  * served under `/docs/`, so that prefix marks the docs space.
  */
-export const resolvePageLink = (href: string, currentPath: string): string | null =>
-  resolvePageLinkOnce(href, currentPath)?.path ?? null;
+export const resolvePageLink = (href: string, currentPath: string, fromIndex = false): string | null =>
+  resolvePageLinkOnce(href, currentPath, fromIndex)?.path ?? null;
 
 
 const linkTokens = (tokens: Token[]): Token[] =>
@@ -88,11 +103,11 @@ const linkTokens = (tokens: Token[]): Token[] =>
  * this reader may follow. Parsing twice (here and in `renderMarkdown`) costs a
  * fraction of a millisecond and keeps both passes dumb.
  */
-export function pageLinks(body: string, currentPath: string): string[] {
+export function pageLinks(body: string, currentPath: string, fromIndex = false): string[] {
   const found = new Set<string>();
   for (const token of linkTokens(md.parse(body, {}))) {
     if (token.type !== 'link_open') continue;
-    const path = resolvePageLink(String(token.attrGet('href') ?? ''), currentPath);
+    const path = resolvePageLink(String(token.attrGet('href') ?? ''), currentPath, fromIndex);
     if (path) found.add(path);
   }
   return [...found];
@@ -106,7 +121,7 @@ export function pageLinks(body: string, currentPath: string): string[] {
  */
 export function renderMarkdown(
   body: string,
-  options: { currentPath: string; visible: ReadonlySet<string> },
+  options: { currentPath: string; visible: ReadonlySet<string>; fromIndex?: boolean },
 ): { html: string; headings: Heading[] } {
   const tokens = md.parse(body, {});
   const headings: Heading[] = [];
@@ -125,7 +140,7 @@ export function renderMarkdown(
   for (let index = 0; index < children.length; index += 1) {
     const open = children[index];
     if (open.type !== 'link_open') continue;
-    const link = resolvePageLinkOnce(String(open.attrGet('href') ?? ''), options.currentPath);
+    const link = resolvePageLinkOnce(String(open.attrGet('href') ?? ''), options.currentPath, options.fromIndex);
     if (!link) continue;
     if (options.visible.has(link.path)) {
       // F8: emit the href this visibility decision was made for, not the raw one.

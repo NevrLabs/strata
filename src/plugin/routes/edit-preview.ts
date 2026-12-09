@@ -1,10 +1,10 @@
 import type { APIRoute } from 'astro';
 
 import { isSameOrigin } from '../../auth/http';
-import { pageLinks, renderMarkdown } from '../../render/markdown';
+import { isIndexSource, pageLinks, renderMarkdown } from '../../render/markdown';
 import { canWrite, visiblePaths } from '../../store/pages';
 import { canonicalPath } from '../../store/paths';
-import { MAX_BODY } from '../../store/write';
+import { editorTarget, MAX_BODY } from '../../store/write';
 import { jsonResponse } from '../http';
 
 interface PreviewBody {
@@ -36,7 +36,9 @@ export const POST: APIRoute = async ({ request, locals }) => {
   if (path === '') return jsonResponse({ error: 'bad path' }, 400);
   if (new TextEncoder().encode(bodyMd).length > MAX_BODY) return jsonResponse({ error: 'body over 1 MB' }, 400);
 
-  const visible = await visiblePaths(locals.reader, pageLinks(bodyMd, path));
-  const { html } = renderMarkdown(bodyMd, { currentPath: path, visible });
+  // P10: the preview resolves links exactly as the page will once it is saved.
+  const fromIndex = isIndexSource((await editorTarget(locals.reader, path))?.origin_path);
+  const visible = await visiblePaths(locals.reader, pageLinks(bodyMd, path, fromIndex));
+  const { html } = renderMarkdown(bodyMd, { currentPath: path, visible, fromIndex });
   return jsonResponse({ html });
 };

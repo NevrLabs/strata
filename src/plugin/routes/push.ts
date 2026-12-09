@@ -227,7 +227,11 @@ async function finish(
     // derives now. It goes only once that other page exists: a run whose push
     // of the file was refused must not take the old copy with it (R2-P9 F2).
     const derived = canonicalPath(pagePathFromRel(page.origin_path));
-    return derived === page.path || livePaths.has(derived);
+    // It also goes once the listing no longer names its file, whether the file
+    // was deleted or the caller forgot the prefix: no later run would bring the
+    // page that replaces it, and keeping it would let a listing that names
+    // none of the source slip past the guard below (R3-P9 N1, N2).
+    return derived === page.path || livePaths.has(derived) || !kept.has(derived);
   });
   // Emptying the source is the operator's call, however the listing gets there
   // (R-P9 M2). A caller that forgot the source's prefix had every file refused,

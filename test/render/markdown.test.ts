@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { pageLinks, renderMarkdown, resolvePageLink } from '../../src/render/markdown';
+import { isIndexSource, pageLinks, renderMarkdown, resolvePageLink } from '../../src/render/markdown';
 
 const render = (body: string, visible: string[] = [], currentPath = '/') =>
   renderMarkdown(body, { currentPath, visible: new Set(visible) });
@@ -88,6 +88,34 @@ describe('rendering (§3, K3, K4)', () => {
     expect(pageLinks('[a](./adr/001.md) [b](./adr/001.html)', '/architecture')).toEqual(['/adr/001']);
     // One suffix is removed, never two: `a.html.md` is the page `/a.html`.
     expect(resolvePageLink('./a.html.md', '/')).toBe('/a.html');
+  });
+
+  it("starts an index page's links inside its folder (P10)", () => {
+    // `/warden/architecture` is the file `warden/architecture/index.md`: its
+    // relative links sit next to that file, inside the folder.
+    expect(isIndexSource('warden/architecture/index.md')).toBe(true);
+    expect(isIndexSource('docs/architecture.md')).toBe(false);
+    expect(isIndexSource(null)).toBe(false);
+    expect(resolvePageLink('../reference/x.md', '/warden/architecture', true)).toBe('/warden/reference/x');
+    expect(resolvePageLink('./overview.md', '/warden', true)).toBe('/warden/overview');
+    // As a plain file the same links would leave the folder.
+    expect(resolvePageLink('../reference/x.md', '/warden/architecture')).toBe('/reference/x');
+    expect(resolvePageLink('./overview.md', '/warden')).toBe('/overview');
+    // The visibility check and the emitted href use that one resolution.
+    expect(pageLinks('[a](./one.md) [b](../two.md)', '/warden/architecture', true)).toEqual([
+      '/warden/architecture/one',
+      '/warden/two',
+    ]);
+    const { html } = renderMarkdown('[a](./one.md)', {
+      currentPath: '/warden/architecture',
+      visible: new Set(['/warden/architecture/one']),
+      fromIndex: true,
+    });
+    expect(html).toContain('href="/docs/warden/architecture/one"');
+    expect(renderMarkdown('[a](./one.md)', { currentPath: '/warden/architecture', visible: new Set(), fromIndex: true }).html)
+      .not.toContain('<a');
+    // The whole docs space is served with its slash already.
+    expect(resolvePageLink('./overview.md', '/', true)).toBe('/overview');
   });
 
   it('collects the page paths a body links to', () => {
