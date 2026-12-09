@@ -47,6 +47,8 @@ export function strata({ levels = DEFAULT_LEVELS }: StrataOptions = {}): Starlig
               injectRoute({ pattern: '/_strata/files/[id]', entrypoint: route('files.ts') });
               injectRoute({ pattern: '/_strata/api/[...rest]', entrypoint: route('api.ts') });
               injectRoute({ pattern: '/_strata/admin/import', entrypoint: route('import.ts') });
+              // P7: push sync — the operator's sources and the push endpoint.
+              injectRoute({ pattern: '/_strata/admin/sync-sources/[...id]', entrypoint: route('sync-sources.ts') });
               // P3: the editor, its JSON write + preview endpoints, and its
               // browser script. The script is served so `script-src 'self'`
               // covers it and the §8 hash list stays unchanged.

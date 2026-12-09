@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers';
 
+import { randomToken, sha256Hex } from '../auth/cookies';
 import { TOP_LEVEL } from '../levels';
 import { auditStatement } from './audit';
 import type { Reader } from './types';
@@ -53,7 +54,7 @@ export interface RepoPage {
 
 /** What a synced file becomes. `path` is canonical, `originPath` is the repo path. */
 export interface UpsertRepoPage {
-  source: SyncSource;
+  source: SyncOwner;
   path: string;
   originPath: string;
   blobSha: string;
@@ -73,14 +74,18 @@ export interface UpsertRepoPage {
  */
 const OWNED = `p.path = ? AND p.source = 'repo' AND p.sync_source_id = ? AND p.origin_blob_sha = ?`;
 
+/** What a write needs of its source; push and pull sources both qualify. */
+export type SyncOwner = Pick<SyncSource, 'id' | 'repo'>;
+
 /**
  * The sources the cron reconciles, least recently run first, so a source that
- * ate the budget (R2-P4 N3) goes behind the ones it starved.
+ * ate the budget (R2-P4 N3) goes behind the ones it starved. A push source
+ * (P7) has no repo for the cron to read and is never listed here.
  */
 export async function listSyncSources(): Promise<SyncSource[]> {
   const { results } = await env.DB.prepare(
     `SELECT id, repo, branch, glob, path_prefix, last_applied_sha, cursor
-     FROM sync_sources ORDER BY last_run_seq, id`,
+     FROM sync_sources WHERE branch IS NOT NULL ORDER BY last_run_seq, id`,
   ).all<SyncSource>();
   return results;
 }
@@ -204,7 +209,7 @@ export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Pro
  * gets neither the archive nor an audit row (R2-P4 N1, N2). The pair stays in
  * one batch (an even chunk size keeps it so).
  */
-export async function archiveRepoPages(reader: Reader, pages: readonly RepoPage[], source: SyncSource): Promise<void> {
+export async function archiveRepoPages(reader: Reader, pages: readonly RepoPage[], source: SyncOwner): Promise<void> {
   const guard = `id = ? AND source = 'repo' AND sync_source_id = ? AND origin_path = ? AND status <> 'archived'`;
   await batched(
     pages.flatMap((page) => {
@@ -241,8 +246,74 @@ export type SyncAuditRow =
   | { action: 'sync_error'; originPath: string; reason: string };
 
 /** A run's refusals, in batches of at most 50 statements. */
-export async function auditSyncRows(reader: Reader, source: SyncSource, rows: readonly SyncAuditRow[]): Promise<void> {
+export async function auditSyncRows(reader: Reader, source: SyncOwner, rows: readonly SyncAuditRow[]): Promise<void> {
   await batched(
     rows.map(({ action, ...detail }) => auditStatement(reader, { action, detail: { repo: source.repo, ...detail } })),
   );
+}
+
+/** One push source (P7), as the operator routes see it: no hash, no branch. */
+export interface PushSource {
+  id: number;
+  /** The operator's label; for a pull source this column is the repo. */
+  name: string;
+  glob: string;
+  path_prefix: string;
+  /** True once the token is revoked. The source's pages remain. */
+  revoked: boolean;
+}
+
+/**
+ * Push sync (P7): create a source and its token. The token is 32 random bytes,
+ * base64url, and only its SHA-256 hex is stored — it is returned once, here.
+ */
+export async function createPushSource(input: { name: string; glob?: string; path_prefix?: string }): Promise<{
+  id: number;
+  token: string;
+}> {
+  const token = randomToken();
+  const result = await env.DB.prepare(
+    `INSERT INTO sync_sources (repo, branch, glob, path_prefix, push_token_hash) VALUES (?, NULL, ?, ?, ?)`,
+  )
+    .bind(input.name, input.glob ?? '**/*.md', input.path_prefix ?? '', await sha256Hex(token))
+    .run();
+  return { id: result.meta.last_row_id as number, token };
+}
+
+/** The operator's list: push sources only, never a hash. */
+export async function listPushSources(): Promise<PushSource[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT id, repo, glob, path_prefix, push_token_hash IS NULL AS revoked
+     FROM sync_sources WHERE branch IS NULL ORDER BY id`,
+  ).all<{ id: number; repo: string; glob: string; path_prefix: string; revoked: number }>();
+  return results.map(({ id, repo, glob, path_prefix, revoked }) => ({
+    id,
+    name: repo,
+    glob,
+    path_prefix,
+    revoked: revoked !== 0,
+  }));
+}
+
+/** Revoke the token: the hash goes to NULL and the pages stay. */
+export async function revokePushSource(id: number): Promise<boolean> {
+  const result = await env.DB.prepare(
+    `UPDATE sync_sources SET push_token_hash = NULL WHERE id = ? AND branch IS NULL`,
+  )
+    .bind(id)
+    .run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
+/**
+ * The push source a Bearer token names, or null. Lookup is by the stored hash,
+ * so the plaintext token never sits in a query and a read database leaks no
+ * tokens (the same trade as the session-id hash, §4).
+ */
+export async function pushSourceByToken(
+  token: string,
+): Promise<(SyncOwner & { glob: string; path_prefix: string }) | null> {
+  return env.DB.prepare(`SELECT id, repo, glob, path_prefix FROM sync_sources WHERE push_token_hash = ?`)
+    .bind(await sha256Hex(token))
+    .first<SyncOwner & { glob: string; path_prefix: string }>();
 }
