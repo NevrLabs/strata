@@ -15,8 +15,18 @@ interface PageJson {
   body_md: string;
 }
 
+/**
+ * These calls stand in for a request the middleware resolved from a bearer
+ * token: since K7 the API ignores cookies, so the header is what makes the
+ * harness reader authoritative (and `reader` is that token's reader).
+ */
 const call = async (rest: string, reader = anonymousReader, method = 'GET') => {
-  const { context } = fakeContext({ reader, params: { rest }, method });
+  const { context } = fakeContext({
+    reader,
+    params: { rest },
+    method,
+    headers: { authorization: 'Bearer test' },
+  });
   return GET(context);
 };
 

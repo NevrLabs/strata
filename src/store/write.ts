@@ -155,7 +155,11 @@ export async function saveRevision(reader: Reader, input: SaveInput): Promise<Sa
   }
 
   const order = Number.isInteger(input.order) ? input.order : (target?.order ?? 0);
-  const result = await env.DB.batch([
+
+  // No statement below reads `last_insert_rowid()` or `changes()`: D1 does not
+  // carry those across a batch's statements, so each row is found by subselect.
+  const statements = [
+    // The page row, created by a first save (§6).
     env.DB.prepare(
       `INSERT INTO pages (path, title, "order", status, source) VALUES (?, '', ?, 'draft', 'web')
        ON CONFLICT (path) DO NOTHING`,
@@ -175,13 +179,16 @@ export async function saveRevision(reader: Reader, input: SaveInput): Promise<Sa
       path,
       base,
     ),
-    // K12, in the same transaction: `changes()` is the INSERT above, so a failed
-    // CAS leaves no audit row, and `r.level` is still the old head's level.
+    // K12: the audit row, in the same transaction and under a guard that only
+    // the revision insert above can satisfy (a revision newer than the head).
+    // It runs before the head moves, so `o.level` is still the old level.
     env.DB.prepare(
       `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       SELECT ?, ?, p.id, last_insert_rowid(), r.level, ?, ?
-       FROM pages p LEFT JOIN revisions r ON r.id = p.head_revision_id
-       WHERE p.path = ? AND changes() = 1`,
+       SELECT ?, ?, p.id, n.id, o.level, ?, ?
+       FROM pages p
+       LEFT JOIN revisions o ON o.id = p.head_revision_id
+       JOIN revisions n ON n.id = (SELECT max(id) FROM revisions x WHERE x.page_id = p.id)
+       WHERE p.path = ? AND n.id > COALESCE(p.head_revision_id, 0)`,
     ).bind(
       reader.sub ?? 'anonymous',
       levelChange ? 'classify' : 'save',
@@ -189,22 +196,39 @@ export async function saveRevision(reader: Reader, input: SaveInput): Promise<Sa
       JSON.stringify({ path }),
       path,
     ),
+    // The head moves to the revision this batch wrote.
     env.DB.prepare(
-      `UPDATE pages SET head_revision_id = last_insert_rowid(), "order" = ?, updated_at = datetime('now')
+      `UPDATE pages SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
+         "order" = ?, updated_at = datetime('now')
        WHERE path = ? AND head_revision_id IS ? AND status <> 'archived'`,
     ).bind(order, path, base),
-  ]);
+  ];
+
+  let result: D1Result[];
+  try {
+    result = await env.DB.batch(statements);
+  } catch (error) {
+    // `UNIQUE (page_id, base_revision_id)`: a second writer at this base, so the
+    // batch rolled back and nothing was written. Answer the conflict (K9).
+    if (/UNIQUE constraint failed/i.test(String(error))) {
+      const fresh = visible(reader, await readTarget(path));
+      throw fresh ? conflict(fresh) : new WriteError(404, 'not found');
+    }
+    throw error;
+  }
 
   if (result[3].meta.changes !== 1) {
-    const latest = await readTarget(path);
-    const fresh = visible(reader, latest);
+    const fresh = visible(reader, await readTarget(path));
     if (!fresh) throw new WriteError(404, 'not found');
     throw conflict(fresh);
   }
 
-  const revisionId = result[1].meta.last_row_id;
   const saved = await readTarget(path);
-  return { page_id: saved?.id ?? 0, revision_id: revisionId, created: result[0].meta.changes === 1 };
+  return {
+    page_id: saved?.id ?? 0,
+    revision_id: saved?.head_revision_id ?? 0,
+    created: result[0].meta.changes === 1,
+  };
 }
 
 export interface PublishInput {
@@ -238,25 +262,29 @@ export async function publishRevision(
   const base = input.base_published_revision_id;
   if (base !== null && (!Number.isInteger(base) || base < 1)) throw new WriteError(400, 'bad base revision');
 
+  // Audit first, under exactly the guard the CAS below uses, so the row and the
+  // publish commit together (§6, K12) and nothing reads `changes()`.
   const result = await env.DB.batch([
     env.DB.prepare(
-      `UPDATE pages SET published_revision_id = ?, title = ?, status = 'published', updated_at = datetime('now')
-       WHERE id = ? AND published_revision_id IS ? AND status <> 'archived'`,
-    ).bind(revision.id, revision.title, target.id, base),
-    env.DB.prepare(
       `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       SELECT ?, 'publish', ?, ?, (SELECT level FROM revisions WHERE id = ?), ?, ? WHERE changes() = 1`,
+       SELECT ?, 'publish', p.id, ?, (SELECT level FROM revisions WHERE id = ?), ?, ?
+       FROM pages p WHERE p.id = ? AND p.published_revision_id IS ? AND p.status <> 'archived'`,
     ).bind(
       reader.sub ?? 'anonymous',
-      target.id,
       revision.id,
       base,
       revision.level,
       JSON.stringify({ path, title: revision.title }),
+      target.id,
+      base,
     ),
+    env.DB.prepare(
+      `UPDATE pages SET published_revision_id = ?, title = ?, status = 'published', updated_at = datetime('now')
+       WHERE id = ? AND published_revision_id IS ? AND status <> 'archived'`,
+    ).bind(revision.id, revision.title, target.id, base),
   ]);
 
-  if (result[0].meta.changes !== 1) {
+  if (result[1].meta.changes !== 1) {
     const fresh = visible(reader, await readTarget(path));
     if (!fresh) throw new WriteError(404, 'not found');
     throw conflict(fresh);
@@ -275,21 +303,16 @@ export async function archivePage(reader: Reader, path: string): Promise<{ page_
 
   const result = await env.DB.batch([
     env.DB.prepare(
+      `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+       SELECT ?, 'archive', p.id, p.head_revision_id, r.level, NULL, ?
+       FROM pages p LEFT JOIN revisions r ON r.id = p.head_revision_id
+       WHERE p.id = ? AND p.status <> 'archived'`,
+    ).bind(reader.sub ?? 'anonymous', JSON.stringify({ path: canonical }), target.id),
+    env.DB.prepare(
       `UPDATE pages SET status = 'archived', updated_at = datetime('now') WHERE id = ? AND status <> 'archived'`,
     ).bind(target.id),
-    env.DB.prepare(
-      `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       SELECT ?, 'archive', ?, ?, ?, ?, ? WHERE changes() = 1`,
-    ).bind(
-      reader.sub ?? 'anonymous',
-      target.id,
-      target.head_revision_id,
-      target.level,
-      null,
-      JSON.stringify({ path: canonical }),
-    ),
   ]);
 
-  if (result[0].meta.changes !== 1) throw new WriteError(409, 'page is already archived');
+  if (result[1].meta.changes !== 1) throw new WriteError(409, 'page is already archived');
   return { page_id: target.id };
 }
