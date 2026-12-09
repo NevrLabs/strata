@@ -9,8 +9,8 @@ import { getPage } from '../../src/store/pages';
 import { listRevisions } from '../../src/store/revisions';
 import { MAX_SYNC_BATCH } from '../../src/store/sync';
 import { anonymousReader } from '../../src/store/types';
-import { readSyncSource } from '../sync/db';
 import { operator } from '../store/fixtures';
+import { readSyncSource } from '../sync/db';
 import { fakeContext } from './context';
 
 /** The vitest binding `OPERATOR_TOKEN` (vitest.config.ts). */
@@ -32,7 +32,6 @@ const createSource = async (
   expect([200, 201]).toContain(response.status);
   const created = (await response.json()) as { id: number; token: string };
   return { ...created, status: response.status };
-};
 };
 
 const push = async (body: unknown, token?: string, extraHeaders: Record<string, string> = {},
