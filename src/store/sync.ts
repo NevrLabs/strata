@@ -1,7 +1,20 @@
 import { env } from 'cloudflare:workers';
 
+import { TOP_LEVEL } from '../levels';
 import { audit } from './audit';
 import type { Reader } from './types';
+
+/**
+ * The reader that owns cron-only work (git sync in, P4). It sits at the top
+ * level so it may write a synced page at any classification, and carries the
+ * permissions every system write path checks.
+ */
+export const systemReader: Reader = {
+  kind: 'system',
+  sub: 'system',
+  clearance: TOP_LEVEL,
+  perms: ['page:write', 'page:classify', 'space:manage'],
+};
 
 /** §6: at most 50 changed files per run, then resume from `cursor`. */
 export const MAX_SYNC_BATCH = 50;

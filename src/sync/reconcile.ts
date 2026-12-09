@@ -9,12 +9,12 @@ import {
   MAX_BODY_BYTES,
   MAX_SYNC_BATCH,
   saveCursor,
+  systemReader,
   upsertRepoPage,
   webPagePaths,
   type RepoPage,
   type SyncSource,
 } from '../store/sync';
-import { systemReader } from '../store/types';
 import { getBlob, getBranchHead, getTree, installationToken, type GitHubConfig } from './github';
 
 /** The GitHub App secrets the cron reads. Optional so sync is off without them. */
