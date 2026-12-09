@@ -1,0 +1,34 @@
+/**
+ * A throwaway RSA key so `jose` can sign the App JWT in the sync tests; it
+ * authenticates nothing. Shared so more than one sync test file can use it.
+ */
+export const TEST_PRIVATE_KEY = `-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCK6eJGRkImgCzV
+UUKHeW3i7O6Py8UDb2fq0iOsBAp6umB5P1Rdq+5YBW4dO+CiNOwY/qrEVflH2S4V
+OSx3jGUH/6X0SQA6Q24FQEzQHyI5NZ9VLfMFsy+NURMIcq3AqenWpoYLZHCd1xc2
+k6oPvLUs0Q6qTMFRpitJqeKEizkyA0UX+wKlFtMUjoAKVeqmBiWyyA79iVL4qQHf
+0tMVbEFK2Fk7KRZvsEeO6D+/IQEv4LYAJM736uID/lCVfydhxD7lBw/ihM1ayoQ/
+jPtaFKfosiKXaeyQBPpnGeKFgkCKz0dbmfZsjYZXRTJNLsBzaOgGBaU+Z8YR+zFO
+AIf7s8HdAgMBAAECggEAAJSH3PVHExcAUx5PUF8tjpcsYnQYm73iA93ideTUm9RB
+FxTquWHMLpipZEJpfd4hFToBnvMJtIE1n5wpEXoIAOe7FRQ1tE5pbd0YQKx2byF2
+11s8l8vGQJ2rEpeBe40orGrui9l0AA1/S8cmqDtxRTADb/CnxDtyFHndzye7KeEf
+3BiAreObzdcPvyK5/C0nCfR7o8Ze+PXZz79E05hLtTLuMTSBlRuC3cgOHjMw62cY
+HsGqobAStwxW0m20Xx62Izwz5R8p3FxU+bA22LbQcj9iaWlSYgQqKGKcrTn77mZ0
+W57VeAqqUVZjsyA7C5boJ9PSPonCCQqRSSUa5pFMXQKBgQC+eWp8HHDdIknOixIw
+c39pUEegGXiX7xmdHpXOAHc/uMRJa8EmZGGFsdVIzd01RxlRuQJ8/q/3gBdrErHE
+WBof0qwW90ZqDPOLdC4XMgVEqkBlOXx98B4iwuSH+9QsWFdpfkqyVipYS8rbyGCp
+tP70JeU6AgyI3nR6FqdXtabvcwKBgQC6s6ar6r/BEYMPhENxw8jZ9O5R6ZTrnWhp
+d4jVLA24KNHjpGl/KCCddKfudO3l4XRDAQVOEj9itRQqFehFRjUPkAn+vK6h/B+w
+7qW5X2LmHoyriIRz63vkeb4uOPjAF2khC+RlMTa3sTQpD3SSMX4r0CoLVdxcVj8T
+pgVmUDyVbwKBgEjt6jStGxXAXCwmGYfNoTosj9AgEIlz9gWvwUIH8aDHWPiXtnPB
+uYlcJsLid9E/cNVWljpPtgZ41/6aQNBhv1bx7gw5D4/pd5KsoD0nXNcGrPNVCHKb
+7p32q1PZu0pjZMyym10fGsWF950hYsl30Kqgm90TDcOWEVjxtY8isVE7AoGAc2y/
+3UdbV3yBH2Ww4LOfCAjiEegr9mKxe4q4ILqEnNc3s9ogksl3KIFHlSfbMCTrYMVP
+x02GvHqgxcgXekSGZ2GwnDmAaYra+OMBuBIdrZEzfJUA9j2esckGZ8M3HmMazqBw
+ipMbdgNq8PuqIPvSOjoO1EU34Co+AuLAMdnnKqcCgYEAjZuiAdI77ZIS2eelYee/
+LEbCrWgE2yEzWwGz9QIZlsxOLQlopkeSZk4SAIjHe/njAOpdvklrX44EEkQwCzu8
+xnauvTgHAGV3/rZWvWBBokTpYG46jSgjHetHXT3MtGUlys2mXt9oay6LSiQhWEpA
+mz6/lcNVwMafvmcufgkP6lA=
+-----END PRIVATE KEY-----`;
+
+export const cfg = { appId: '123456', privateKey: TEST_PRIVATE_KEY, installationId: '42' };

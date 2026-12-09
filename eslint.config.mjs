@@ -58,7 +58,7 @@ export default [
   {
     // K1's exceptions (design §7): the store, the pre-Reader session lookup, and
     // the test harness that applies migrations to the ephemeral D1.
-    files: ['src/store/**', 'src/auth/sessions.ts', 'test/setup.ts', 'test/archive.ts'],
+    files: ['src/store/**', 'src/auth/sessions.ts', 'test/setup.ts', 'test/archive.ts', 'test/sync/db.ts'],
     rules: { 'no-restricted-syntax': 'off', 'no-restricted-imports': 'off' },
   },
   {

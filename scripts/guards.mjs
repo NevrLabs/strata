@@ -79,3 +79,22 @@ for (const file of sources.filter((path) => path.startsWith('src/') && !EXCEPT.t
     });
 }
 
+/* 5. Deploy secrets: GitHub refuses secret names that start with `GITHUB_`, so
+ * the sync credentials are read as `STRATA_GH_*` and mapped to the Worker's own
+ * secret names (R-P4 F5). Without this the deploy step always sees `''`. */
+const deploy = readFileSync('.github/workflows/deploy.yml', 'utf8');
+for (const secret of ['STRATA_GH_APP_ID', 'STRATA_GH_APP_PRIVATE_KEY', 'STRATA_GH_INSTALLATION_ID']) {
+  if (!deploy.includes(`secrets.${secret}`)) fail(`deploy: ${secret} is not read from the repo secrets`);
+}
+for (const [, name] of deploy.matchAll(/secrets\.(GITHUB_(?!TOKEN\b)\w+)/g)) {
+  fail(`deploy: GitHub rejects the secret name ${name}; use STRATA_GH_*`);
+}
+
+/* Report: a guard that cannot fail proves nothing. */
+if (failures.length > 0) {
+  for (const message of failures) console.error(message);
+  console.error(`guards: ${failures.length} failure(s)`);
+  process.exit(1);
+}
+console.log('guards: ok');
+

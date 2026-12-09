@@ -56,3 +56,30 @@ jobs:
 
       - name: Deploy
         run: pnpm exec wrangler deploy
+
+      # Git sync in (P4) is optional: without all three secrets the cron logs
+      # "sync: not configured" and returns, so a partial set is not pushed.
+      # GitHub refuses secret names that start with `GITHUB_`, hence STRATA_GH_*
+      # here, mapped to the Worker's own secret names (R-P4 F5).
+      - name: Push sync secrets (optional)
+        env:
+          GH_APP_ID: ${{ secrets.STRATA_GH_APP_ID }}
+          GH_APP_PRIVATE_KEY: ${{ secrets.STRATA_GH_APP_PRIVATE_KEY }}
+          GH_INSTALLATION_ID: ${{ secrets.STRATA_GH_INSTALLATION_ID }}
+        run: |
+          set -euo pipefail
+          set_count=0
+          for name in GH_APP_ID GH_APP_PRIVATE_KEY GH_INSTALLATION_ID; do
+            if [ -n "${!name}" ]; then set_count=$((set_count + 1)); fi
+          done
+          if [ "$set_count" -eq 0 ]; then
+            echo "GitHub App sync secrets are not set; the cron logs 'not configured' and skips."
+            exit 0
+          fi
+          if [ "$set_count" -ne 3 ]; then
+            echo "::error::Set all three of STRATA_GH_APP_ID, STRATA_GH_APP_PRIVATE_KEY and STRATA_GH_INSTALLATION_ID, or none"
+            exit 1
+          fi
+          printf '%s' "$GH_APP_ID" | pnpm exec wrangler secret put GITHUB_APP_ID
+          printf '%s' "$GH_APP_PRIVATE_KEY" | pnpm exec wrangler secret put GITHUB_APP_PRIVATE_KEY
+          printf '%s' "$GH_INSTALLATION_ID" | pnpm exec wrangler secret put GITHUB_INSTALLATION_ID
