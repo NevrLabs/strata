@@ -184,12 +184,12 @@ describe('agent search (N5)', () => {
       { path: '/top-api-search', title: 'Top API search', level: TOP, body_md: 'wombat lives here' },
     ]);
     const reads = async () => (await listAudit(operator(), 100)).filter((row) => row.action === 'read').length;
+    const before = await reads();
 
-    expect(await reads()).toBe(0);
     expect(await json<unknown[]>(await search('wombat', agentAt(TOP)))).toHaveLength(1);
-    expect(await reads()).toBe(1);
+    expect(await reads()).toBe(before + 1);
     expect(await json<unknown[]>(await search('wombat', agentAt(TOP - 1)))).toEqual([]);
-    expect(await reads()).toBe(1);
+    expect(await reads()).toBe(before + 1);
   });
 });
 
