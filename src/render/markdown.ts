@@ -1,8 +1,17 @@
 import MarkdownIt from 'markdown-it';
 
+import { canonicalPath } from '../store/paths';
+import { createSlugger, type Heading } from './slugger';
+
 const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'mailto:']);
 
+const ORIGIN = 'https://strata.invalid';
+
 const md = new MarkdownIt({ html: false, linkify: false });
+
+md.enable(['table', 'strikethrough']);
+
+type Token = ReturnType<typeof md.parse>[number];
 
 // K4: relative links and an explicit scheme allowlist only.
 md.validateLink = (url) => {
@@ -14,4 +23,86 @@ md.validateLink = (url) => {
   }
 };
 
-export const renderMarkdown = (body: string): string => md.render(body);
+/**
+ * The page path an internal link points at, or `null` when the link is not a
+ * reference to a stored page (external, an asset, `/_strata/…`, a bare `#hash`).
+ * Stored pages are served under `/docs/`, so that prefix marks the docs space;
+ * relative links resolve against the current page as a directory, which is what
+ * an index page expects.
+ */
+export function resolvePageLink(href: string, currentPath: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(href, ORIGIN + '/docs' + currentPath + '/');
+  } catch {
+    return null;
+  }
+  if (url.origin !== ORIGIN) return null;
+
+  const pathname = url.pathname.replace(/\.html$/, '');
+  if (pathname === '/docs') return '/';
+  if (!pathname.startsWith('/docs/')) return null;
+  return canonicalPath(pathname.slice('/docs'.length));
+}
+
+const linkTokens = (tokens: Token[]): Token[] =>
+  tokens.flatMap((token) => (token.type === 'inline' && token.children ? token.children : []));
+
+/**
+ * K3: the page paths a body links to, so one store query can decide which links
+ * this reader may follow. Parsing twice (here and in `renderMarkdown`) costs a
+ * fraction of a millisecond and keeps both passes dumb.
+ */
+export function pageLinks(body: string, currentPath: string): string[] {
+  const found = new Set<string>();
+  for (const token of linkTokens(md.parse(body, {}))) {
+    if (token.type !== 'link_open') continue;
+    const path = resolvePageLink(String(token.attrGet('href') ?? ''), currentPath);
+    if (path) found.add(path);
+  }
+  return [...found];
+}
+
+/**
+ * §3 rendering. `visible` is the set of page paths this reader may see (K3): a
+ * link to anything else renders as plain text, exactly like a link to a page
+ * that does not exist. `html: false` means stored Markdown can never inject
+ * markup (K4).
+ */
+export function renderMarkdown(
+  body: string,
+  options: { currentPath: string; visible: ReadonlySet<string> },
+): { html: string; headings: Heading[] } {
+  const tokens = md.parse(body, {});
+  const headings: Heading[] = [];
+  const slug = createSlugger();
+
+  tokens.forEach((token, index) => {
+    if (token.type !== 'heading_open') return;
+    const inline = tokens[index + 1];
+    const text = inline?.type === 'inline' ? inline.content : '';
+    const id = slug(text);
+    token.attrSet('id', id);
+    headings.push({ depth: Number(token.tag.slice(1)), slug: id, text });
+  });
+
+  const children = linkTokens(tokens);
+  for (let index = 0; index < children.length; index += 1) {
+    const open = children[index];
+    if (open.type !== 'link_open') continue;
+    const path = resolvePageLink(String(open.attrGet('href') ?? ''), options.currentPath);
+    if (!path || options.visible.has(path)) continue;
+    // A hidden link and its close become `hidden`, which markdown-it's renderer
+    // skips, leaving the link text in place.
+    open.hidden = true;
+    for (let close = index + 1; close < children.length; close += 1) {
+      if (children[close].type === 'link_close') {
+        children[close].hidden = true;
+        index = close;
+        break;
+      }
+    }
+  }
+
+  return { html: md.renderer.render(tokens, md.options, {}), headings };
+}

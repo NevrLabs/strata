@@ -9,3 +9,9 @@ preview.log
 page.html
 body404.html
 deploy.log
+seed.log
+object.bin
+*.hdr
+*.out
+dist.log
+public.html

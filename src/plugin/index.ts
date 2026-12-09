@@ -35,6 +35,9 @@ export function strata({ levels = ['Public', 'Internal', 'Confidential', 'Restri
               // One 404 renderer (K2). Starlight's own 404 route is disabled by the install.
               injectRoute({ pattern: '/404', entrypoint: route('NotFound.astro') });
               injectRoute({ pattern: '/_strata/search', entrypoint: route('search.ts') });
+              injectRoute({ pattern: '/_strata/files/[id]', entrypoint: route('files.ts') });
+              injectRoute({ pattern: '/_strata/api/[...rest]', entrypoint: route('api.ts') });
+              injectRoute({ pattern: '/_strata/admin/import', entrypoint: route('import.ts') });
             },
           },
         });

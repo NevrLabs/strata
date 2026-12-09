@@ -191,7 +191,7 @@ function segment(token: string, index: number): Json {
 
 function bearer(request: Request): string {
   const header = request.headers.get('authorization') ?? '';
-  const match = /^Bearer (.+)$/i.exec(header.trim());
+  const match = header.trim().match(/^Bearer (.+)$/i);
   if (!match) throw new Error('bearer: missing token');
   return match[1];
 }

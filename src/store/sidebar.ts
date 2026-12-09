@@ -5,14 +5,64 @@ export interface SidebarLink {
   link: string;
 }
 
+export interface SidebarGroup {
+  label: string;
+  items: SidebarEntry[];
+}
+
+/** The subset of Starlight's sidebar entry shapes Strata emits. */
+export type SidebarEntry = SidebarLink | SidebarGroup;
+
 export const pageUrl = (path: string) => (path === '/' ? '/docs/' : '/docs' + path);
 
+interface Node {
+  segment: string;
+  page?: PageSummary;
+  children: Map<string, Node>;
+}
+
+const labelOf = (node: Node) => node.page?.title ?? node.segment;
+
+const byOrder = (a: Node, b: Node) =>
+  (a.page?.order ?? Number.MAX_SAFE_INTEGER) - (b.page?.order ?? Number.MAX_SAFE_INTEGER) ||
+  labelOf(a).localeCompare(labelOf(b));
+
+const toEntry = (node: Node): SidebarEntry => {
+  const items: SidebarEntry[] = [];
+  if (node.page) items.push({ label: node.page.title, link: pageUrl(node.page.path) });
+  items.push(...render(node.children));
+  return node.children.size === 0 ? (items[0] as SidebarEntry) : { label: labelOf(node), items };
+};
+
+function render(children: Map<string, Node>): SidebarEntry[] {
+  return [...children.values()].sort(byOrder).map(toEntry);
+}
+
 /**
- * The sidebar for one reader, from exactly the pages that reader can see.
- * ponytail: flat list; P1 groups by path segment and adds prev/next.
+ * §3 sidebar, built from exactly the pages this reader can see: each path
+ * segment is a group labelled by its index page's title (or the segment name),
+ * and the index page is the group's first link. Siblings sort by `order`, then
+ * `title`; Starlight derives prev/next from the same order.
  */
-export function buildSidebar(pages: PageSummary[]): SidebarLink[] {
-  return [...pages]
-    .sort((a, b) => a.order - b.order || a.title.localeCompare(b.title))
-    .map((page) => ({ label: page.title, link: pageUrl(page.path) }));
+export function buildSidebar(pages: readonly PageSummary[]): SidebarEntry[] {
+  const root: Node = { segment: '', children: new Map() };
+
+  for (const page of pages) {
+    const segments = page.path.split('/').filter(Boolean);
+    let node = root;
+    for (const segment of segments) {
+      let child = node.children.get(segment);
+      if (!child) {
+        child = { segment, children: new Map() };
+        node.children.set(segment, child);
+      }
+      node = child;
+    }
+    node.page = page;
+  }
+
+  const entries: SidebarEntry[] = [];
+  if (root.page) entries.push({ label: root.page.title, link: pageUrl(root.page.path) });
+  entries.push(...render(root.children));
+  return entries;
 }

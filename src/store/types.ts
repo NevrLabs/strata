@@ -16,8 +16,38 @@ export interface PageSummary {
   order: number;
 }
 
-/** A page plus the published revision Strata renders. */
+/** A page plus the revision §2 says this reader may render. */
 export interface Page extends PageSummary {
+  revision_id: number;
+  status: 'draft' | 'published' | 'archived';
   body_md: string;
   level: number;
+}
+
+/** One stored revision. `level` is the revision's own classification. */
+export interface Revision {
+  id: number;
+  page_id: number;
+  body_md: string;
+  title: string;
+  level: number;
+  author_sub: string;
+  author_name: string;
+  created_at: string;
+}
+
+export interface Attachment {
+  id: number;
+  page_id: number;
+  r2_key: string;
+  sniffed_type: string;
+  bytes: number;
+  sha256: string;
+  level: number;
+}
+
+export interface SearchHit {
+  title: string;
+  path: string;
+  snippet: string;
 }

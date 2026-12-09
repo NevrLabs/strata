@@ -1,34 +1,30 @@
 import { defineMiddleware } from 'astro:middleware';
 
-import { anonymousReader } from './store/types';
+import { CSP } from './csp';
+import { anonymousReader, type Reader } from './store/types';
+
+/**
+ * The seam with P2. `src/auth/index.ts` will export the real resolver; until
+ * then every request is anonymous, which §2 treats as clearance 1.
+ */
+async function resolveReader(request: Request): Promise<Reader> {
+  void request;
+  return anonymousReader;
+}
 
 export const onRequest = defineMiddleware(async (context, next) => {
-  // P1 replaces this with session/bearer resolution.
-  context.locals.reader = anonymousReader;
+  context.locals.reader = await resolveReader(context.request);
 
   const response = await next();
 
-  // K5 + K4. Astro 7's `security.csp` only emits a <meta> policy for prerendered
-  // pages, and this install renders every page on demand, so the whole policy is a
-  // header. Starlight's theme script is inline by design (no flash), and Astro 7 has
-  // no runtime nonce/hash API for SSR, so scripts allow 'unsafe-inline' until P1
-  // either bundles that script or Astro grows the API.
-  response.headers.set(
-    'Content-Security-Policy',
-    [
-      "default-src 'self'",
-      "script-src 'self' 'unsafe-inline'",
-      "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data:",
-      "frame-ancestors 'none'",
-      "form-action 'self'",
-      "base-uri 'none'",
-      "object-src 'none'",
-    ].join('; '),
-  );
-  response.headers.set('X-Content-Type-Options', 'nosniff');
-  response.headers.set('Referrer-Policy', 'no-referrer');
-  response.headers.set('Cache-Control', 'private, no-store');
+  // K5: nothing rendered from D1 is ever cached.
+  if (!response.headers.has('Cache-Control')) response.headers.set('Cache-Control', 'private, no-store');
+  if (!response.headers.has('Referrer-Policy')) response.headers.set('Referrer-Policy', 'no-referrer');
+
+  // K10 keeps its own, stricter policy on attachments.
+  if (!response.headers.has('X-Content-Type-Options')) response.headers.set('X-Content-Type-Options', 'nosniff');
+  // §8: a fixed policy, never derived from the body, so an injected script stays blocked.
+  if (!response.headers.has('Content-Security-Policy')) response.headers.set('Content-Security-Policy', CSP);
 
   return response;
 });

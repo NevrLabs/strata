@@ -3,6 +3,7 @@ import cloudflare from '@astrojs/cloudflare';
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
 
+import { LEVELS } from './src/levels.ts';
 import { strata } from './src/plugin/index.ts';
 
 export default defineConfig({
@@ -19,7 +20,7 @@ export default defineConfig({
       pagefind: false,
       disable404Route: true,
       components: { Search: './src/components/Search.astro' },
-      plugins: [strata()],
+      plugins: [strata({ levels: LEVELS })],
     }),
   ],
 });
