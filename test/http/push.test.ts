@@ -7,7 +7,7 @@ import { listAudit } from '../../src/store/audit';
 import { importPages } from '../../src/store/import';
 import { getPage } from '../../src/store/pages';
 import { listRevisions } from '../../src/store/revisions';
-import { MAX_SYNC_BATCH } from '../../src/store/sync';
+import { MAX_SYNC_BATCH, listRepoPages } from '../../src/store/sync';
 import { anonymousReader } from '../../src/store/types';
 import { operator } from '../store/fixtures';
 import { readSyncSource } from '../sync/db';
@@ -94,10 +94,10 @@ describe('push sync (P7)', () => {
     expect(first.response.status).toBe(200);
     expect(await first.response.json()).toEqual({ applied: 2, unchanged: 0, conflicts: [], errors: [] });
 
-    const intro = await getPage(operator(), '/intro');
+    const intro = await getPage(operator(), '/docs/intro');
     expect(intro).toMatchObject({ title: 'Intro', status: 'published' });
     expect(intro!.level).toBe(2);
-    const guide = await getPage(operator(), '/guide');
+    const guide = await getPage(operator(), '/docs/guide');
     expect(guide).toMatchObject({ title: 'Guide' });
     expect(guide!.body_md).toContain('The guide index.');
 
@@ -120,7 +120,7 @@ describe('push sync (P7)', () => {
 
     const bearer = await pushFiles(token, files);
     expect(bearer.response.status).toBe(200);
-    expect(await getPage(operator(), '/auth')).not.toBeNull();
+    expect(await getPage(operator(), '/docs/auth')).not.toBeNull();
 
     const wrong = await pushFiles('wrong-token', files);
     expect(wrong.rewrites).toEqual(['/404']);
@@ -128,16 +128,16 @@ describe('push sync (P7)', () => {
   });
 
   it('never overwrites a web page, and audits sync_conflict', async () => {
-    await importPages(operator(), [{ path: '/owned-by-web', title: 'Web page', level: 2, body_md: 'web body' }]);
+    await importPages(operator(), [{ path: '/docs/owned-by-web', title: 'Web page', level: 2, body_md: 'web body' }]);
     const { token } = await createSource('conflict-owner');
 
     const { response } = await pushFiles(token, [{ path: 'docs/owned-by-web.md', body: 'repo body' }]);
-    expect(await response.json()).toEqual({ applied: 0, unchanged: 0, conflicts: ['/owned-by-web'], errors: [] });
-    expect(await getPage(operator(), '/owned-by-web')).toMatchObject({ title: 'Web page', body_md: 'web body' });
+    expect(await response.json()).toEqual({ applied: 0, unchanged: 0, conflicts: ['/docs/owned-by-web'], errors: [] });
+    expect(await getPage(operator(), '/docs/owned-by-web')).toMatchObject({ title: 'Web page', body_md: 'web body' });
 
     const rows = await auditFor('conflict-owner', 'sync_conflict');
     expect(rows).toHaveLength(1);
-    expect(JSON.parse(rows[0].detail_json!)).toMatchObject({ path: '/owned-by-web', originPath: 'docs/owned-by-web.md' });
+    expect(JSON.parse(rows[0].detail_json!)).toMatchObject({ path: '/docs/owned-by-web', originPath: 'docs/owned-by-web.md' });
   });
 
   it('resolves a.md next to a/index.md to one page where index.md wins', async () => {
@@ -152,7 +152,7 @@ describe('push sync (P7)', () => {
       conflicts: [],
       errors: [{ path: 'docs/a.md', reason: 'duplicate path: index.md wins' }],
     });
-    expect(await getPage(operator(), '/a')).toMatchObject({ body_md: expect.stringContaining('index a') });
+    expect(await getPage(operator(), '/docs/a')).toMatchObject({ body_md: expect.stringContaining('index a') });
   });
 
   it('archives only pages missing from paths, and refuses an empty tree without allowEmpty', async () => {
@@ -165,11 +165,11 @@ describe('push sync (P7)', () => {
     // An empty tree would otherwise archive everything: 400, nothing archived.
     const refused = await finish(token, []);
     expect(refused.status).toBe(400);
-    expect(await getPage(operator(), '/gone')).not.toBeNull();
+    expect(await getPage(operator(), '/docs/gone')).not.toBeNull();
 
-    expect(await (await finish(token, ['/kept'])).json()).toEqual({ archived: 1, remaining: 0 });
-    expect(await getPage(operator(), '/kept')).not.toBeNull();
-    expect(await getPage(operator(), '/gone')).toBeNull();
+    expect(await (await finish(token, ['docs/kept.md'])).json()).toEqual({ archived: 1, remaining: 0 });
+    expect(await getPage(operator(), '/docs/kept')).not.toBeNull();
+    expect(await getPage(operator(), '/docs/gone')).toBeNull();
     expect(await auditFor('archive-owner', 'sync_archive')).toHaveLength(1);
   });
 
@@ -181,7 +181,7 @@ describe('push sync (P7)', () => {
     }));
     await pushFiles(token, files.slice(0, 50));
     await pushFiles(token, files.slice(50));
-    expect(await getPage(operator(), '/mass-000')).not.toBeNull();
+    expect(await getPage(operator(), '/docs/mass-000')).not.toBeNull();
 
     expect(await (await finish(token, [], true)).json()).toEqual({ archived: MAX_SYNC_BATCH, remaining: 10 });
     expect(await (await finish(token, [], true)).json()).toEqual({ archived: 10, remaining: 0 });
@@ -194,11 +194,11 @@ describe('push sync (P7)', () => {
 
     const tooMany = Array.from({ length: 51 }, (_, index) => ({ path: `docs/limit-${index}.md`, body: 'x' }));
     expect((await pushFiles(token, tooMany)).response.status).toBe(413);
-    expect(await getPage(operator(), '/limit-0')).toBeNull();
+    expect(await getPage(operator(), '/docs/limit-0')).toBeNull();
 
     const huge = { head: 'head-sha', files: [{ path: 'docs/huge.md', body: 'x'.repeat(9 * 1024 * 1024) }] };
     expect((await push(huge, token)).response.status).toBe(413);
-    expect(await getPage(operator(), '/huge')).toBeNull();
+    expect(await getPage(operator(), '/docs/huge')).toBeNull();
     expect((await listAudit(operator(), 500)).length).toBe(before);
   });
 
@@ -228,7 +228,7 @@ describe('push sync (P7)', () => {
     const after = await pushFiles(token, files);
     expect(after.rewrites).toEqual(['/404']);
     // Revocation leaves the pages.
-    expect(await getPage(operator(), '/life')).not.toBeNull();
+    expect(await getPage(operator(), '/docs/life')).not.toBeNull();
   });
 
   it('answers 400 for malformed JSON and for a paths list that is not a list of strings, and archives nothing', async () => {
@@ -245,13 +245,13 @@ describe('push sync (P7)', () => {
     });
 
     // A partial listing must never archive (K14): a `paths` that is not a list of strings is one.
-    for (const paths of ['x', ['/shape', 7], null]) {
+    for (const paths of ['x', ['/docs/shape', 7], null]) {
       expect((await push({ head: 'head-sha', done: true, paths }, token)).response.status).toBe(400);
     }
     expect(await (await push({ head: 'head-sha', done: true, paths: 'x' }, token)).response.json()).toEqual({
-      error: 'paths must be a list of page paths',
+      error: 'paths must be a list of the file paths this run pushed',
     });
-    expect(await getPage(operator(), '/shape')).not.toBeNull();
+    expect(await getPage(operator(), '/docs/shape')).not.toBeNull();
   });
 
   it('refuses on the declared size before reading the body, and still checks the bytes read', async () => {
@@ -259,7 +259,7 @@ describe('push sync (P7)', () => {
     const small = { head: 'head-sha', files: [{ path: 'docs/declared.md', body: 'x' }] };
 
     expect((await push(small, token, { 'content-length': String(9 * 1024 * 1024) })).response.status).toBe(413);
-    expect(await getPage(operator(), '/declared')).toBeNull();
+    expect(await getPage(operator(), '/docs/declared')).toBeNull();
 
     // A header that understates the body changes nothing: the bytes read decide.
     expect((await push(small, token, { 'content-length': '1' })).response.status).toBe(200);
@@ -289,10 +289,10 @@ describe('push sync (P7)', () => {
       ].sort(),
     );
     expect((await auditFor('bad-owner', 'sync_error')).map((row) => detail(row).reason)).toEqual(['invalid level']);
-    for (const path of ['/escape', '/encoded', '/caf%C3%A9', '/back\\slash', '/bad-level']) {
+    for (const path of ['/docs/escape', '/docs/encoded', '/docs/caf%C3%A9', '/docs/back\\slash', '/docs/bad-level']) {
       expect(await getPage(operator(), path)).toBeNull();
     }
-    expect(await getPage(operator(), '/100%')).not.toBeNull();
+    expect(await getPage(operator(), '/docs/100%')).not.toBeNull();
   });
 
   it('audits create and revoke, refuses a live duplicate with 409, and rotates a revoked source on the same id', async () => {
@@ -317,7 +317,7 @@ describe('push sync (P7)', () => {
     expect(second.status).toBe(200);
     expect(second.id).toBe(first.id);
     expect((await pushFiles(second.token, [{ path: 'docs/rotate.md', body: 'rotated body' }])).response.status).toBe(200);
-    expect(await getPage(operator(), '/rotate')).toMatchObject({ body_md: 'rotated body' });
+    expect(await getPage(operator(), '/docs/rotate')).toMatchObject({ body_md: 'rotated body' });
     expect(await auditFor('rotate-owner', 'sync_source_rotate')).toHaveLength(1);
     expect(await auditFor('rotate-owner', 'sync_conflict')).toHaveLength(0);
     // A rotation keeps what the call left out: the operator's empty-tree switch (R2-P7 N6).
@@ -337,12 +337,12 @@ describe('push sync (P7)', () => {
     await pushFiles(plain.token, [{ path: 'docs/switch.md', body: 'switch body' }]);
     // The client's allowEmpty is a statement, not a permission (R-P7 M4).
     expect((await finish(plain.token, [], true)).status).toBe(400);
-    expect(await getPage(operator(), '/switch')).not.toBeNull();
+    expect(await getPage(operator(), '/docs/switch')).not.toBeNull();
 
     const allowed = await createSource('switch-owner-allowed', 'docs/', { allowEmpty: true });
     await pushFiles(allowed.token, [{ path: 'docs/switch-allowed.md', body: 'allowed body' }]);
     expect(await (await finish(allowed.token, [], true)).json()).toEqual({ archived: 1, remaining: 0 });
-    expect(await getPage(operator(), '/switch-allowed')).toBeNull();
+    expect(await getPage(operator(), '/docs/switch-allowed')).toBeNull();
     // The source alone is not enough either: the client must still say so.
     expect((await finish(allowed.token, [])).status).toBe(400);
   });
@@ -350,8 +350,69 @@ describe('push sync (P7)', () => {
   it('records the commit a finished push is at', async () => {
     const { token, id } = await createSource('head-owner');
     await pushFiles(token, [{ path: 'docs/head.md', body: 'head body' }]);
-    await finish(token, ['/head']);
+    await finish(token, ['docs/head.md']);
     expect((await readSyncSource(id))?.last_applied_sha).toBe('head-sha');
+  });
+
+  it('keeps the namespace a caller sends: the pushed path is the page path (P9)', async () => {
+    const { token } = await createSource('ns-owner', '');
+    const { response } = await pushFiles(token, [
+      { path: 'warden/ns/index.md', body: 'the index' },
+      { path: 'warden/ns.md', body: 'the twin' },
+      { path: 'elsewhere/loose.md', body: 'loose' },
+    ]);
+    expect(await response.json()).toEqual({
+      applied: 2,
+      unchanged: 0,
+      conflicts: [],
+      errors: [{ path: 'warden/ns.md', reason: 'duplicate path: index.md wins' }],
+    });
+    expect(await getPage(operator(), '/warden/ns')).toMatchObject({ title: 'ns', body_md: 'the index' });
+    expect(await getPage(operator(), '/elsewhere/loose')).toMatchObject({ body_md: 'loose' });
+
+    // The listing is the push's own vocabulary: what it names stays, the rest goes.
+    expect(await (await finish(token, ['warden/ns/index.md'])).json()).toEqual({ archived: 1, remaining: 0 });
+    expect(await getPage(operator(), '/warden/ns')).not.toBeNull();
+    expect(await getPage(operator(), '/elsewhere/loose')).toBeNull();
+  });
+
+  it('refuses a listing that is not the pushed file paths, because it would archive everything (P9, K14)', async () => {
+    const { token } = await createSource('vocab-owner');
+    await pushFiles(token, [{ path: 'docs/vocab.md', body: 'vocab body' }]);
+
+    // The first real run of the workflow listed page paths after pushing file
+    // paths, matched no page, and archived every page it had just applied.
+    expect((await finish(token, ['/docs/vocab'])).status).toBe(400);
+    // Mixed vocabularies, and a file that is not Markdown: the same refusal.
+    expect((await finish(token, ['docs/vocab.md', '/docs/other'])).status).toBe(400);
+    expect((await finish(token, ['docs/vocab.txt'])).status).toBe(400);
+    expect(await getPage(operator(), '/docs/vocab')).not.toBeNull();
+  });
+
+  it('accepts from a source with a prefix only the paths under it', async () => {
+    const { token } = await createSource('prefix-owner', 'acme/');
+    const { response } = await pushFiles(token, [
+      { path: 'acme/in.md', body: 'in' },
+      { path: 'docs/out.md', body: 'out' },
+    ]);
+    expect(await response.json()).toEqual({
+      applied: 1,
+      unchanged: 0,
+      conflicts: [],
+      errors: [{ path: 'docs/out.md', reason: 'outside this source' }],
+    });
+    expect(await getPage(operator(), '/acme/in')).not.toBeNull();
+    expect(await getPage(operator(), '/docs/out')).toBeNull();
+  });
+
+  it('publishes again a page the source archived once its file returns', async () => {
+    const { token, id } = await createSource('return-owner', 'docs/', { allowEmpty: true });
+    await pushFiles(token, [{ path: 'docs/return.md', body: 'first' }]);
+    expect(await (await finish(token, [], true)).json()).toEqual({ archived: 1, remaining: 0 });
+
+    await pushFiles(token, [{ path: 'docs/return.md', body: 'second' }]);
+    expect(await getPage(operator(), '/docs/return')).toMatchObject({ status: 'published', body_md: 'second' });
+    expect((await listRepoPages(id)).map((page) => page.status)).toEqual(['published']);
   });
 
   it('the smoke: a tokenless push answers 404 from the same producer as another route', async () => {

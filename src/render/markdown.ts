@@ -58,7 +58,11 @@ function resolvePageLinkOnce(href: string, currentPath: string): PageLink | null
   }
   if (url.origin !== ORIGIN) return null;
 
-  const pathname = decodeSegments(url.pathname).replace(/\.html$/, '');
+  // Starlight links pages (`./adr/001.html`); a synced repository links its
+  // files (`./adr/001.md`), where `index.md` is the folder. Both name a page.
+  // One suffix is removed, never two: `a.html.md` is the page `/a.html` (P9).
+  const decoded = decodeSegments(url.pathname);
+  const pathname = decoded.endsWith('.md') ? decoded.replace(/\/index\.md$/, '/').replace(/\.md$/, '') : decoded.replace(/\.html$/, '');
   if (pathname === '/docs' || pathname === '/docs/') return { path: '/', href: '/docs/' + url.search + url.hash };
   if (!pathname.startsWith('/docs/')) return null;
 

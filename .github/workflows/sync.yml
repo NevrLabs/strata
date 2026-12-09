@@ -12,7 +12,7 @@ on:
         type: string
         default: 'docs/'
       path-prefix:
-        description: The prefix the files live under in the source tree
+        description: Put in front of every file path, so it is where the pages live (acme/ puts install.md at /acme/install). One per repository.
         required: false
         type: string
         default: ''

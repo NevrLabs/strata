@@ -52,14 +52,11 @@ try {
 }
 files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
-// The repo path (what the source's prefix/glob see) and the wiki page path it
-// becomes: index.md maps to its directory, like the pull.
+// The path sent for a file is also its page's path on the wiki: `warden/x.md`
+// is the page `/warden/x`. So the client derives nothing. The finish listing
+// repeats the paths of the push, exactly as sent; a listing in another
+// vocabulary would archive every page (P9).
 const repoPath = (rel) => prefixSlash + rel;
-const pagePath = (rel) => {
-  const segments = rel.slice(0, -3).split('/').filter(Boolean);
-  if (segments[segments.length - 1] === 'index') segments.pop();
-  return `/${segments.join('/')}`;
-};
 
 const post = (body) =>
   fetch(`${url.replace(/\/+$/, '')}/_strata/sync/push`, {
@@ -128,7 +125,7 @@ if (chunk.length > 0) await send();
 // every page of the source, so the server takes it only from a source whose
 // operator allowed that (R-P7 M4).
 if (files.length === 0) console.warn(`strata-sync: no *.md files under ${dir}`);
-const paths = files.map(pagePath);
+const paths = files.map(repoPath);
 const allowEmpty = files.length === 0;
 let remaining = 1;
 while (remaining > 0) {

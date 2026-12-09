@@ -76,6 +76,10 @@ interface PushEntry {
   body: string;
 }
 
+/** A path as a push sends it: a Markdown file named relative to the root. */
+const isPushedPath = (path: unknown): path is string =>
+  typeof path === 'string' && path.length > 3 && path.endsWith('.md');
+
 async function applyFiles(source: PushOwner, data: { files?: unknown }): Promise<Response> {
   const files = data.files;
   if (!Array.isArray(files)) return jsonResponse({ error: 'files must be an array' }, 400);
@@ -95,9 +99,14 @@ async function applyFiles(source: PushOwner, data: { files?: unknown }): Promise
     entries.push({ path, sha: await sha256Hex(body), body });
   }
 
-  // The same selection the pull applies to a tree: suffix, glob, prefix, then
+  // The same selection the pull applies to a tree: suffix and glob, then
   // canonical paths and index.md over x.md. A file that breaks a rule is a
   // per-file error, not a failure of the request.
+  //
+  // The prefix only decides what this source accepts. It is not removed: the
+  // path the caller sends is the page's path, so `warden/x.md` is the page
+  // `/warden/x` (P9). The pull removes it instead, because a repository's
+  // `docs/` folder is not a place on the wiki.
   const prefix = normalizePrefix(source.path_prefix);
   const glob = globToRegExp(source.glob);
   const owned: PushEntry[] = [];
@@ -108,7 +117,7 @@ async function applyFiles(source: PushOwner, data: { files?: unknown }): Promise
     }
     owned.push(entry);
   }
-  const selected = selectFiles(owned, source);
+  const selected = selectFiles(owned, { glob: source.glob, path_prefix: '' });
   errors.push(...selected.errors.map(({ originPath, reason }) => ({ path: originPath, reason })));
   const bodies = new Map(owned.map((entry) => [entry.path, entry.body]));
 
@@ -178,10 +187,14 @@ async function finish(
   data: { head?: unknown; paths?: unknown; allowEmpty?: unknown },
 ): Promise<Response> {
   const paths = data.paths;
-  // A listing that is not a complete list of strings is a partial one, and a
-  // partial listing must never archive (K14): the shape is checked, not trusted.
-  if (!Array.isArray(paths) || paths.some((path) => typeof path !== 'string')) {
-    return jsonResponse({ error: 'paths must be a list of page paths' }, 400);
+  // The listing is in the vocabulary of the push itself: the file paths this
+  // run sent, exactly as sent. The client derives no wiki path, so it cannot
+  // disagree with the server about where a page lives. The first real run of
+  // the workflow did: it listed page paths, matched no page, and archived every
+  // page it had just applied (P9). A listing in another vocabulary would
+  // archive everything, so it is refused, not trusted (K14).
+  if (!Array.isArray(paths) || paths.some((path) => !isPushedPath(path))) {
+    return jsonResponse({ error: 'paths must be a list of the file paths this run pushed' }, 400);
   }
   // An empty tree archives every page of the source, so the client's word is
   // not enough: the operator must have allowed it on the source (R-P7 M4).
@@ -194,7 +207,7 @@ async function finish(
 
   const listed = new Set(paths as string[]);
   const pages = await listRepoPages(source.id);
-  const leaving = pages.filter((page) => page.status !== 'archived' && !listed.has(page.path));
+  const leaving = pages.filter((page) => page.status !== 'archived' && !listed.has(page.origin_path));
   const batch = leaving.slice(0, MAX_SYNC_BATCH);
   await archiveRepoPages(systemReader, batch, source);
   const remaining = leaving.length - batch.length;
