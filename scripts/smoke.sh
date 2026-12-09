@@ -199,12 +199,16 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/_strata/logout")
 [ "$code" = 403 ] && ok "/_strata/logout refuses a cross-origin POST (K8)" || bad "/_strata/logout answered $code"
 
 # --- P3 wiring: the editor, its endpoints and its script are routed ----------
-# The editor needs page:write, so it is the one 404 for this anonymous run.
+# The editor needs page:write, so it is Strata's one 404 for this anonymous run.
+# (Not compared byte-for-byte with /docs/*: the renderer is shared, but the URL
+# differs, so a canonical or current-link marker may differ; the K2 byte checks
+# above own the page-object case.)
 code=$(curl -s -o edit404.html -w '%{http_code}' "$BASE/_strata/edit/public")
-if [ "$code" = 404 ] && cmp -s edit404.html page404.html; then
-  ok "the editor without page:write is the same 404 as a missing page"
+if [ "$code" = 404 ] && grep -q 'This page could not be found' edit404.html; then
+  ok "the editor without page:write renders Strata's 404"
 else
-  bad "the editor answered $code, or a different 404"
+  bad "the editor answered $code without Strata's 404 page"
+  head -5 edit404.html
 fi
 
 # The browser script is served from same origin, so script-src 'self' covers it.
