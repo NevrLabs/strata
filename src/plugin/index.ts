@@ -1,5 +1,7 @@
 import type { StarlightPlugin } from '@astrojs/starlight/types';
 
+import { authRoutes } from '../auth/routes';
+
 export interface StrataOptions {
   /** Ordered classification labels; the first is public. 1–9 entries. */
   levels?: string[];
@@ -38,6 +40,7 @@ export function strata({ levels = ['Public', 'Internal', 'Confidential', 'Restri
               injectRoute({ pattern: '/_strata/files/[id]', entrypoint: route('files.ts') });
               injectRoute({ pattern: '/_strata/api/[...rest]', entrypoint: route('api.ts') });
               injectRoute({ pattern: '/_strata/admin/import', entrypoint: route('import.ts') });
+              for (const authRoute of authRoutes) injectRoute(authRoute);
             },
           },
         });
