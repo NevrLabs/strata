@@ -1,0 +1,51 @@
+---
+/**
+ * Header sign-in state, in Starlight's `SocialIcons` slot (it renders
+ * unconditionally, even with no social links configured).
+ *
+ * No inline script, so the §8 CSP hash list is unchanged. Sign-out is a POST
+ * form: the route checks Origin (K8). The name shown is the reader's IdP
+ * subject — that is all the session carries (design §4 `sessions`).
+ */
+const reader = Astro.locals.reader;
+const next = encodeURIComponent(Astro.url.pathname);
+---
+
+{reader.kind === 'anonymous' ? (
+  <a class="strata-auth" href={`/_strata/login?next=${next}`}>Sign in</a>
+) : (
+  <form class="strata-auth" method="post" action="/_strata/logout">
+    <span class="strata-auth__name" title={reader.sub ?? ''}>{reader.sub ?? 'Signed in'}</span>
+    <button type="submit">Sign out</button>
+  </form>
+)}
+
+<style>
+  .strata-auth {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-text-accent);
+  }
+  .strata-auth__name {
+    max-width: 12rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--sl-color-white);
+  }
+  .strata-auth button {
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.375rem;
+    padding: 0.125rem 0.5rem;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .strata-auth button:hover,
+  .strata-auth:hover {
+    color: var(--sl-color-white);
+  }
+</style>

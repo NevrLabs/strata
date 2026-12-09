@@ -104,6 +104,11 @@ if ! grep -q '/docs/secret' public.html; then
 else
   bad "the sidebar lists the level-4 page"
 fi
+if grep -q 'href="/_strata/login' public.html; then
+  ok "the header shows a sign-in link for anonymous readers"
+else
+  bad "the header has no sign-in link (the SocialIcons override is not rendered)"
+fi
 
 hits=$(curl -s "$BASE/_strata/search?q=needle")
 if echo "$hits" | grep -q '"path":"/public"' && ! echo "$hits" | grep -q '"path":"/secret"' &&
