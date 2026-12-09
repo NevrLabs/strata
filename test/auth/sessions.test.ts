@@ -89,6 +89,27 @@ describe('refresh single-flight (K6)', () => {
     expect(idp.tokenCalls).toBe(0);
   });
 
+  it('carries the session name to the reader, and null for a session without one', async () => {
+    const at = now();
+    const session = (name?: string): Promise<string> =>
+      createSession(env, {
+        sub: 'user-1',
+        name,
+        clearance: 1,
+        perms: [],
+        refreshEnc: null,
+        idTokenEnc: null,
+        accessExp: at + 300,
+        expiresAt: at + 10 * DAY,
+      });
+
+    expect(await resolveReader(withCookie(await session('Ada Lovelace')), env, ctx)).toMatchObject({
+      sub: 'user-1',
+      name: 'Ada Lovelace',
+    });
+    expect((await resolveReader(withCookie(await session()), env, ctx)).name).toBeNull();
+  });
+
   it('invalid_grant deletes the session and drops the reader to anonymous', async () => {
     idp.onToken = async () =>
       new Response(JSON.stringify({ error: 'invalid_grant' }), {

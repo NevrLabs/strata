@@ -28,3 +28,24 @@ export function safeNext(value: string | null): string {
     return '/';
   }
 }
+
+/**
+ * Where sign-in returns the reader: the `next` param when it is a same-origin
+ * path, else the same-origin Referer, else `/`. The sign-in link on a 404 page
+ * (a hidden or missing page, rewritten to `/404`) carries no `next`, so the
+ * requested path is never reflected into the 404 body and hidden and missing
+ * stay byte-identical (K2); the Referer is that requested page (R-P5A m2).
+ */
+export function nextTarget(request: Request): string {
+  const url = new URL(request.url);
+  const explicit = safeNext(url.searchParams.get('next'));
+  if (explicit !== '/') return explicit;
+  const referer = request.headers.get('referer');
+  if (!referer) return '/';
+  try {
+    const from = new URL(referer);
+    return from.origin === url.origin ? safeNext(`${from.pathname}${from.search}${from.hash}`) : '/';
+  } catch {
+    return '/';
+  }
+}

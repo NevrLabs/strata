@@ -8,6 +8,7 @@ import { randomToken, sha256Hex } from './cookies';
 export interface SessionRow {
   idHash: string;
   sub: string;
+  name: string | null;
   clearance: number;
   perms: readonly string[];
   refreshEnc: string | null;
@@ -18,6 +19,8 @@ export interface SessionRow {
 
 export interface NewSession {
   sub: string;
+  /** From the ID token at sign-in; absent for sessions older than migration 0007. */
+  name?: string | null;
   clearance: number;
   perms: readonly string[];
   refreshEnc: string | null;
@@ -47,6 +50,7 @@ export type SessionDb = { DB: D1Database };
 interface Row {
   id_hash: string;
   sub: string;
+  name: string | null;
   clearance: number;
   perms_json: string;
   refresh_enc: string | null;
@@ -55,7 +59,7 @@ interface Row {
   expires_at: number;
 }
 
-const COLUMNS = 'id_hash, sub, clearance, perms_json, refresh_enc, id_token_enc, access_exp, expires_at';
+const COLUMNS = 'id_hash, sub, name, clearance, perms_json, refresh_enc, id_token_enc, access_exp, expires_at';
 
 function parsePerms(json: string): string[] {
   try {
@@ -71,11 +75,12 @@ export async function createSession(env: SessionDb, input: NewSession): Promise<
   const id = randomToken(32);
   const idHash = await sha256Hex(id);
   await env.DB.prepare(
-    `INSERT INTO sessions (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO sessions (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       idHash,
       input.sub,
+      input.name ?? null,
       input.clearance,
       JSON.stringify(input.perms),
       input.refreshEnc,
@@ -93,6 +98,7 @@ export async function readSession(env: SessionDb, idHash: string): Promise<Sessi
   return {
     idHash: row.id_hash,
     sub: row.sub,
+    name: row.name,
     clearance: row.clearance,
     perms: parsePerms(row.perms_json),
     refreshEnc: row.refresh_enc,

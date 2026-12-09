@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { agentClearance, mapClearance, zitadel } from '../../src/auth/claims';
+import { agentClearance, displayName, mapClearance, zitadel } from '../../src/auth/claims';
 
 const mapping = {
   claim: 'roles',
@@ -73,5 +73,18 @@ describe('zitadel preset', () => {
       },
     };
     expect(mapClearance(claims, preset)).toEqual({ clearance: 4, perms: ['page:write'] });
+  });
+});
+
+describe('display name', () => {
+  it('takes the ID token name, else the username, trimmed and bounded', () => {
+    expect(displayName({ sub: '1', name: '  Ada Lovelace  ' })).toBe('Ada Lovelace');
+    expect(displayName({ sub: '1', name: '   ', preferred_username: 'ada' })).toBe('ada');
+    expect(displayName({ name: 'x'.repeat(400) })).toHaveLength(120);
+  });
+
+  it('is nothing without either claim, so the header falls back to the subject', () => {
+    expect(displayName({ sub: '244915600758101747' })).toBeNull();
+    expect(displayName({ name: 42, preferred_username: ['ada'] })).toBeNull();
   });
 });

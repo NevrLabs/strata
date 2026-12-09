@@ -25,9 +25,10 @@ export async function auditTopRead(
   locals: App.Locals,
   method: string,
   target: Pick<Page, 'id' | 'revision_id' | 'level'>,
+  via?: 'search',
 ): Promise<void> {
   if (method === 'HEAD') return;
-  const read = auditRead(locals.reader, target, TOP_LEVEL);
+  const read = auditRead(locals.reader, target, TOP_LEVEL, via);
   if (read && locals.cfContext) locals.cfContext.waitUntil(read);
   else if (read) await read;
 }

@@ -4,18 +4,23 @@
  * unconditionally, even with no social links configured).
  *
  * No inline script, so the §8 CSP hash list is unchanged. Sign-out is a POST
- * form: the route checks Origin (K8). The name shown is the reader's IdP
- * subject — that is all the session carries (design §4 `sessions`).
+ * form: the route checks Origin (K8). The name shown is the one kept on the
+ * session from the ID token (`name`, else `preferred_username`, else the
+ * subject).
  */
 const reader = Astro.locals.reader;
-const next = encodeURIComponent(Astro.url.pathname);
+// On a rewritten page (the one 404, for a hidden or missing page) `Astro.url` is
+// the rewrite target, so no `next` is sent: the login route then returns the
+// reader to the page they asked for via the Referer. The requested path is never
+// reflected into the 404 body, so hidden and missing stay byte-identical (K2).
+const next = Astro.url.pathname === Astro.originPathname ? `?next=${encodeURIComponent(Astro.url.pathname)}` : '';
 ---
 
 {reader.kind === 'anonymous' ? (
-  <a class="strata-auth" href={`/_strata/login?next=${next}`}>Sign in</a>
+  <a class="strata-auth" href={`/_strata/login${next}`}>Sign in</a>
 ) : (
   <form class="strata-auth" method="post" action="/_strata/logout">
-    <span class="strata-auth__name" title={reader.sub ?? ''}>{reader.sub ?? 'Signed in'}</span>
+    <span class="strata-auth__name" title={reader.sub ?? ''}>{reader.name ?? reader.sub ?? 'Signed in'}</span>
     <button type="submit">Sign out</button>
   </form>
 )}

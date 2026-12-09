@@ -2,6 +2,8 @@
 export interface Reader {
   kind: 'anonymous' | 'user' | 'agent' | 'system';
   sub: string | null;
+  /** Display name from the ID token, kept on the session; agents have none. */
+  name?: string | null;
   clearance: number;
   perms: readonly string[];
 }

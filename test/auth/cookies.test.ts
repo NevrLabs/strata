@@ -9,7 +9,7 @@ import {
   serializeCookie,
   unseal,
 } from '../../src/auth/cookies';
-import { isSameOrigin, safeNext } from '../../src/auth/http';
+import { isSameOrigin, nextTarget, safeNext } from '../../src/auth/http';
 
 describe('session cookies (K8)', () => {
   it('carries the __Host- flags on both cookies', () => {
@@ -68,6 +68,30 @@ describe('safeNext', () => {
     expect(safeNext('/.//evil.test')).toBe('/');
     expect(safeNext('/%09/evil.test')).toBe('/%09/evil.test');
     expect(safeNext('/docs/a?b=1#c')).toBe('/docs/a?b=1#c');
+  });
+});
+
+describe('nextTarget', () => {
+  const at = (url: string, referer?: string): string =>
+    nextTarget(new Request(url, referer === undefined ? {} : { headers: { referer } }));
+
+  it('prefers an explicit same-origin next', () => {
+    expect(at('https://wiki.test/_strata/login?next=%2Fdocs%2Fa', 'https://wiki.test/docs/b')).toBe('/docs/a');
+  });
+
+  it('falls back to the same-origin Referer: the sign-in link on a 404 page has no next (R-P5A m2)', () => {
+    expect(at('https://wiki.test/_strata/login', 'https://wiki.test/docs/internal?x=1#top')).toBe(
+      '/docs/internal?x=1#top',
+    );
+  });
+
+  it('ignores an off-site next, a foreign or malformed Referer, and no Referer at all', () => {
+    expect(at('https://wiki.test/_strata/login?next=https%3A%2F%2Fevil.test%2F', 'https://wiki.test/docs/x')).toBe(
+      '/docs/x',
+    );
+    expect(at('https://wiki.test/_strata/login', 'https://evil.test/docs/x')).toBe('/');
+    expect(at('https://wiki.test/_strata/login', 'not a url')).toBe('/');
+    expect(at('https://wiki.test/_strata/login')).toBe('/');
   });
 });
 

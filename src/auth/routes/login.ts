@@ -3,7 +3,7 @@ import { env } from 'cloudflare:workers';
 
 import { authConfig } from '../config';
 import { TX_COOKIE, b64u, randomToken, seal, serializeCookie, sha256 } from '../cookies';
-import { safeNext } from '../http';
+import { nextTarget } from '../http';
 import { discovery } from '../oidc';
 
 const TX_SECONDS = 600;
@@ -31,7 +31,7 @@ export const GET: APIRoute = async ({ request }) => {
     nonce,
     verifier,
     expires: Math.floor(Date.now() / 1000) + TX_SECONDS,
-    next: safeNext(url.searchParams.get('next')),
+    next: nextTarget(request),
   });
 
   const authorize = new URL(doc.authorization_endpoint);

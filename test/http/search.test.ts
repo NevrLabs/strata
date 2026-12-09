@@ -32,6 +32,14 @@ describe('search read audit (N7, K12)', () => {
     expect((await call('platypus', readerAt(TOP))).status).toBe(200);
     expect(await reads()).toBe(1);
 
+    // The row says it was a search snippet, so it can be told from a page view
+    // (R-P5A m4).
+    const rows = await listAudit(operator(), 100);
+    expect(JSON.parse(rows.filter((row) => row.action === 'read').at(-1)!.detail_json!)).toEqual({
+      kind: 'user',
+      via: 'search',
+    });
+
     // HEAD sends no snippet: not a read.
     await call('platypus', readerAt(TOP), 'HEAD');
     expect(await reads()).toBe(1);

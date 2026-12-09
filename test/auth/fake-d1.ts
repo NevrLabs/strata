@@ -6,6 +6,7 @@
 interface Row {
   id_hash: string;
   sub: string;
+  name: string | null;
   clearance: number;
   perms_json: string;
   refresh_enc: string | null;
@@ -34,21 +35,23 @@ class FakeStatement {
   }
 
   async run(): Promise<{ success: true; meta: { changes: number } }> {
-    const [first, second, third, fourth, fifth, sixth, seventh, eighth] = this.args;
+    const [first, second, third, fourth, fifth, sixth, seventh, eighth, ninth] = this.args;
     const sql = this.sql;
 
     if (sql.startsWith('INSERT INTO sessions')) {
       const id = first as string;
+      // Bound in the column order of `COLUMNS` (src/auth/sessions.ts).
       this.db.rows.set(id, {
         id_hash: id,
         sub: second as string,
-        clearance: third as number,
-        perms_json: fourth as string,
-        refresh_enc: fifth as string | null,
-        id_token_enc: sixth as string | null,
-        access_exp: seventh as number,
+        name: third as string | null,
+        clearance: fourth as number,
+        perms_json: fifth as string,
+        refresh_enc: sixth as string | null,
+        id_token_enc: seventh as string | null,
+        access_exp: eighth as number,
         refresh_lock_until: null,
-        expires_at: eighth as number,
+        expires_at: ninth as number,
       });
       return { success: true, meta: { changes: 1 } };
     }

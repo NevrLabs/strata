@@ -9,6 +9,6 @@ export const GET: APIRoute = async ({ locals, url, request }) => {
   const hits = query ? await searchPages(locals.reader, query) : [];
   // N7: a hit at the top level is a read of that page's body (a 160-character
   // window of it), so it audits through the same path as a page view (K12).
-  for (const hit of hits) await auditTopRead(locals, request.method, hit);
+  for (const hit of hits) await auditTopRead(locals, request.method, hit, 'search');
   return jsonResponse(hits, 200, request.method);
 };

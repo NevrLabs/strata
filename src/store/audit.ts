@@ -41,6 +41,7 @@ export function auditRead(
   reader: Reader,
   page: Pick<Page, 'id' | 'revision_id' | 'level'>,
   topLevel: number,
+  via?: 'search',
 ): Promise<void> | undefined {
   if (page.level !== topLevel) return undefined;
   return audit(reader, {
@@ -48,7 +49,8 @@ export function auditRead(
     pageId: page.id,
     revisionId: page.revision_id,
     toLevel: page.level,
-    detail: { kind: reader.kind },
+    // `via` tells a search snippet from a page view in the trail (K12).
+    detail: { kind: reader.kind, ...(via ? { via } : {}) },
   });
 }
 
