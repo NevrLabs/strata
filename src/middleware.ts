@@ -1,19 +1,12 @@
 import { defineMiddleware } from 'astro:middleware';
+import { env } from 'cloudflare:workers';
 
+import { resolveReader } from './auth';
 import { CSP } from './csp';
-import { anonymousReader, type Reader } from './store/types';
-
-/**
- * The seam with P2. `src/auth/index.ts` will export the real resolver; until
- * then every request is anonymous, which §2 treats as clearance 1.
- */
-async function resolveReader(request: Request): Promise<Reader> {
-  void request;
-  return anonymousReader;
-}
 
 export const onRequest = defineMiddleware(async (context, next) => {
-  context.locals.reader = await resolveReader(context.request);
+  // §2: the one Reader per request; anonymous when sign-in is not configured.
+  context.locals.reader = await resolveReader(context.request, env, context.locals.cfContext as ExecutionContext);
 
   const response = await next();
 

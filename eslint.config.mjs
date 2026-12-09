@@ -62,9 +62,9 @@ export default [
     rules: { 'no-restricted-syntax': 'off', 'no-restricted-imports': 'off' },
   },
   {
-    // Auth routes read OIDC vars and secrets from `env` (design §5) and pass it
-    // to `src/auth/sessions.ts`; the syntax rules still forbid any D1 use there.
-    files: ['src/auth/routes/**'],
+    // Auth routes and the middleware read OIDC vars and secrets from `env`
+    // (design §5) and pass it to `src/auth/`; the syntax rules still forbid D1 there.
+    files: ['src/auth/routes/**', 'src/middleware.ts'],
     rules: { 'no-restricted-imports': 'off' },
   },
   {

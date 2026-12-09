@@ -192,5 +192,11 @@ else
   bad "HTML is not private, no-store"
 fi
 
+# --- P2 wiring: sign-in routes exist (503 without OIDC secrets, never 404) ----
+code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/_strata/login")
+[ "$code" != 404 ] && ok "/_strata/login is routed ($code)" || bad "/_strata/login is not routed"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/_strata/logout")
+[ "$code" = 403 ] && ok "/_strata/logout refuses a cross-origin POST (K8)" || bad "/_strata/logout answered $code"
+
 rm -f object.bin
 exit $fail
