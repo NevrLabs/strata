@@ -240,6 +240,11 @@ export async function completeSource(id: number, lastAppliedSha: string): Promis
  * A refusal the run records: K14 (a synced file collided with a page this
  * source does not own) or §6 (a file that cannot be synced is audited, not
  * half-written).
+ *
+ * A refusal names a page only through `path` (its page path) or `originPath`
+ * (its file). `listAudit` reads exactly these two keys to keep a refusal about
+ * a page above the reader's clearance out of their log (K2), so a new key that
+ * names a page has to be added there too (R2-P8 m1).
  */
 export type SyncAuditRow =
   | { action: 'sync_conflict'; path: string; originPath: string }
