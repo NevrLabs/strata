@@ -1,0 +1,85 @@
+# Reusable push sync (P7): a docs repo calls this one job and adds two secrets.
+# No GitHub App and no GITHUB_TOKEN write scopes: the wiki holds no git
+# credentials, and this workflow needs nothing beyond reading its own repository.
+name: Sync docs to Strata
+
+on:
+  workflow_call:
+    inputs:
+      docs-dir:
+        description: The directory to push
+        required: false
+        type: string
+        default: 'docs/'
+      path-prefix:
+        description: The prefix the files live under in the source tree
+        required: false
+        type: string
+        default: ''
+    secrets:
+      STRATA_URL:
+        required: true
+      STRATA_SYNC_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      docs-dir:
+        required: false
+        type: string
+        default: 'docs/'
+      path-prefix:
+        required: false
+        type: string
+        default: ''
+
+# Read-only, and only on the calling repository. It cannot be lower: checking
+# out a private docs repository needs `contents: read`. The caller may grant
+# more; this workflow never uses it.
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One run at a time per repository. A run's finish request archives every
+    # page its own listing does not name, so two concurrent runs would archive
+    # each other's pages (R-P7 m4). Never cancel one in progress: a finish cut
+    # short is safe, but serialising it is the point.
+    concurrency:
+      group: strata-sync-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      # The client comes from the exact commit of this workflow file, so a
+      # caller's pin (`uses: NevrLabs/strata/.github/workflows/sync.yml@<sha>`)
+      # covers the script that receives the token, not only the YAML (R-P7 M1).
+      # `job.workflow_*` names the reusable workflow's own repository and is
+      # GitHub.com only. Strata is public, so no extra credential is needed.
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .strata
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # `shell: bash` runs with `-e -o pipefail`. The token and the inputs reach
+      # the script through the environment, never interpolated into its text.
+      - name: Push the docs directory
+        shell: bash
+        run: |
+          node .strata/scripts/strata-sync.mjs \
+            --url "$STRATA_URL" \
+            --dir "$DOCS_DIR" \
+            --prefix "$PATH_PREFIX" \
+            --head "$GITHUB_SHA"
+        env:
+          STRATA_URL: ${{ secrets.STRATA_URL }}
+          STRATA_SYNC_TOKEN: ${{ secrets.STRATA_SYNC_TOKEN }}
+          DOCS_DIR: ${{ inputs.docs-dir }}
+          PATH_PREFIX: ${{ inputs.path-prefix }}

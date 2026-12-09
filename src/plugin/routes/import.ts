@@ -1,17 +1,13 @@
 import type { APIRoute } from 'astro';
-import { TOP_LEVEL } from '../../levels';
 
 import { jsonResponse } from '../http';
-import { importPages, ImportError, operatorAuthorised, type ImportEntry } from '../../store/import';
-import type { Reader } from '../../store/types';
-
-/** §6: operator calls run as a system reader at the top level. */
-const operator = (): Reader => ({
-  kind: 'system',
-  sub: 'operator',
-  clearance: TOP_LEVEL,
-  perms: ['page:write', 'page:classify', 'space:manage'],
-});
+import {
+  importPages,
+  ImportError,
+  operatorAuthorised,
+  operatorReader,
+  type ImportEntry,
+} from '../../store/import';
 
 /**
  * `POST /_strata/admin/import` (K15): a Bearer `OPERATOR_TOKEN` compared in
@@ -30,7 +26,7 @@ export const POST: APIRoute = async ({ request, rewrite }) => {
   if (!Array.isArray(entries)) return jsonResponse({ error: 'expected a JSON array of pages' }, 400);
 
   try {
-    const revisions = await importPages(operator(), entries);
+    const revisions = await importPages(operatorReader(), entries);
     return jsonResponse({ imported: entries.length, revisions }, 201);
   } catch (error) {
     if (error instanceof ImportError) return jsonResponse({ error: error.message }, 400);

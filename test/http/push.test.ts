@@ -1,0 +1,369 @@
+import { describe, expect, it } from 'vitest';
+
+import { POST as importPost } from '../../src/plugin/routes/import';
+import { POST as pushPost } from '../../src/plugin/routes/push';
+import { DELETE, GET, POST as sourcesPost } from '../../src/plugin/routes/sync-sources';
+import { listAudit } from '../../src/store/audit';
+import { importPages } from '../../src/store/import';
+import { getPage } from '../../src/store/pages';
+import { listRevisions } from '../../src/store/revisions';
+import { MAX_SYNC_BATCH } from '../../src/store/sync';
+import { anonymousReader } from '../../src/store/types';
+import { operator } from '../store/fixtures';
+import { readSyncSource } from '../sync/db';
+import { fakeContext } from './context';
+
+/** The vitest binding `OPERATOR_TOKEN` (vitest.config.ts). */
+const OPERATOR_TOKEN = 'test-operator-token';
+const admin = { authorization: `Bearer ${OPERATOR_TOKEN}` };
+
+const createRaw = async (body: unknown): Promise<Response> => {
+  const { context } = fakeContext({ reader: anonymousReader, method: 'POST', body, headers: admin });
+  return sourcesPost(context);
+};
+
+const createSource = async (
+  name: string,
+  prefix = 'docs/',
+  options: { allowEmpty?: boolean } = {},
+): Promise<{ id: number; token: string; status: number }> => {
+  const response = await createRaw({ name, path_prefix: prefix, ...(options.allowEmpty ? { allow_empty: true } : {}) });
+  // 201 for a new source, 200 when a revoked one was rotated (R-P7 M3).
+  expect([200, 201]).toContain(response.status);
+  const created = (await response.json()) as { id: number; token: string };
+  return { ...created, status: response.status };
+};
+
+const push = async (body: unknown, token?: string, extraHeaders: Record<string, string> = {},
+  rawBody?: string,
+) => {
+  const { context, rewrites } = fakeContext({
+    reader: anonymousReader,
+    method: 'POST',
+    body,
+    rawBody,
+    headers: { ...(token === undefined ? {} : { authorization: `Bearer ${token}` }), ...extraHeaders },
+  });
+  return { response: await pushPost(context), rewrites };
+};
+
+const pushFiles = (token: string, files: { path: string; body: string }[]) =>
+  push({ head: 'head-sha', files }, token);
+
+const finish = async (token: string, paths: string[], allowEmpty = false) => {
+  const { context } = fakeContext({
+    reader: anonymousReader,
+    method: 'POST',
+    body: { head: 'head-sha', done: true, paths, ...(allowEmpty ? { allowEmpty: true } : {}) },
+    headers: { authorization: `Bearer ${token}` },
+  });
+  return pushPost(context);
+};
+
+const revoke = async (id: number) => {
+  const { context } = fakeContext({
+    reader: anonymousReader,
+    method: 'DELETE',
+    params: { id: String(id) },
+    headers: admin,
+  });
+  return DELETE(context);
+};
+
+const listSources = async (): Promise<Response> => {
+  const { context } = fakeContext({ reader: anonymousReader, headers: admin });
+  return GET(context);
+};
+
+type AuditLine = Awaited<ReturnType<typeof listAudit>>[number];
+
+const detail = (row: AuditLine): Record<string, unknown> => JSON.parse(row.detail_json ?? '{}') as Record<string, unknown>;
+
+const auditFor = async (name: string, action: string): Promise<AuditLine[]> =>
+  (await listAudit(operator(), 500)).filter((row) => row.action === action && detail(row).repo === name);
+
+describe('push sync (P7)', () => {
+  it('creates pages at their frontmatter levels, and a replay writes nothing', async () => {
+    const { token } = await createSource('levels-owner');
+    const files = [
+      { path: 'docs/intro.md', body: '---\ntitle: Intro\nlevel: 2\norder: 3\n---\n\nInternal intro.' },
+      { path: 'docs/guide/index.md', body: '---\ntitle: Guide\n---\n\nThe guide index.' },
+    ];
+
+    const first = await pushFiles(token, files);
+    expect(first.response.status).toBe(200);
+    expect(await first.response.json()).toEqual({ applied: 2, unchanged: 0, conflicts: [], errors: [] });
+
+    const intro = await getPage(operator(), '/intro');
+    expect(intro).toMatchObject({ title: 'Intro', status: 'published' });
+    expect(intro!.level).toBe(2);
+    const guide = await getPage(operator(), '/guide');
+    expect(guide).toMatchObject({ title: 'Guide' });
+    expect(guide!.body_md).toContain('The guide index.');
+
+    // Content decides: an identical second push writes no revision, no audit row.
+    const before = (await listAudit(operator(), 500)).length;
+    const revisionCount = (await listRevisions(operator(), intro!.id)).length;
+    const second = await pushFiles(token, files);
+    expect(await second.response.json()).toEqual({ applied: 0, unchanged: 2, conflicts: [], errors: [] });
+    expect((await listAudit(operator(), 500)).length).toBe(before);
+    expect(await listRevisions(operator(), intro!.id)).toHaveLength(revisionCount);
+  });
+
+  it('ignores cookies: no bearer is the 404 body, a bearer without a cookie works, a wrong token is the 404 body', async () => {
+    const { token } = await createSource('auth-owner');
+    const files = [{ path: 'docs/auth.md', body: 'auth content' }];
+
+    const cookieOnly = await push({ head: 'head-sha', files }, undefined, { cookie: '__Host-strata=stolen' });
+    expect(cookieOnly.rewrites).toEqual(['/404']);
+    expect(cookieOnly.response.status).toBe(404);
+
+    const bearer = await pushFiles(token, files);
+    expect(bearer.response.status).toBe(200);
+    expect(await getPage(operator(), '/auth')).not.toBeNull();
+
+    const wrong = await pushFiles('wrong-token', files);
+    expect(wrong.rewrites).toEqual(['/404']);
+    expect(wrong.response.status).toBe(404);
+  });
+
+  it('never overwrites a web page, and audits sync_conflict', async () => {
+    await importPages(operator(), [{ path: '/owned-by-web', title: 'Web page', level: 2, body_md: 'web body' }]);
+    const { token } = await createSource('conflict-owner');
+
+    const { response } = await pushFiles(token, [{ path: 'docs/owned-by-web.md', body: 'repo body' }]);
+    expect(await response.json()).toEqual({ applied: 0, unchanged: 0, conflicts: ['/owned-by-web'], errors: [] });
+    expect(await getPage(operator(), '/owned-by-web')).toMatchObject({ title: 'Web page', body_md: 'web body' });
+
+    const rows = await auditFor('conflict-owner', 'sync_conflict');
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0].detail_json!)).toMatchObject({ path: '/owned-by-web', originPath: 'docs/owned-by-web.md' });
+  });
+
+  it('resolves a.md next to a/index.md to one page where index.md wins', async () => {
+    const { token } = await createSource('dup-owner');
+    const { response } = await pushFiles(token, [
+      { path: 'docs/a.md', body: 'plain a' },
+      { path: 'docs/a/index.md', body: 'index a' },
+    ]);
+    expect(await response.json()).toEqual({
+      applied: 1,
+      unchanged: 0,
+      conflicts: [],
+      errors: [{ path: 'docs/a.md', reason: 'duplicate path: index.md wins' }],
+    });
+    expect(await getPage(operator(), '/a')).toMatchObject({ body_md: expect.stringContaining('index a') });
+  });
+
+  it('archives only pages missing from paths, and refuses an empty tree without allowEmpty', async () => {
+    const { token } = await createSource('archive-owner');
+    await pushFiles(token, [
+      { path: 'docs/kept.md', body: 'kept body' },
+      { path: 'docs/gone.md', body: 'gone body' },
+    ]);
+
+    // An empty tree would otherwise archive everything: 400, nothing archived.
+    const refused = await finish(token, []);
+    expect(refused.status).toBe(400);
+    expect(await getPage(operator(), '/gone')).not.toBeNull();
+
+    expect(await (await finish(token, ['/kept'])).json()).toEqual({ archived: 1, remaining: 0 });
+    expect(await getPage(operator(), '/kept')).not.toBeNull();
+    expect(await getPage(operator(), '/gone')).toBeNull();
+    expect(await auditFor('archive-owner', 'sync_archive')).toHaveLength(1);
+  });
+
+  it('finishes more than MAX_SYNC_BATCH missing pages over repeated requests, one audit row each', async () => {
+    const { token } = await createSource('mass-owner', 'docs/', { allowEmpty: true });
+    const files = Array.from({ length: 60 }, (_, index) => ({
+      path: `docs/mass-${String(index).padStart(3, '0')}.md`,
+      body: `mass ${index}`,
+    }));
+    await pushFiles(token, files.slice(0, 50));
+    await pushFiles(token, files.slice(50));
+    expect(await getPage(operator(), '/mass-000')).not.toBeNull();
+
+    expect(await (await finish(token, [], true)).json()).toEqual({ archived: MAX_SYNC_BATCH, remaining: 10 });
+    expect(await (await finish(token, [], true)).json()).toEqual({ archived: 10, remaining: 0 });
+    expect(await auditFor('mass-owner', 'sync_archive')).toHaveLength(60);
+  });
+
+  it('answers 413 for 51 files or a body over 8 MB, and writes nothing', async () => {
+    const { token } = await createSource('limit-owner');
+    const before = (await listAudit(operator(), 500)).length;
+
+    const tooMany = Array.from({ length: 51 }, (_, index) => ({ path: `docs/limit-${index}.md`, body: 'x' }));
+    expect((await pushFiles(token, tooMany)).response.status).toBe(413);
+    expect(await getPage(operator(), '/limit-0')).toBeNull();
+
+    const huge = { head: 'head-sha', files: [{ path: 'docs/huge.md', body: 'x'.repeat(9 * 1024 * 1024) }] };
+    expect((await push(huge, token)).response.status).toBe(413);
+    expect(await getPage(operator(), '/huge')).toBeNull();
+    expect((await listAudit(operator(), 500)).length).toBe(before);
+  });
+
+  it('returns the token once, revokes it, and never lists a hash', async () => {
+    const { token, id } = await createSource('life-owner');
+    const files = [{ path: 'docs/life.md', body: 'life body' }];
+    expect((await pushFiles(token, files)).response.status).toBe(200);
+
+    const listResponse = await listSources();
+    const text = await listResponse.text();
+    const { sources } = JSON.parse(text) as {
+      sources: { id: number; name: string; glob: string; path_prefix: string; revoked: boolean }[];
+    };
+    // The file's other tests left sources behind too; this one is on the list, hashless.
+    expect(sources.find((source) => source.id === id)).toEqual({
+      id,
+      name: 'life-owner',
+      glob: '**/*.md',
+      path_prefix: 'docs/',
+      revoked: false,
+      allow_empty: false,
+    });
+    expect(sources.every((source) => !('push_token_hash' in source))).toBe(true);
+    expect(text).not.toContain(token);
+
+    expect((await revoke(id)).status).toBe(200);
+    const after = await pushFiles(token, files);
+    expect(after.rewrites).toEqual(['/404']);
+    // Revocation leaves the pages.
+    expect(await getPage(operator(), '/life')).not.toBeNull();
+  });
+
+  it('answers 400 for malformed JSON and for a paths list that is not a list of strings, and archives nothing', async () => {
+    const { token } = await createSource('shape-owner');
+    await pushFiles(token, [{ path: 'docs/shape.md', body: 'shape body' }]);
+
+    // The reason is part of the contract: the client prints it.
+    expect(await (await push(undefined, token, {}, '{not json')).response.json()).toEqual({
+      error: 'expected a JSON body',
+    });
+    // JSON, but not the object the route reads.
+    expect(await (await push(undefined, token, {}, 'null')).response.json()).toEqual({
+      error: 'expected a JSON object',
+    });
+
+    // A partial listing must never archive (K14): a `paths` that is not a list of strings is one.
+    for (const paths of ['x', ['/shape', 7], null]) {
+      expect((await push({ head: 'head-sha', done: true, paths }, token)).response.status).toBe(400);
+    }
+    expect(await (await push({ head: 'head-sha', done: true, paths: 'x' }, token)).response.json()).toEqual({
+      error: 'paths must be a list of page paths',
+    });
+    expect(await getPage(operator(), '/shape')).not.toBeNull();
+  });
+
+  it('refuses on the declared size before reading the body, and still checks the bytes read', async () => {
+    const { token } = await createSource('declared-owner');
+    const small = { head: 'head-sha', files: [{ path: 'docs/declared.md', body: 'x' }] };
+
+    expect((await push(small, token, { 'content-length': String(9 * 1024 * 1024) })).response.status).toBe(413);
+    expect(await getPage(operator(), '/declared')).toBeNull();
+
+    // A header that understates the body changes nothing: the bytes read decide.
+    expect((await push(small, token, { 'content-length': '1' })).response.status).toBe(200);
+  });
+
+  it('reports an invalid level and a non-canonical path per file, and audits only the level', async () => {
+    const { token } = await createSource('bad-owner');
+    const { response } = await pushFiles(token, [
+      { path: 'docs/bad-level.md', body: '---\nlevel: 9\n---\n\nx' },
+      { path: 'docs/../escape.md', body: 'x' },
+      { path: 'docs/back\\slash.md', body: 'x' },
+      // Percent-escapes are stored as typed and served decoded: never openable (R-P7 m5).
+      { path: 'docs/%2e%2e/encoded.md', body: 'x' },
+      { path: 'docs/caf%C3%A9.md', body: 'x' },
+      { path: 'docs/100%.md', body: 'x' },
+    ]);
+    const result = (await response.json()) as { applied: number; errors: { path: string; reason: string }[] };
+    // A lone percent is a name (`100%.md`), not an escape: that file syncs (R2-P7 N2).
+    expect(result.applied).toBe(1);
+    expect(result.errors.map((error) => `${error.path}: ${error.reason}`).sort()).toEqual(
+      [
+        'docs/../escape.md: non-canonical path',
+        'docs/back\\slash.md: non-canonical path',
+        'docs/%2e%2e/encoded.md: non-canonical path',
+        'docs/bad-level.md: invalid level',
+        'docs/caf%C3%A9.md: non-canonical path',
+      ].sort(),
+    );
+    expect((await auditFor('bad-owner', 'sync_error')).map((row) => detail(row).reason)).toEqual(['invalid level']);
+    for (const path of ['/escape', '/encoded', '/caf%C3%A9', '/back\\slash', '/bad-level']) {
+      expect(await getPage(operator(), path)).toBeNull();
+    }
+    expect(await getPage(operator(), '/100%')).not.toBeNull();
+  });
+
+  it('audits create and revoke, refuses a live duplicate with 409, and rotates a revoked source on the same id', async () => {
+    const first = await createSource('rotate-owner', 'docs/', { allowEmpty: true });
+    expect(first.status).toBe(201);
+    await pushFiles(first.token, [{ path: 'docs/rotate.md', body: 'rotate body' }]);
+
+    // One live source per name and prefix (R-P7 m2): the second is a conflict, not a twin.
+    expect((await createRaw({ name: 'rotate-owner', path_prefix: 'docs/' })).status).toBe(409);
+    // The prefix is compared as the reads use it: `docs` and `docs/` are one source (R2-P7 N1).
+    expect((await createRaw({ name: 'rotate-owner', path_prefix: 'docs' })).status).toBe(409);
+    expect(await auditFor('rotate-owner', 'sync_source_create')).toHaveLength(1);
+
+    expect((await revoke(first.id)).status).toBe(200);
+    expect(await auditFor('rotate-owner', 'sync_source_revoke')).toHaveLength(1);
+    // Nothing is left to revoke: the second call is the 404 of an unknown source.
+    expect((await revoke(first.id)).status).toBe(404);
+
+    // Created again after revocation, it is a rotation: the same id, so its
+    // pages stay owned instead of turning into permanent K14 conflicts (R-P7 M3).
+    const second = await createSource('rotate-owner');
+    expect(second.status).toBe(200);
+    expect(second.id).toBe(first.id);
+    expect((await pushFiles(second.token, [{ path: 'docs/rotate.md', body: 'rotated body' }])).response.status).toBe(200);
+    expect(await getPage(operator(), '/rotate')).toMatchObject({ body_md: 'rotated body' });
+    expect(await auditFor('rotate-owner', 'sync_source_rotate')).toHaveLength(1);
+    expect(await auditFor('rotate-owner', 'sync_conflict')).toHaveLength(0);
+    // A rotation keeps what the call left out: the operator's empty-tree switch (R2-P7 N6).
+    expect((await finish(second.token, [], true)).status).toBe(200);
+  });
+
+  it('refuses a name over 100 characters and an allow_empty that is not a boolean', async () => {
+    expect((await createRaw({ name: 'x'.repeat(101) })).status).toBe(400);
+    expect((await createRaw({ name: 'flag-owner', allow_empty: 'yes' })).status).toBe(400);
+    expect((await createRaw(null)).status).toBe(400);
+    // The refused request left nothing behind: the name still creates a new source.
+    expect((await createSource('flag-owner')).status).toBe(201);
+  });
+
+  it('archives everything on an empty tree only when the operator allowed it on the source', async () => {
+    const plain = await createSource('switch-owner');
+    await pushFiles(plain.token, [{ path: 'docs/switch.md', body: 'switch body' }]);
+    // The client's allowEmpty is a statement, not a permission (R-P7 M4).
+    expect((await finish(plain.token, [], true)).status).toBe(400);
+    expect(await getPage(operator(), '/switch')).not.toBeNull();
+
+    const allowed = await createSource('switch-owner-allowed', 'docs/', { allowEmpty: true });
+    await pushFiles(allowed.token, [{ path: 'docs/switch-allowed.md', body: 'allowed body' }]);
+    expect(await (await finish(allowed.token, [], true)).json()).toEqual({ archived: 1, remaining: 0 });
+    expect(await getPage(operator(), '/switch-allowed')).toBeNull();
+    // The source alone is not enough either: the client must still say so.
+    expect((await finish(allowed.token, [])).status).toBe(400);
+  });
+
+  it('records the commit a finished push is at', async () => {
+    const { token, id } = await createSource('head-owner');
+    await pushFiles(token, [{ path: 'docs/head.md', body: 'head body' }]);
+    await finish(token, ['/head']);
+    expect((await readSyncSource(id))?.last_applied_sha).toBe('head-sha');
+  });
+
+  it('the smoke: a tokenless push answers 404 from the same producer as another route', async () => {
+    const { rewrites } = await push({ head: 'head-sha', files: [] });
+    expect(rewrites).toEqual(['/404']);
+
+    const { context, rewrites: importRewrites } = fakeContext({
+      reader: anonymousReader,
+      method: 'POST',
+      body: [{ path: '/imported-elsewhere', title: 'x', level: 1, body_md: 'x' }],
+    });
+    await importPost(context);
+    expect(importRewrites).toEqual(rewrites);
+  });
+});

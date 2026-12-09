@@ -283,6 +283,19 @@ describe('git sync in (P4)', () => {
       'sync_error docs/audit-bad.md',
       'sync_error docs/audit-repo.md',
     ]);
+  it('refuses a percent-escaped path on the pull too, and keeps a name with a lone percent (R2-P7 N2)', async () => {
+    const repo = 't/escapes';
+    const mock = githubMock(repo, [doc('docs/%2e%2e/x.md', 1), doc('docs/caf%C3%A9.md', 1), doc('docs/100%.md', 1)]);
+    const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
+
+    await reconcile(id, mock);
+
+    expect((await listRepoPages(id)).map((page) => page.path)).toEqual(['/100%']);
+    expect((await auditOf(repo, 'sync_error')).map((row) => detail(row).reason)).toEqual([
+      'non-canonical path',
+      'non-canonical path',
+    ]);
+    expect(mock.counts.blob).toBe(1);
   });
 
   it('keeps a page whose file is renamed onto the same page path (R2-P4 N1)', async () => {
