@@ -60,7 +60,8 @@ async function refreshSession(env: AuthEnv, idHash: string, now: number, force =
   const cfg = authConfig(env);
   if (!cfg) return null;
 
-  if (!(await readSession(env, idHash))) return null;
+  const seen = await readSession(env, idHash);
+  if (!seen) return null;
 
   if (!(await claimRefreshLock(env, idHash, now, now + REFRESH_LOCK_SECONDS))) {
     // Another isolate holds the lock. Wait for its write; fail closed after 2 s.
@@ -68,7 +69,10 @@ async function refreshSession(env: AuthEnv, idHash: string, now: number, force =
       await sleep(100);
       const latest = await readSession(env, idHash);
       if (!latest) return null;
-      if (latest.accessExp > now) return latest;
+      // A forced refresh must see the holder's write, not just a live token:
+      // the row is rewritten (and the lock cleared) in one statement, so a
+      // changed `refreshEnc` is the finished refresh. Otherwise fail closed.
+      if (force ? latest.refreshEnc !== seen.refreshEnc : latest.accessExp > now) return latest;
     }
     return null;
   }
@@ -134,14 +138,22 @@ async function refreshSession(env: AuthEnv, idHash: string, now: number, force =
 }
 
 /**
+ * K7/F1: a bearer is verified only for the JSON API. Every other route builds
+ * its reader from the cookie alone and ignores `Authorization`, so an agent
+ * token can read but never inherit a user's `page:*` perms on the editor.
+ */
+export const bearerScope = (request: Request): boolean => new URL(request.url).pathname.startsWith('/_strata/api/');
+
+/**
  * The one Reader builder (design §2). A bearer token is verified on its own and
- * never falls back to a cookie (K7). A bad bearer does not throw here: routes
- * that require an agent call `verifyBearer` directly and answer 401.
+ * never falls back to a cookie (K7), but only inside the bearer API's scope. A
+ * bad bearer does not throw here: routes that require an agent call
+ * `verifyBearer` directly and answer 401.
  */
 export async function resolveReader(request: Request, env: AuthEnv, ctx: ExecutionContext): Promise<Reader> {
   void ctx;
 
-  if (request.headers.has('authorization')) {
+  if (bearerScope(request) && request.headers.has('authorization')) {
     try {
       return await verifyBearer(request, env);
     } catch {

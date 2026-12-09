@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import { POST as preview } from '../../src/plugin/routes/edit-preview';
 import { POST as write } from '../../src/plugin/routes/edit-write';
+import { editorView } from '../../src/plugin/reads';
 import { listAudit } from '../../src/store/audit';
 import { getPage } from '../../src/store/pages';
 import { anonymousReader, type Reader } from '../../src/store/types';
-import { editorTarget } from '../../src/store/write';
+import { editorTarget, publishRevision, saveRevision } from '../../src/store/write';
 import { operator, readerAt, seed, writer } from '../store/fixtures';
 import { fakeContext } from '../http/context';
 
@@ -104,7 +105,7 @@ describe('editor write route (§6, K8, K9)', () => {
     // /internal sits at level 2, so 2 → 1 is a drop.
     const base = await head(classifier, '/internal');
 
-    // No session to refresh (no `locals.env` in this harness) → fail closed.
+    // No capability to re-check with (no `locals.refreshNow` in this harness) → fail closed.
     const { response } = await post(
       '/internal',
       { action: 'save', level: 1, body_md: 'x', base_revision_id: base },
@@ -112,6 +113,133 @@ describe('editor write route (§6, K8, K9)', () => {
     );
     expect(response.status).toBe(403);
     expect((await editorTarget(classifier, '/internal'))?.level).toBe(2);
+  });
+
+  it('refuses a drop when the forced re-check lowers clearance (§6, F14)', async () => {
+    await seed();
+    const classifier: Reader = { kind: 'user', sub: 'classifier', clearance: 4, perms: ['page:write', 'page:classify'] };
+    const base = await head(classifier, '/internal');
+    const { context } = fakeContext({
+      reader: classifier,
+      method: 'POST',
+      url: 'https://strata.test/_strata/edit/write/internal',
+      params: { path: 'internal' },
+      body: { action: 'save', title: 'Internal', level: 1, body_md: 'x', base_revision_id: base },
+      headers: ORIGIN,
+    });
+    // The IdP now says clearance 1: it cannot hold a level-2 page, let alone drop it.
+    context.locals.refreshNow = async () => ({
+      kind: 'user',
+      sub: 'classifier',
+      clearance: 1,
+      perms: ['page:write', 'page:classify'],
+    });
+
+    const response = await write(context);
+    expect(response.status).toBe(403);
+    expect((await editorTarget(classifier, '/internal'))?.level).toBe(2);
+  });
+
+  it('refuses an agent bearer with page:* and a valid Origin, writing nothing (F1)', async () => {
+    await seed();
+    const agent: Reader = {
+      kind: 'agent',
+      sub: 'agent',
+      clearance: 4,
+      perms: ['page:write', 'page:classify', 'space:manage'],
+    };
+    const base = await head(writer(1));
+    const before = (await listAudit(operator(), 500)).length;
+
+    expect(
+      (await post('/public', { action: 'save', title: 'x', level: 1, body_md: 'x', base_revision_id: base }, agent))
+        .response.status,
+    ).toBe(403);
+    expect((await post('/public', { action: 'publish', revision_id: base }, agent)).response.status).toBe(403);
+    expect((await post('/public', { action: 'archive' }, agent)).response.status).toBe(403);
+
+    // Nothing written: no revision, no audit row, the head is unchanged.
+    expect((await listAudit(operator(), 500)).length).toBe(before);
+    expect((await editorTarget(writer(1), '/public'))?.head_revision_id).toBe(base);
+  });
+
+  it('audits the head a 409 shows, and nothing below the top level (K12, F4)', async () => {
+    await seed();
+    const reads = async (pageId: number) =>
+      (await listAudit(operator(), 500)).filter((row) => row.action === 'read' && row.page_id === pageId).length;
+
+    // A level-1 conflict body is not a top-level read.
+    const low = await saveRevision(writer(1), {
+      path: '/edit-conflict',
+      title: 'Conflict',
+      level: 1,
+      order: 0,
+      description: '',
+      body_md: 'one',
+      base_revision_id: null,
+    });
+    const lowSave = { action: 'save', title: 'Conflict', level: 1, body_md: 'two', base_revision_id: low.revision_id };
+    expect((await post('/edit-conflict', lowSave, writer(1))).response.status).toBe(200);
+    expect((await post('/edit-conflict', lowSave, writer(1))).response.status).toBe(409);
+    expect(await reads(low.page_id)).toBe(0);
+
+    // /secret is level 4: its conflict body is a top-level read.
+    const secret = (await getPage(operator(), '/secret'))!;
+    const secretBase = await head(operator(), '/secret');
+    const secretSave = { action: 'save', title: 'Secret', level: 4, body_md: 'one', base_revision_id: secretBase };
+    expect((await post('/secret', secretSave, operator())).response.status).toBe(200);
+    expect((await post('/secret', secretSave, operator())).response.status).toBe(409);
+    expect(await reads(secret.id)).toBe(1);
+  });
+
+  it('audits the editor’s top-level read once, never a lower level or HEAD (K12, F4)', async () => {
+    await seed();
+    const { context } = fakeContext({ reader: operator(), url: 'https://strata.test/_strata/edit/secret' });
+    const secret = (await getPage(operator(), '/secret'))!;
+    const reads = async () =>
+      (await listAudit(operator(), 500)).filter((row) => row.action === 'read' && row.page_id === secret.id).length;
+
+    expect((await editorView(context.locals, 'GET', '/public')).target).not.toBeNull();
+    const start = await reads();
+    expect((await editorView(context.locals, 'HEAD', '/secret')).target).not.toBeNull();
+    expect(await reads()).toBe(start);
+    expect((await editorView(context.locals, 'GET', '/secret')).target).not.toBeNull();
+    expect(await reads()).toBe(start + 1);
+  });
+
+  it('marks a visible page with a hidden head as blind, and a new path as new (F5)', async () => {
+    await seed();
+    const classifier: Reader = { kind: 'user', sub: 'classifier', clearance: 4, perms: ['page:write', 'page:classify'] };
+    const page = await saveRevision(writer(1), {
+      path: '/editor-blind',
+      title: 'Blind',
+      level: 1,
+      order: 0,
+      description: '',
+      body_md: 'published',
+      base_revision_id: null,
+    });
+    await publishRevision(writer(1), {
+      path: '/editor-blind',
+      revision_id: page.revision_id,
+      base_published_revision_id: null,
+    });
+    // A higher-level draft head over a visible published revision.
+    await saveRevision(classifier, {
+      path: '/editor-blind',
+      title: 'Blind',
+      level: 2,
+      order: 0,
+      description: '',
+      body_md: 'hidden head',
+      base_revision_id: page.revision_id,
+    });
+
+    const { context } = fakeContext({ reader: writer(1), url: 'https://strata.test/_strata/edit/editor-blind' });
+    const view = await editorView(context.locals, 'GET', '/editor-blind');
+    expect(view.target).toBeNull();
+    expect(view.blind).toBe(true);
+    expect((await editorView(context.locals, 'GET', '/editor-new')).blind).toBe(false);
   });
 
   it('publishes and archives through the route', async () => {

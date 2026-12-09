@@ -1,13 +1,10 @@
 import type { APIRoute } from 'astro';
 
-import { refreshNow } from '../../auth';
 import { isSameOrigin } from '../../auth/http';
-import { canWrite } from '../../store/pages';
 import { canonicalPath } from '../../store/paths';
-import { anonymousReader, type Reader } from '../../store/types';
-import { archivePage, editorTarget, publishRevision, saveRevision, WriteError } from '../../store/write';
+import { archivePage, publishRevision, saveRevision, WriteError } from '../../store/write';
 import { lineDiff } from '../diff';
-import { jsonResponse } from '../http';
+import { auditTopRead, jsonResponse } from '../http';
 
 interface WriteBody {
   action?: unknown;
@@ -25,23 +22,12 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
 const id = (value: unknown): number | null => (Number.isInteger(value) ? (value as number) : null);
 
 /**
- * §6: lowering a level re-checks the reader against the IdP before the write,
- * so a revoked clearance cannot drop a page's classification. A refresh that
- * cannot be verified leaves an anonymous reader, which has no `page:classify`,
- * and the write is refused (fail closed).
- */
-async function recheck(request: Request, locals: App.Locals, reader: Reader): Promise<Reader> {
-  if (!canWrite(reader)) throw new WriteError(403, 'saving needs page:write');
-  const fresh = locals.env ? await refreshNow(request, locals.env) : anonymousReader;
-  if (!fresh.perms.includes('page:classify')) throw new WriteError(403, 'a level change needs page:classify');
-  return fresh;
-}
-
-/**
  * `POST /_strata/edit/write/<path>`: save, publish and archive for the editor.
- * Every POST is same-origin (K8); the store owns the permissions, the levels and
- * the compare-and-swap. A conflict answers 409 with a diff against the current
- * head, which is what the editor shows instead of losing the reader's work (K9).
+ * Every POST is same-origin (K8); the store owns the permissions, the levels,
+ * the compare-and-swap and the §6 level-drop re-check (`locals.refreshNow`), so
+ * this route decides nothing from a read of its own. A conflict answers 409
+ * with a diff against the current head, which is what the editor shows instead
+ * of losing the reader's work (K9).
  */
 export const POST: APIRoute = async ({ request, params, locals }) => {
   if (!isSameOrigin(request)) return jsonResponse({ error: 'cross-origin POST' }, 403);
@@ -55,29 +41,28 @@ export const POST: APIRoute = async ({ request, params, locals }) => {
     return jsonResponse({ error: 'expected a JSON object' }, 400);
   }
 
-  let reader = locals.reader;
+  const reader = locals.reader;
   const path = canonicalPath('/' + (params.path ?? ''));
   if (path === '') return jsonResponse({ error: 'not found' }, 404);
 
   try {
     if (body.action === 'save') {
-      const level = id(body.level);
-      if (level === null) return jsonResponse({ error: 'level is required' }, 400);
-      // §6: a level *drop* is the one write that must not trust a cached session.
-      if (reader.kind === 'user') {
-        const target = await editorTarget(reader, path);
-        if (target?.level != null && level < target.level) reader = await recheck(request, locals, reader);
-      }
       return jsonResponse(
-        await saveRevision(reader, {
-          path,
-          title: text(body.title),
-          level,
-          order: id(body.order) ?? 0,
-          description: text(body.description),
-          body_md: text(body.body_md),
-          base_revision_id: id(body.base_revision_id),
-        }),
+        await saveRevision(
+          reader,
+          {
+            path,
+            title: text(body.title),
+            level: id(body.level),
+            order: id(body.order),
+            description: text(body.description),
+            body_md: text(body.body_md),
+            base_revision_id: id(body.base_revision_id),
+          },
+          // §6: the store calls this only when the level drops, against the row
+          // it authorised; absent (a harness, a test) means the drop fails closed.
+          { recheck: locals.refreshNow },
+        ),
       );
     }
 
@@ -89,6 +74,7 @@ export const POST: APIRoute = async ({ request, params, locals }) => {
           path,
           revision_id: revisionId,
           base_published_revision_id: id(body.base_published_revision_id),
+          order: id(body.order),
         }),
       );
     }
@@ -100,10 +86,18 @@ export const POST: APIRoute = async ({ request, params, locals }) => {
     return jsonResponse({ error: 'unknown action' }, 400);
   } catch (error) {
     if (!(error instanceof WriteError)) throw error;
-    const conflict =
-      error.status === 409 && error.head
-        ? { head: error.head, diff: lineDiff(text(body.body_md), error.head.body_md) }
-        : {};
-    return jsonResponse({ error: error.message, ...conflict }, error.status);
+    if (error.status === 409 && error.head) {
+      // K12/F4: the conflict body carries the head's full text.
+      await auditTopRead(locals, request.method, {
+        id: error.head.page_id,
+        revision_id: error.head.revision_id,
+        level: error.head.level,
+      });
+      return jsonResponse(
+        { error: error.message, head: error.head, diff: lineDiff(text(body.body_md), error.head.body_md) },
+        error.status,
+      );
+    }
+    return jsonResponse({ error: error.message }, error.status);
   }
 };

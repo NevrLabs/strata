@@ -1,14 +1,13 @@
 import { defineMiddleware } from 'astro:middleware';
 import { env } from 'cloudflare:workers';
 
-import { resolveReader } from './auth';
+import { refreshNow, resolveReader } from './auth';
 import { CSP } from './csp';
 
 export const onRequest = defineMiddleware(async (context, next) => {
   // §2: the one Reader per request; anonymous when sign-in is not configured.
-  // Routes that need IdP settings (P3's forced refresh before a level drop) get
-  // the same env, so no plugin route has to import the Workers module (K1).
-  context.locals.env = env;
+  // K1: routes get the capability, never the env (which holds the secrets).
+  context.locals.refreshNow = () => refreshNow(context.request, env);
   context.locals.reader = await resolveReader(context.request, env, context.locals.cfContext as ExecutionContext);
 
   const response = await next();

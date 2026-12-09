@@ -6,6 +6,14 @@ import { anonymousReader, type Reader } from '../../src/store/types';
 import { editorTarget, publishRevision, saveRevision, WriteError } from '../../src/store/write';
 import { operator, readerAt, seed, writer } from '../store/fixtures';
 
+/** A `page:write` + `page:classify` reader, for the classification rules. */
+const classifier = (clearance: number): Reader => ({
+  kind: 'user',
+  sub: 'classifier',
+  clearance,
+  perms: ['page:write', 'page:classify'],
+});
+
 const failure = async (run: Promise<unknown>): Promise<WriteError> => {
   try {
     await run;
@@ -105,6 +113,35 @@ describe('publish (§6, K9)', () => {
 
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
     expect((results.find((result) => result.status === 'rejected') as PromiseRejectedResult).reason.status).toBe(409);
+  });
+
+  it('refuses to publish an older, lower-level revision (F3)', async () => {
+    await seed();
+    const first = await draft('/wip-old');
+
+    // The page is published at level 1, then raised to 3 and published again.
+    await publishRevision(writer(1), { path: '/wip-old', revision_id: first, base_published_revision_id: null });
+    const raised = await saveRevision(classifier(4), {
+      path: '/wip-old',
+      title: 'Raised',
+      level: 3,
+      order: 9,
+      description: '',
+      body_md: 'raised',
+      base_revision_id: first,
+    });
+    await publishRevision(classifier(4), {
+      path: '/wip-old',
+      revision_id: raised.revision_id,
+      base_published_revision_id: first,
+    });
+
+    // Republishing the old level-1 revision would declassify the page.
+    const error = await failure(
+      publishRevision(writer(3), { path: '/wip-old', revision_id: first, base_published_revision_id: raised.revision_id }),
+    );
+    expect(error.status).toBe(409);
+    expect((await getPage(operator(), '/wip-old'))?.level).toBe(3);
   });
 
   it('needs page:write and a visible revision (§2, K2)', async () => {

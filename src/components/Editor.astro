@@ -1,5 +1,5 @@
 ---
-import { LEVELS } from '../levels';
+import { LEVELS, TOP_LEVEL } from '../levels';
 import { pageLinks, renderMarkdown } from '../render/markdown';
 import { visiblePaths } from '../store/pages';
 import type { EditTarget } from '../store/write';
@@ -14,9 +14,9 @@ interface Props {
 
 const { path, target, clearance, canClassify, canManage } = Astro.props;
 
-// A new page with no level gets the top level (§6); the writer's own clearance is
-// the ceiling for what they may write, so it is the top level they can use.
-const level = target?.level ?? clearance;
+// §6: a new page gets min(top, the writer's clearance), and the store enforces
+// it — a writer without `page:classify` cannot choose a level at all.
+const level = target?.level ?? Math.min(TOP_LEVEL, clearance);
 const labels = LEVELS.slice(0, Math.max(clearance, 1));
 const head = target?.head_revision_id ?? null;
 const published = target?.published_revision_id ?? null;

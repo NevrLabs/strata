@@ -2,7 +2,7 @@
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
 
 import Badge from '../../components/Badge.astro';
-import { diffFor } from '../diff';
+import { diffView } from '../reads';
 import { listPages } from '../../store/pages';
 import { buildSidebar } from '../../store/sidebar';
 
@@ -10,8 +10,8 @@ const reader = Astro.locals.reader;
 const ids = (Astro.params.ids ?? '').split('/');
 
 // §2/K2: both revisions visible, or the one 404 — a hidden side and a missing
-// side are the same answer.
-const view = ids.length === 2 ? await diffFor(reader, ids[0], ids[1]) : null;
+// side are the same answer. A top-level side is a read, so it is audited (K12).
+const view = ids.length === 2 ? await diffView(Astro.locals, Astro.request.method, ids[0], ids[1]) : null;
 if (!view) return Astro.rewrite('/404');
 
 const sidebar = buildSidebar(await listPages(reader));
