@@ -247,7 +247,7 @@ describe('git sync in (P4)', () => {
 
     await reconcile(id, mock);
 
-    expect((await listRepoPages(id)).map((page) => page.path)).toEqual(['/ta', '/tc']);
+    expect((await listRepoPages(id)).map((page) => page.path)).toEqual(['/deep/tc', '/ta']);
     // The recursive attempt, then the root, `docs` and `docs/deep`: `other` is never read.
     expect(mock.counts.tree).toBe(4);
   });
@@ -301,7 +301,7 @@ describe('git sync in (P4)', () => {
     expect((await auditOf(repo, 'sync_error')).map((row) => detail(row).reason)).toEqual(['invalid level']);
   });
 
-  it('rejects a body over 1 MB and audits sync_error', async () => {
+  it('rejects a body over 1 MB by the size the tree reports, before fetching it (F7)', async () => {
     const repo = 't/big';
     const big: MockFile = {
       path: 'docs/big.md',
@@ -313,6 +313,7 @@ describe('git sync in (P4)', () => {
     await reconcile(id, mock);
 
     expect(await getPage(systemReader, '/big')).toBeNull();
-    expect((await auditOf(repo, 'sync_error')).map((row) => detail(row).reason)).toEqual(['body over 1 MB']);
+    expect(mock.counts.blob).toBe(0);
+    expect((await auditOf(repo, 'sync_error')).map((row) => detail(row).reason)).toEqual(['blob over 1 MB']);
   });
 });
