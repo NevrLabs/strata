@@ -47,6 +47,19 @@ describe('attachment route (K10, K13)', () => {
     }
   });
 
+  it('serves a pdf as a download, never inline (F14)', async () => {
+    const id = await attach('application/pdf');
+    const { context } = fakeContext({ reader: anonymousReader, params: { id: String(id) } });
+    const response = await GET(context);
+
+    // Chromium refuses its PDF viewer under `CSP: sandbox`, so the safe serving
+    // is a download — like every non-inline type.
+    expect(response.headers.get('content-type')).toBe('application/octet-stream');
+    expect(response.headers.get('content-disposition')).toMatch(/^attachment;/);
+    expect(response.headers.get('content-security-policy')).toBe("sandbox; default-src 'none'");
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+  });
+
   it('sends a hidden or missing attachment to the one 404 renderer (K2, K13)', async () => {
     for (const id of ['999999', 'not-a-number', '-1', '1e2', '0x1']) {
       const { context, rewrites } = fakeContext({ reader: anonymousReader, params: { id } });
