@@ -127,11 +127,11 @@ describe('git sync in (P4)', () => {
 
   it('writes no new revision for an unchanged blob', async () => {
     const repo = 't/unchanged';
-    const mock = githubMock(repo, [doc('docs/a.md', 1)]);
+    const mock = githubMock(repo, [doc('docs/unchanged.md', 1)]);
     const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
 
     await reconcile(id, mock);
-    const page = (await getPage(systemReader, '/a'))!;
+    const page = (await getPage(systemReader, '/unchanged'))!;
     expect((await listRevisions(systemReader, page.id)).length).toBe(1);
 
     await reconcile(id, mock);
