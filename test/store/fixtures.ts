@@ -1,8 +1,9 @@
 import { importPages } from '../../src/store/import';
+import { TOP_LEVEL } from '../../src/levels';
 import type { Reader } from '../../src/store/types';
 
-/** The install's top level in these tests. */
-export const TOP = 4;
+/** The install's top level in these tests, from the plugin's virtual module. */
+export const TOP = TOP_LEVEL;
 
 /** Seeds through the operator path, so no test touches D1 directly (K1). */
 export const operator = (clearance = TOP): Reader => ({

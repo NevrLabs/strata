@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { agentClearance, mapClearance, topLevel, zitadel } from '../../src/auth/claims';
+import { agentClearance, mapClearance, zitadel } from '../../src/auth/claims';
 
 const mapping = {
   claim: 'roles',
@@ -37,17 +37,16 @@ describe('mapClearance', () => {
 });
 
 describe('agent clearance cap', () => {
-  it('is one level below the mapping top', () => {
-    expect(topLevel(mapping)).toBe(4);
-    expect(agentClearance(4, mapping)).toBe(3);
-    expect(agentClearance(2, mapping)).toBe(2);
-    expect(agentClearance(1, mapping)).toBe(1);
+  // The test install runs the default four-level ladder (vitest.config.ts).
+  it('is one level below the install top', () => {
+    expect(agentClearance(4)).toBe(3);
+    expect(agentClearance(2)).toBe(2);
+    expect(agentClearance(1)).toBe(1);
   });
 
-  it('is level 1 for an install with one or two levels', () => {
-    const small = { claim: 'roles', levels: { a: 1, b: 2 }, perms: {} };
-    expect(agentClearance(2, small)).toBe(1);
-    expect(agentClearance(1, small)).toBe(1);
+  it('clamps a mapping that names a level above the install top (R-P5A M3)', () => {
+    const wide = { claim: 'roles', levels: { top: 9 }, perms: {} };
+    expect(mapClearance({ roles: ['top'] }, wide).clearance).toBe(4);
   });
 });
 

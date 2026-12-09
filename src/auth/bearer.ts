@@ -267,7 +267,7 @@ export async function verifyBearer(request: Request, env: AuthEnv): Promise<Read
   return {
     kind: 'agent',
     sub,
-    clearance: agentClearance(clearance, cfg.mapping),
+    clearance: agentClearance(clearance),
     perms,
   };
 }

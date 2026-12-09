@@ -149,7 +149,7 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
   const description = input.description.trim();
   if (description.length > MAX_DESCRIPTION) throw new WriteError(400, 'description is too long');
 
-  if (input.level !== null && (!Number.isInteger(input.level) || input.level < 1)) {
+  if (input.level !== null && (!Number.isInteger(input.level) || input.level < 1 || input.level > TOP_LEVEL)) {
     throw new WriteError(400, 'bad level');
   }
   // The schema CHECK counts bytes, so count bytes here too.

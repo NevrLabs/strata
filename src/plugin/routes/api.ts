@@ -4,14 +4,15 @@ import { auditTopRead, jsonNotFound, jsonResponse, parseId } from '../http';
 import { getPage } from '../../store/pages';
 import { canonicalPath } from '../../store/paths';
 import { getDiff, getRevision } from '../../store/revisions';
+import { searchPages } from '../../store/search';
 import { anonymousReader, type Reader } from '../../store/types';
 
 /**
- * Read-only JSON for the same five objects as the HTML surface: a page, a
- * revision, a diff. Every miss — hidden or absent — is the one `jsonNotFound`,
+ * Read-only JSON for the same objects as the HTML surface: a page, a revision,
+ * a diff, and search. Every miss — hidden or absent — is the one `jsonNotFound`,
  * so the bodies are byte-identical (K2).
  */
-export const GET: APIRoute = async ({ params, locals, request }) => {
+export const GET: APIRoute = async ({ params, locals, request, url }) => {
   const method = request.method;
   const rest = (params.rest ?? '').split('/').filter(Boolean);
   const [kind, ...id] = rest;
@@ -22,6 +23,14 @@ export const GET: APIRoute = async ({ params, locals, request }) => {
   // anonymous. Decide on the reader, not on the header.
   const reader: Reader = locals.reader.kind === 'agent' ? locals.reader : anonymousReader;
   const scope: App.Locals = { ...locals, reader };
+
+  // N5: agents search with the same query and visibility rule as the cookie route.
+  if (kind === 'search') {
+    const query = (url.searchParams.get('q') ?? '').trim().slice(0, 200);
+    const hits = query ? await searchPages(reader, query) : [];
+    for (const hit of hits) await auditTopRead(scope, method, hit);
+    return jsonResponse(hits, 200, method);
+  }
 
   if (kind === 'pages') {
     const page = await getPage(reader, canonicalPath('/' + id.join('/')));

@@ -3,8 +3,11 @@ import cloudflare from '@astrojs/cloudflare';
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
 
-import { LEVELS } from './src/levels.ts';
 import { strata } from './src/plugin/index.ts';
+
+// The install's ladder (F13): the plugin publishes it as `virtual:strata/config`,
+// which `src/levels.ts` re-exports to the runtime.
+const LEVELS = ['Public', 'Internal', 'Confidential', 'Restricted'];
 
 export default defineConfig({
   output: 'server',
@@ -19,7 +22,7 @@ export default defineConfig({
       prerender: false,
       pagefind: false,
       disable404Route: true,
-      components: { Search: './src/components/Search.astro' },
+      components: { Search: './src/components/Search.astro', SocialIcons: './src/components/SignIn.astro' },
       plugins: [strata({ levels: LEVELS })],
     }),
   ],

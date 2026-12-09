@@ -1,6 +1,7 @@
 import MarkdownIt from 'markdown-it';
 
 import { canonicalPath } from '../store/paths';
+import { pageUrl } from '../store/sidebar';
 import { createSlugger, type Heading } from './slugger';
 
 const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'mailto:']);
@@ -23,27 +24,57 @@ md.validateLink = (url) => {
   }
 };
 
+/** Percent-encoded segments are decoded before lookup, segment by segment. */
+const decodeSegments = (pathname: string): string =>
+  pathname
+    .split('/')
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    })
+    .join('/');
+
+interface PageLink {
+  /** The stored page path (what visibility is decided on). */
+  path: string;
+  /** The href the browser will actually use, query and fragment kept. */
+  href: string;
+}
+
 /**
- * The page path an internal link points at, or `null` when the link is not a
- * reference to a stored page (external, an asset, `/_strata/…`, a bare `#hash`).
- * Stored pages are served under `/docs/`, so that prefix marks the docs space;
- * relative links resolve against the current page as a directory, which is what
- * an index page expects.
+ * F8: one resolution per link, against the URL the browser is on — the sidebar's
+ * `/docs<path>`, no trailing slash, so `install` on `/docs/guide` is `/docs/install`.
+ * Both the visibility check and the emitted `href` use this one result.
  */
-export function resolvePageLink(href: string, currentPath: string): string | null {
+function resolvePageLinkOnce(href: string, currentPath: string): PageLink | null {
   let url: URL;
   try {
-    url = new URL(href, ORIGIN + '/docs' + currentPath + '/');
+    url = new URL(href, ORIGIN + pageUrl(currentPath));
   } catch {
     return null;
   }
   if (url.origin !== ORIGIN) return null;
 
-  const pathname = url.pathname.replace(/\.html$/, '');
-  if (pathname === '/docs') return '/';
+  const pathname = decodeSegments(url.pathname).replace(/\.html$/, '');
+  if (pathname === '/docs' || pathname === '/docs/') return { path: '/', href: '/docs/' + url.search + url.hash };
   if (!pathname.startsWith('/docs/')) return null;
-  return canonicalPath(pathname.slice('/docs'.length));
+
+  const path = canonicalPath(pathname.slice('/docs'.length));
+  if (path === '') return null;
+  return { path, href: pageUrl(path.split('/').map(encodeURIComponent).join('/')) + url.search + url.hash };
 }
+
+/**
+ * The page path an internal link points at, or `null` when the link is not a
+ * reference to a stored page (external, an asset, `/_strata/…`). Stored pages are
+ * served under `/docs/`, so that prefix marks the docs space.
+ */
+export const resolvePageLink = (href: string, currentPath: string): string | null =>
+  resolvePageLinkOnce(href, currentPath)?.path ?? null;
+
 
 const linkTokens = (tokens: Token[]): Token[] =>
   tokens.flatMap((token) => (token.type === 'inline' && token.children ? token.children : []));
@@ -90,8 +121,13 @@ export function renderMarkdown(
   for (let index = 0; index < children.length; index += 1) {
     const open = children[index];
     if (open.type !== 'link_open') continue;
-    const path = resolvePageLink(String(open.attrGet('href') ?? ''), options.currentPath);
-    if (!path || options.visible.has(path)) continue;
+    const link = resolvePageLinkOnce(String(open.attrGet('href') ?? ''), options.currentPath);
+    if (!link) continue;
+    if (options.visible.has(link.path)) {
+      // F8: emit the href this visibility decision was made for, not the raw one.
+      open.attrSet('href', link.href);
+      continue;
+    }
     // A hidden link and its close become `hidden`, which markdown-it's renderer
     // skips, leaving the link text in place.
     open.hidden = true;

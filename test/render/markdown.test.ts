@@ -32,12 +32,45 @@ describe('rendering (§3, K3, K4)', () => {
     expect(html).toContain('href="/_strata/api/pages/x"');
   });
 
-  it('resolves relative links against the current page as a directory', () => {
-    expect(resolvePageLink('install', '/guide')).toBe('/guide/install');
-    expect(resolvePageLink('../other', '/guide/install')).toBe('/guide/other');
+  it('resolves a relative link against the URL the browser uses (F8)', () => {
+    // '/guide' is served at '/docs/guide' (the sidebar's form, no trailing slash).
+    expect(resolvePageLink('install', '/guide')).toBe('/install');
+    expect(new URL('install', 'https://wiki.test/docs/guide').pathname).toBe('/docs/install');
+    // The page URL has no trailing slash, so the last segment is not a directory.
+    expect(resolvePageLink('./other', '/guide/install')).toBe('/guide/other');
+    expect(resolvePageLink('../other', '/guide/install')).toBe('/other');
     expect(resolvePageLink('/docs/', '/guide')).toBe('/');
     expect(resolvePageLink('https://example.com/x', '/guide')).toBeNull();
     expect(resolvePageLink('#anchor', '/guide')).toBe('/guide');
+    // Percent-encoded segments are decoded before the lookup.
+    expect(resolvePageLink('/docs/caf%C3%A9', '/guide')).toBe('/café');
+  });
+
+  it('emits the resolved href, so both URL spellings open the same page (F8)', () => {
+    const { html } = render('[i](install)', ['/install'], '/guide');
+    const href = html.match(/href="([^"]+)"/)?.[1];
+    expect(href).toBe('/docs/install');
+    // The emitted href is absolute, so the browser lands on the page the
+    // visibility decision was made for, whichever spelling it arrived at.
+    for (const base of ['https://wiki.test/docs/guide', 'https://wiki.test/docs/guide/']) {
+      expect(new URL(href as string, base).pathname).toBe('/docs/install');
+    }
+    // The raw relative href did not: at '/docs/guide/' it opened a different page.
+    expect(new URL('install', 'https://wiki.test/docs/guide/').pathname).toBe('/docs/guide/install');
+
+    // Query and fragment survive the rewrite.
+    expect(render('[i](install?x=1#top)', ['/install'], '/guide').html).toContain('href="/docs/install?x=1#top"');
+  });
+
+  it('re-encodes the resolved path, so the browser opens the page that was checked (R-P5A m1)', () => {
+    const href = render('[x](/docs/a%3Fb)', ['/a?b']).html.match(/href="([^"]+)"/)?.[1];
+    expect(href).toBe('/docs/a%3Fb');
+    expect(decodeURIComponent(new URL(href as string, 'https://wiki.test').pathname)).toBe('/docs/a?b');
+  });
+
+  it('strips a hidden target on the same resolution (F8)', () => {
+    // A hidden target is stripped on the same resolution.
+    expect(render('[i](install)', [], '/guide').html).not.toContain('<a');
   });
 
   it('collects the page paths a body links to', () => {
