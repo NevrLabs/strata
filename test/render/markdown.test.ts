@@ -36,7 +36,9 @@ describe('rendering (§3, K3, K4)', () => {
     // '/guide' is served at '/docs/guide' (the sidebar's form, no trailing slash).
     expect(resolvePageLink('install', '/guide')).toBe('/install');
     expect(new URL('install', 'https://wiki.test/docs/guide').pathname).toBe('/docs/install');
-    expect(resolvePageLink('../other', '/guide/install')).toBe('/guide/other');
+    // The page URL has no trailing slash, so the last segment is not a directory.
+    expect(resolvePageLink('./other', '/guide/install')).toBe('/guide/other');
+    expect(resolvePageLink('../other', '/guide/install')).toBe('/other');
     expect(resolvePageLink('/docs/', '/guide')).toBe('/');
     expect(resolvePageLink('https://example.com/x', '/guide')).toBeNull();
     expect(resolvePageLink('#anchor', '/guide')).toBe('/guide');

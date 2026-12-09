@@ -174,8 +174,8 @@ describe('agent search (N5)', () => {
     const hits = await json<{ path: string }[]>(await search('page', agentAt(2)));
     expect(hits.map((hit) => hit.path)).toEqual(['/', '/public', '/internal']);
 
-    // A cookie reader is anonymous here (K7): nothing above level 1 comes back.
-    expect(await json<unknown[]>(await search('page', readerAt(TOP)))).toEqual([]);
+    // A cookie reader is anonymous here (K7), so a level-2-only term finds nothing.
+    expect(await json<unknown[]>(await search('internal', readerAt(TOP)))).toEqual([]);
   });
 
   it('audits a top-level hit through the API (K12)', async () => {
