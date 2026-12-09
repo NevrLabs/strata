@@ -73,6 +73,23 @@ describe('rendering (§3, K3, K4)', () => {
     expect(render('[i](install)', [], '/guide').html).not.toContain('<a');
   });
 
+  it("resolves a repository's `.md` links like Starlight's `.html` links (P9)", () => {
+    // A synced repository links its files: `./adr/001.md`, and `index.md` is its folder.
+    expect(resolvePageLink('./adr/001.md', '/architecture')).toBe('/adr/001');
+    expect(resolvePageLink('./adr/index.md', '/architecture')).toBe('/adr');
+    expect(resolvePageLink('./adr/index.md#setup', '/architecture')).toBe('/adr');
+    expect(resolvePageLink('./README.md', '/')).toBe('/README');
+    expect(render('[a](./adr/001.md)', ['/adr/001'], '/architecture').html).toContain('href="/docs/adr/001"');
+    // The same rule as any other link: a hidden page and a missing one are plain text, alike.
+    const hidden = render('[a](./adr/001.md)', [], '/architecture').html;
+    expect(hidden).toBe(render('[a](./adr/nope.md)', [], '/architecture').html);
+    expect(hidden).not.toContain('<a');
+    // Both spellings of one page are collected once.
+    expect(pageLinks('[a](./adr/001.md) [b](./adr/001.html)', '/architecture')).toEqual(['/adr/001']);
+    // One suffix is removed, never two: `a.html.md` is the page `/a.html`.
+    expect(resolvePageLink('./a.html.md', '/')).toBe('/a.html');
+  });
+
   it('collects the page paths a body links to', () => {
     const body = '[a](/docs/one) [b](./two) [c](https://example.com) [d](/logo.png)';
     expect(pageLinks(body, '/')).toEqual(['/one', '/two']);

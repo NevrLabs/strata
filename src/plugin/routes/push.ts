@@ -6,10 +6,12 @@ import {
   defaultTitle,
   globToRegExp,
   normalizePrefix,
+  pagePathFromRel,
   parseFrontmatter,
   resolveLevel,
   selectFiles,
 } from '../../sync/reconcile';
+import { canonicalPath } from '../../store/paths';
 import {
   MAX_BODY_BYTES,
   MAX_SYNC_BATCH,
@@ -76,6 +78,16 @@ interface PushEntry {
   body: string;
 }
 
+/** A path as a push sends it: a Markdown file named relative to the root. */
+const isPushedPath = (path: unknown): path is string =>
+  typeof path === 'string' && path.length > 3 && path.endsWith('.md');
+
+/** What a push to this source may carry: a Markdown file under its glob and, when it has one, its prefix. */
+const acceptsPath = (source: PushOwner, path: string): boolean => {
+  const prefix = normalizePrefix(source.path_prefix);
+  return path.endsWith('.md') && globToRegExp(source.glob).test(path) && (prefix === '' || path.startsWith(prefix));
+};
+
 async function applyFiles(source: PushOwner, data: { files?: unknown }): Promise<Response> {
   const files = data.files;
   if (!Array.isArray(files)) return jsonResponse({ error: 'files must be an array' }, 400);
@@ -95,20 +107,23 @@ async function applyFiles(source: PushOwner, data: { files?: unknown }): Promise
     entries.push({ path, sha: await sha256Hex(body), body });
   }
 
-  // The same selection the pull applies to a tree: suffix, glob, prefix, then
+  // The same selection the pull applies to a tree: suffix and glob, then
   // canonical paths and index.md over x.md. A file that breaks a rule is a
   // per-file error, not a failure of the request.
-  const prefix = normalizePrefix(source.path_prefix);
-  const glob = globToRegExp(source.glob);
+  //
+  // The prefix only decides what this source accepts. It is not removed: the
+  // path the caller sends is the page's path, so `warden/x.md` is the page
+  // `/warden/x` (P9). The pull removes it instead, because a repository's
+  // `docs/` folder is not a place on the wiki.
   const owned: PushEntry[] = [];
   for (const entry of entries) {
-    if (!entry.path.endsWith('.md') || !glob.test(entry.path) || (prefix !== '' && !entry.path.startsWith(prefix))) {
+    if (!acceptsPath(source, entry.path)) {
       errors.push({ path: entry.path, reason: 'outside this source' });
       continue;
     }
     owned.push(entry);
   }
-  const selected = selectFiles(owned, source);
+  const selected = selectFiles(owned, { glob: source.glob, path_prefix: '' });
   errors.push(...selected.errors.map(({ originPath, reason }) => ({ path: originPath, reason })));
   const bodies = new Map(owned.map((entry) => [entry.path, entry.body]));
 
@@ -178,10 +193,14 @@ async function finish(
   data: { head?: unknown; paths?: unknown; allowEmpty?: unknown },
 ): Promise<Response> {
   const paths = data.paths;
-  // A listing that is not a complete list of strings is a partial one, and a
-  // partial listing must never archive (K14): the shape is checked, not trusted.
-  if (!Array.isArray(paths) || paths.some((path) => typeof path !== 'string')) {
-    return jsonResponse({ error: 'paths must be a list of page paths' }, 400);
+  // The listing is in the vocabulary of the push itself: the file paths this
+  // run sent, exactly as sent. The client derives no wiki path, so it cannot
+  // disagree with the server about where a page lives. The first real run of
+  // the workflow did: it listed page paths, matched no page, and archived every
+  // page it had just applied (P9). A listing in another vocabulary would
+  // archive everything, so it is refused, not trusted (K14).
+  if (!Array.isArray(paths) || paths.some((path) => !isPushedPath(path))) {
+    return jsonResponse({ error: 'paths must be a list of the file paths this run pushed' }, 400);
   }
   // An empty tree archives every page of the source, so the client's word is
   // not enough: the operator must have allowed it on the source (R-P7 M4).
@@ -192,9 +211,34 @@ async function finish(
     );
   }
 
-  const listed = new Set(paths as string[]);
   const pages = await listRepoPages(source.id);
-  const leaving = pages.filter((page) => page.status !== 'archived' && !listed.has(page.path));
+  // A page stays when its path is the one the rule derives from a listed file.
+  // Deriving it here, with the push's own rule, is what lets the client send
+  // file paths: two spellings of one file (`docs/x.md`, `./docs/x.md`) name one
+  // page, where a comparison of raw strings would have found neither and
+  // archived it. It also archives a page left where an earlier rule put it
+  // (R-P9 M1, M2).
+  const kept = new Set((paths as string[]).map((path) => canonicalPath(pagePathFromRel(path))));
+  const live = pages.filter((page) => page.status !== 'archived');
+  const livePaths = new Set(live.map((page) => page.path));
+  const leaving = live.filter((page) => {
+    if (kept.has(page.path)) return false;
+    // A page written under an earlier rule sits at another path than its file
+    // derives now. It goes only once that other page exists: a run whose push
+    // of the file was refused must not take the old copy with it (R2-P9 F2).
+    const derived = canonicalPath(pagePathFromRel(page.origin_path));
+    return derived === page.path || livePaths.has(derived);
+  });
+  // Emptying the source is the operator's call, however the listing gets there
+  // (R-P9 M2). A caller that forgot the source's prefix had every file refused,
+  // so its listing names no page of the source: for the pages that is the same
+  // event as an empty folder, and it needs the same allowance.
+  if (live.length > 0 && leaving.length === live.length && !(source.allow_empty === 1 && data.allowEmpty === true)) {
+    return jsonResponse(
+      { error: 'this paths list would archive every page of the source, because it names none of them; nothing was archived' },
+      400,
+    );
+  }
   const batch = leaving.slice(0, MAX_SYNC_BATCH);
   await archiveRepoPages(systemReader, batch, source);
   const remaining = leaving.length - batch.length;
