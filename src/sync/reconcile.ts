@@ -64,23 +64,23 @@ interface SyncError {
 }
 
 /** `docs/` stays `docs/`; `''` and `'/'` mean the repo root. */
-function normalizePrefix(prefix: string): string {
+export function normalizePrefix(prefix: string): string {
   if (prefix === '' || prefix === '/') return '';
   return prefix.endsWith('/') ? prefix : `${prefix}/`;
 }
 
 /** `guide/intro.md` → `/guide/intro`; `index.md` maps to its directory (design §6). */
-function pagePathFromRel(rel: string): string {
+export function pagePathFromRel(rel: string): string {
   const withoutExt = rel.endsWith('.md') ? rel.slice(0, -3) : rel;
   const segments = withoutExt.split('/').filter((segment) => segment !== '');
   if (segments[segments.length - 1] === 'index') segments.pop();
   return `/${segments.join('/')}`;
 }
 
-const isIndex = (rel: string): boolean => rel === 'index.md' || rel.endsWith('/index.md');
+export const isIndex = (rel: string): boolean => rel === 'index.md' || rel.endsWith('/index.md');
 
 /** A missing frontmatter title falls back to the file's own name. */
-function defaultTitle(rel: string): string {
+export function defaultTitle(rel: string): string {
   const withoutExt = rel.endsWith('.md') ? rel.slice(0, -3) : rel;
   const segments = withoutExt.split('/').filter(Boolean);
   if (segments[segments.length - 1] === 'index') segments.pop();
@@ -88,7 +88,7 @@ function defaultTitle(rel: string): string {
 }
 
 // Glob → regex: `**` → `.*`, `*` → `[^/]*`, `?` → `[^/]`; enough for `**/*.md` and friends.
-function globToRegExp(glob: string): RegExp {
+export function globToRegExp(glob: string): RegExp {
   let pattern = '^';
   for (let index = 0; index < glob.length; index += 1) {
     const char = glob[index];
@@ -123,7 +123,7 @@ function globToRegExp(glob: string): RegExp {
  * sync stores: `title`, `level`, `order`. Anything unrecognised is ignored, and
  * the fence is stripped from the stored body.
  */
-function parseFrontmatter(raw: string): ParsedDoc {
+export function parseFrontmatter(raw: string): ParsedDoc {
   const empty: ParsedDoc = { body: raw, title: null, level: null, order: null };
   if (!raw.startsWith('---')) return empty;
 
@@ -154,22 +154,26 @@ function parseFrontmatter(raw: string): ParsedDoc {
 }
 
 /** Missing level → top level; a present but invalid level is an error (fail closed). */
-function resolveLevel(value: number | null): number | null {
+export function resolveLevel(value: number | null): number | null {
   if (value === null) return TOP_LEVEL;
   if (!Number.isInteger(value) || value < 1 || value > TOP_LEVEL) return null;
   return value;
 }
 
-function byteLength(value: string): number {
+export function byteLength(value: string): number {
   return new TextEncoder().encode(value).length;
 }
 
 /**
  * The files this source owns, canonicalised, and the entries it must refuse:
  * a path that does not survive `canonicalPath` matches no route (F8), and
- * `x.md` next to `x/index.md` is one page where `index.md` wins (F9).
+ * `x.md` next to `x/index.md` is one page where `index.md` wins (F9). The push
+ * route (P7) runs the same selection over files a client sent.
  */
-function selectFiles(tree: readonly TreeEntry[], source: SyncSource): { files: PresentFile[]; errors: SyncError[] } {
+export function selectFiles(
+  tree: readonly TreeEntry[],
+  source: Pick<SyncSource, 'glob' | 'path_prefix'>,
+): { files: PresentFile[]; errors: SyncError[] } {
   const prefix = normalizePrefix(source.path_prefix);
   const glob = globToRegExp(source.glob);
   const errors: SyncError[] = [];
