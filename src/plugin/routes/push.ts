@@ -10,7 +10,6 @@ import {
   resolveLevel,
   selectFiles,
 } from '../../sync/reconcile';
-import { canonicalPath } from '../../store/paths';
 import {
   MAX_BODY_BYTES,
   MAX_SYNC_BATCH,
