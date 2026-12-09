@@ -13,19 +13,38 @@ export interface GitHubConfig {
 
 const API = 'https://api.github.com';
 
-/** F7: one fetch budget per invocation, shared across sources, so a single tick
- * stays under the Workers external-subrequest limit (50 on Free). */
+/**
+ * §6 limits: one fetch budget per invocation, shared by every source. Workers
+ * Free allows 50 external subrequests; a capped first import needs the head,
+ * the tree and its blobs, so 45 leaves room for the token and the tree walk.
+ */
 export const MAX_FETCHES = 45;
 
-export class FetchBudget {
-  private used = 0;
-  constructor(private readonly limit = MAX_FETCHES) {}
-  /** Spend one subrequest; false when the budget is already exhausted. */
-  spend(): boolean {
-    if (this.used >= this.limit) return false;
-    this.used += 1;
-    return true;
-  }
+/** Subrequests left in this invocation. Mutated by `take`, one per fetch. */
+export interface FetchBudget {
+  remaining: number;
+}
+
+export const fetchBudget = (total = MAX_FETCHES): FetchBudget => ({ remaining: total });
+
+/** Spend one subrequest, or throw: no call past the budget is ever made. */
+function take(fetches: FetchBudget): void {
+  if (fetches.remaining <= 0) throw new Error('sync: GitHub fetch budget exhausted');
+  fetches.remaining -= 1;
+}
+
+/**
+ * Every GitHub request carries these: the REST API rejects a request without a
+ * `User-Agent` (Workers `fetch` sends none) with 403, and the version header
+ * pins the response shape. One helper, so the token POST cannot miss them.
+ */
+function githubHeaders(token?: string): Record<string, string> {
+  return {
+    accept: 'application/vnd.github+json',
+    'user-agent': 'strata-wiki-sync',
+    'x-github-api-version': '2022-11-28',
+    ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+  };
 }
 
 /** GitHub blob content is base64 of UTF-8 bytes; decode back to text. */
@@ -34,32 +53,30 @@ function fromBase64(value: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-/**
- * F6: one shared header set for every GitHub call, the token POST included.
- * GitHub rejects requests without a User-Agent (403) and wants the API version.
- */
-function githubHeaders(token: string): Record<string, string> {
-  return {
-    authorization: `Bearer ${token}`,
-    accept: 'application/vnd.github+json',
-    'user-agent': 'strata-wiki-sync',
-    'x-github-api-version': '2022-11-28',
-  };
-}
-
 /** Sign an App JWT (RS256) that exchanges for an installation access token. */
 async function appJwt(cfg: GitHubConfig, nowSeconds = Math.floor(Date.now() / 1000)): Promise<string> {
+  // GitHub issues PKCS#1 keys; `jose` only imports PKCS#8. Say so instead of
+  // failing with an uncaught parse error before any source runs.
+  if (cfg.privateKey.includes('BEGIN RSA PRIVATE KEY')) {
+    throw new Error('sync: private key must be PKCS#8 (openssl pkcs8 -topk8 -nocrypt)');
+  }
   const key = await importPKCS8(cfg.privateKey, 'RS256');
+  // `iat` 60 s in the past absorbs clock skew; `exp` stays under GitHub's 10 min.
   return new SignJWT({})
     .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
-    .setIssuedAt(nowSeconds)
-    .setExpirationTime(nowSeconds + 600)
+    .setIssuedAt(nowSeconds - 60)
+    .setExpirationTime(nowSeconds + 540)
     .setIssuer(cfg.appId)
     .sign(key);
 }
 
-export async function installationToken(cfg: GitHubConfig, fetchImpl: typeof fetch): Promise<string> {
+export async function installationToken(
+  cfg: GitHubConfig,
+  fetchImpl: typeof fetch,
+  fetches: FetchBudget,
+): Promise<string> {
   const jwt = await appJwt(cfg);
+  take(fetches);
   const response = await fetchImpl(`${API}/app/installations/${cfg.installationId}/access_tokens`, {
     method: 'POST',
     headers: githubHeaders(jwt),
@@ -73,12 +90,16 @@ export async function installationToken(cfg: GitHubConfig, fetchImpl: typeof fet
 export interface TreeEntry {
   path: string;
   sha: string;
-  size: number;
+  /** Blob size in bytes; the tree serves it, so an oversized blob is refused unfetched. */
+  size?: number;
 }
 
-type RawTreeEntry = { path: string; sha: string; type: string; size?: number };
-
-const toEntry = (entry: RawTreeEntry): TreeEntry => ({ path: entry.path, sha: entry.sha, size: entry.size ?? 0 });
+interface RawTreeEntry {
+  path: string;
+  sha: string;
+  type: string;
+  size?: number;
+}
 
 /** A branch's head commit SHA. */
 export async function getBranchHead(
@@ -86,64 +107,106 @@ export async function getBranchHead(
   branch: string,
   token: string,
   fetchImpl: typeof fetch,
+  fetches: FetchBudget,
 ): Promise<string> {
-  const response = await fetchImpl(`${API}/repos/${repo}/git/ref/heads/${branch}`, { headers: githubHeaders(token) });
+  take(fetches);
+  const response = await fetchImpl(`${API}/repos/${repo}/git/ref/heads/${branch}`, {
+    headers: githubHeaders(token),
+  });
   if (!response.ok) throw new Error(`ref ${repo}/${branch} failed: ${response.status}`);
   const body = (await response.json()) as { object?: { sha?: string } };
   if (!body.object?.sha) throw new Error(`ref ${repo}/${branch} has no head sha`);
   return body.object.sha;
 }
 
-/** The whole blob tree. Recursive when possible, non-recursive walk when truncated. */
+/**
+ * The blob tree. One recursive request when GitHub serves the whole tree; when
+ * it truncates, a walk down `pathPrefix` only, one request per directory and
+ * still inside the invocation's budget.
+ */
 export async function getTree(
   repo: string,
   sha: string,
   token: string,
   fetchImpl: typeof fetch,
   pathPrefix: string,
-  budget: FetchBudget,
+  fetches: FetchBudget,
 ): Promise<TreeEntry[]> {
+  take(fetches);
   const response = await fetchImpl(`${API}/repos/${repo}/git/trees/${sha}?recursive=1`, {
     headers: githubHeaders(token),
   });
   if (!response.ok) throw new Error(`tree ${sha} failed: ${response.status}`);
   const body = (await response.json()) as { truncated?: boolean; tree?: RawTreeEntry[] };
-  if (!body.truncated) {
-    return (body.tree ?? []).filter((entry) => entry.type === 'blob').map(toEntry);
-  }
-  return walkTree(repo, sha, token, fetchImpl, pathPrefix, budget, '');
+  if (!body.truncated) return blobs(body.tree ?? []);
+  return walkTree(repo, sha, token, fetchImpl, pathPrefix, fetches);
 }
 
-/** F7: a truncated tree is walked only along `path_prefix`, within the budget. */
+const toBlob = (entry: RawTreeEntry, prefix: string): TreeEntry => ({
+  path: prefix === '' ? entry.path : `${prefix}/${entry.path}`,
+  sha: entry.sha,
+  size: entry.size,
+});
+
+const blobs = (entries: readonly RawTreeEntry[], prefix = ''): TreeEntry[] =>
+  entries.filter((entry) => entry.type === 'blob').map((entry) => toBlob(entry, prefix));
+
+/** One non-recursive request: a directory's immediate entries. */
+async function rawTree(
+  repo: string,
+  sha: string,
+  token: string,
+  fetchImpl: typeof fetch,
+  fetches: FetchBudget,
+): Promise<RawTreeEntry[]> {
+  take(fetches);
+  const response = await fetchImpl(`${API}/repos/${repo}/git/trees/${sha}`, {
+    headers: githubHeaders(token),
+  });
+  if (!response.ok) throw new Error(`tree ${sha} failed: ${response.status}`);
+  const body = (await response.json()) as { tree?: RawTreeEntry[] };
+  return body.tree ?? [];
+}
+
+/** Follow `pathPrefix` down, then collect that subtree. */
 async function walkTree(
   repo: string,
   sha: string,
   token: string,
   fetchImpl: typeof fetch,
   pathPrefix: string,
-  budget: FetchBudget,
-  prefix: string,
+  fetches: FetchBudget,
 ): Promise<TreeEntry[]> {
-  if (!budget.spend()) throw new Error('sync fetch budget exhausted');
-  const response = await fetchImpl(`${API}/repos/${repo}/git/trees/${sha}`, { headers: githubHeaders(token) });
-  if (!response.ok) throw new Error(`tree ${sha} failed: ${response.status}`);
-  const body = (await response.json()) as { tree?: RawTreeEntry[] };
+  let current = sha;
+  let dir = '';
+  for (const segment of pathPrefix.split('/').filter(Boolean)) {
+    const entries = await rawTree(repo, current, token, fetchImpl, fetches);
+    const child = entries.find((entry) => entry.type === 'tree' && entry.path === segment);
+    if (child === undefined) return []; // the prefix is not in this tree
+    current = child.sha;
+    dir = dir === '' ? segment : `${dir}/${segment}`;
+  }
+  return collectTree(repo, current, token, fetchImpl, dir, fetches);
+}
+
+async function collectTree(
+  repo: string,
+  sha: string,
+  token: string,
+  fetchImpl: typeof fetch,
+  prefix: string,
+  fetches: FetchBudget,
+): Promise<TreeEntry[]> {
+  const entries = await rawTree(repo, sha, token, fetchImpl, fetches);
   const out: TreeEntry[] = [];
-  for (const entry of body.tree ?? []) {
-    const full = prefix === '' ? entry.path : `${prefix}/${entry.path}`;
-    if (entry.type === 'blob') {
-      if (pathPrefix === '' || full.startsWith(pathPrefix)) out.push(toEntry({ ...entry, path: full }));
-    } else if (entry.type === 'tree' && shouldDescend(full, pathPrefix)) {
-      out.push(...(await walkTree(repo, entry.sha, token, fetchImpl, pathPrefix, budget, full)));
+  for (const entry of entries) {
+    if (entry.type === 'blob') out.push(toBlob(entry, prefix));
+    else if (entry.type === 'tree') {
+      const path = prefix === '' ? entry.path : `${prefix}/${entry.path}`;
+      out.push(...(await collectTree(repo, entry.sha, token, fetchImpl, path, fetches)));
     }
   }
   return out;
-}
-
-/** Whether a directory at `dir` can hold files under `pathPrefix`. */
-function shouldDescend(dir: string, pathPrefix: string): boolean {
-  if (pathPrefix === '') return true;
-  return pathPrefix.startsWith(`${dir}/`) || dir === pathPrefix || dir.startsWith(`${pathPrefix}/`);
 }
 
 /** A blob's content as UTF-8 text. */
@@ -152,8 +215,12 @@ export async function getBlob(
   blobSha: string,
   token: string,
   fetchImpl: typeof fetch,
+  fetches: FetchBudget,
 ): Promise<string> {
-  const response = await fetchImpl(`${API}/repos/${repo}/git/blobs/${blobSha}`, { headers: githubHeaders(token) });
+  take(fetches);
+  const response = await fetchImpl(`${API}/repos/${repo}/git/blobs/${blobSha}`, {
+    headers: githubHeaders(token),
+  });
   if (!response.ok) throw new Error(`blob ${blobSha} failed: ${response.status}`);
   const body = (await response.json()) as { content?: string };
   if (typeof body.content !== 'string') throw new Error(`blob ${blobSha} has no content`);
