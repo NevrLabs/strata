@@ -403,7 +403,8 @@ describe('push sync (P7)', () => {
       { path: 'docs/g.md', body: 'g body' },
       { path: 'other/h.md', body: 'h body' },
     ]);
-    expect((await response.json()).errors).toEqual([{ path: 'other/h.md', reason: 'outside this source' }]);
+    const refused = (await response.json()) as { errors: { path: string; reason: string }[] };
+    expect(refused.errors).toEqual([{ path: 'other/h.md', reason: 'outside this source' }]);
 
     // The client lists everything it collected, the refused file included.
     expect(await (await finish(created.token, ['docs/g.md', 'other/h.md'])).json()).toEqual({ archived: 0, remaining: 0 });
