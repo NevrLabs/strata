@@ -165,6 +165,21 @@ if cmp -s import404.html page404.html; then
 else
   bad "the operator 404 differs from the one renderer"
 fi
+
+# --- P7: the push route honours no cookie and no unknown token ------------------
+# The smoke database holds no push source, so even a well-formed push with any
+# token must be the one 404.
+curl -s -o push404.html -X POST "$BASE/_strata/sync/push" \
+  -H 'content-type: application/json' -d '{"head":"smoke","files":[]}'
+if [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/_strata/sync/push" \
+  -H 'content-type: application/json' -d '{"head":"smoke","files":[]}')" = 404 ] && cmp -s push404.html page404.html; then
+  ok "the push route without a valid token is the same bytes as any other 404"
+else
+  bad "the push route's 404 differs from the one renderer"
+fi
+cookie404=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/_strata/sync/push" \
+  -H 'content-type: application/json' -H 'cookie: __Host-strata=smoke' -d '{"head":"smoke","files":[]}')
+[ "$cookie404" = 404 ] && ok "a cookie session never authorises the push route" || bad "the push route answered a cookie with $cookie404"
 # A 404 page sends no `next` (it would be `/404`): sign-in returns the reader via
 # the Referer instead, and the requested path is never reflected into the body
 # (K2, R-P5A m2).

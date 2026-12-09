@@ -1,0 +1,66 @@
+# Reusable push sync (P7): a docs repo calls this one job and adds two secrets.
+# No GitHub App and no GITHUB_TOKEN scopes: the wiki holds no git credentials,
+# and this workflow needs none beyond the two secrets below.
+name: Sync docs to Strata
+
+on:
+  workflow_call:
+    inputs:
+      docs-dir:
+        description: The directory to push
+        required: false
+        type: string
+        default: 'docs/'
+      path-prefix:
+        description: The prefix the files live under in the source tree
+        required: false
+        type: string
+        default: ''
+    secrets:
+      STRATA_URL:
+        required: true
+      STRATA_SYNC_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      docs-dir:
+        required: false
+        type: string
+        default: 'docs/'
+      path-prefix:
+        required: false
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # The client comes from the Strata release this workflow runs from.
+      - uses: actions/checkout@v4
+        with:
+          repository: NevrLabs/strata
+          ref: ${{ github.action_ref }}
+          path: .strata
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Push the docs directory
+        run: |
+          node .strata/scripts/strata-sync.mjs \
+            --url "$STRATA_URL" \
+            --dir "$DOCS_DIR" \
+            --prefix "$PATH_PREFIX" \
+            --head "$GITHUB_SHA"
+        env:
+          STRATA_URL: ${{ secrets.STRATA_URL }}
+          STRATA_SYNC_TOKEN: ${{ secrets.STRATA_SYNC_TOKEN }}
+          DOCS_DIR: ${{ inputs.docs-dir }}
+          PATH_PREFIX: ${{ inputs.path-prefix }}
