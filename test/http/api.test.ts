@@ -198,8 +198,10 @@ describe('agent search (N5)', () => {
     expect((await call('pages/secret', agentAt(TOP))).status).toBe(200);
     expect(await newestRead()).toEqual({ kind: 'agent' });
 
+    // A reader below the top level still sees nothing for that page.
     expect(await json<unknown[]>(await search('wombat', agentAt(TOP - 1)))).toEqual([]);
-    expect(await reads()).toBe(before + 1);
+    // The page view above is the second audited read.
+    expect(await reads()).toBe(before + 2);
   });
 });
 
