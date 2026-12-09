@@ -151,6 +151,13 @@ describe('save (§6, K9)', () => {
     expect((results.find((result) => result.status === 'rejected') as PromiseRejectedResult).reason.status).toBe(409);
   });
 
+  it('refuses an order that is not a small non-negative integer (R-P5B M5)', async () => {
+    await seed();
+    for (const order of [-1, 1.5, 2_000_000]) {
+      expect((await failure(save(writer(1), { base_revision_id: await head(writer(1)), order }))).status).toBe(400);
+    }
+  });
+
   it('refuses a level above the install top, even for a classifier at the top (R-P5A M3)', async () => {
     await seed();
     const top: Reader = { kind: 'user', sub: 'classifier', clearance: 99, perms: ['page:write', 'page:classify'] };

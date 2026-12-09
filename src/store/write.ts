@@ -152,6 +152,10 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
   if (input.level !== null && (!Number.isInteger(input.level) || input.level < 1 || input.level > TOP_LEVEL)) {
     throw new WriteError(400, 'bad level');
   }
+  // Sidebar order is a small non-negative integer (R-P5B M5).
+  if (input.order !== null && (!Number.isInteger(input.order) || input.order < 0 || input.order > 1_000_000)) {
+    throw new WriteError(400, 'bad order');
+  }
   // The schema CHECK counts bytes, so count bytes here too.
   if (typeof input.body_md !== 'string' || new TextEncoder().encode(input.body_md).length > MAX_BODY) {
     throw new WriteError(400, 'body over 1 MB or not text');

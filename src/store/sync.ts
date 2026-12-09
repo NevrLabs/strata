@@ -22,8 +22,12 @@ export const systemReader: Reader = {
  * work is bounded as well as its fetches (R2-P4 N4).
  */
 export const MAX_SYNC_BATCH = 50;
-/** One `env.DB.batch` carries at most this many statements. */
+/**
+ * One `env.DB.batch` carries at most this many statements. Even, so a chunk
+ * never splits an archive from its audit row (R-P5B M3).
+ */
 const BATCH_STATEMENTS = 50;
+if (BATCH_STATEMENTS % 2 !== 0) throw new Error('BATCH_STATEMENTS must be even');
 /** §6 (m12): a body over 1 MB is rejected, never truncated. */
 export const MAX_BODY_BYTES = 1048576;
 
