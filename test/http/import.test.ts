@@ -72,9 +72,13 @@ describe('operator import (K15)', () => {
   });
 
   it('audits each imported page with its own id (F11)', async () => {
-    await post([{ ...page, path: '/audited' }], TOKEN);
-    const imported = await getPage(operator(), '/audited');
-    const row = (await listAudit(operator(), 100)).find((entry) => entry.action === 'operator_import' && entry.revision_id === imported!.revision_id);
-    expect(row).toMatchObject({ page_id: imported!.id, to_level: 2, from_level: null });
+    await post([{ ...page, path: '/audited' }, { ...page, path: '/audited-two' }], TOKEN);
+    const rows = await listAudit(operator(), 100);
+    for (const path of ['/audited', '/audited-two']) {
+      const imported = await getPage(operator(), path);
+      const row = rows.find((entry) => entry.action === 'operator_import' && entry.detail_json?.includes(`"${path}"`));
+      // D1 does not carry last_insert_rowid() across batch statements: each row must name its own revision.
+      expect(row).toMatchObject({ page_id: imported!.id, revision_id: imported!.revision_id, to_level: 2, from_level: null });
+    }
   });
 });

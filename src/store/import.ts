@@ -80,11 +80,12 @@ export async function importPages(reader: Reader, entries: readonly ImportEntry[
         `INSERT INTO revisions (page_id, base_revision_id, body_md, title, level, author_sub, author_name)
          SELECT p.id, p.head_revision_id, ?, ?, ?, ?, ? FROM pages p WHERE p.path = ?`,
       ).bind(entry.body_md, entry.title, entry.level, reader.sub ?? 'operator', 'Operator', entry.path),
-      // K12, inside the same transaction: `last_insert_rowid()` is still the
-      // revision above, and the published level is read before the update moves it.
+      // K12, inside the same transaction. D1 does not carry `last_insert_rowid()`
+      // across batch statements, so the new revision is this page's newest one;
+      // the published level is read before the update below moves it.
       env.DB.prepare(
         `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-         SELECT ?, 'operator_import', p.id, last_insert_rowid(), r.level, ?, ?
+         SELECT ?, 'operator_import', p.id, (SELECT max(id) FROM revisions WHERE page_id = p.id), r.level, ?, ?
          FROM pages p LEFT JOIN revisions r ON r.id = p.published_revision_id
          WHERE p.path = ?`,
       ).bind(reader.sub ?? 'anonymous', entry.level, JSON.stringify({ path: entry.path }), entry.path),
