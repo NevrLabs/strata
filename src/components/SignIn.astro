@@ -13,7 +13,11 @@ const reader = Astro.locals.reader;
 // the rewrite target, so no `next` is sent: the login route then returns the
 // reader to the page they asked for via the Referer. The requested path is never
 // reflected into the 404 body, so hidden and missing stay byte-identical (K2).
-const next = Astro.url.pathname === Astro.originPathname ? `?next=${encodeURIComponent(Astro.url.pathname)}` : '';
+// Astro normalises `originPathname` with a trailing slash and leaves `url` as
+// typed, so the comparison ignores trailing slashes.
+const strip = (path: string): string => path.replace(/\/+$/, '') || '/';
+const next =
+  strip(Astro.url.pathname) === strip(Astro.originPathname) ? `?next=${encodeURIComponent(Astro.url.pathname)}` : '';
 ---
 
 {reader.kind === 'anonymous' ? (
