@@ -108,7 +108,7 @@ describe('editor write route (§6, K8, K9)', () => {
     // No capability to re-check with (no `locals.refreshNow` in this harness) → fail closed.
     const { response } = await post(
       '/internal',
-      { action: 'save', level: 1, body_md: 'x', base_revision_id: base },
+      { action: 'save', title: 'Internal', level: 1, body_md: 'x', base_revision_id: base },
       classifier,
     );
     expect(response.status).toBe(403);
