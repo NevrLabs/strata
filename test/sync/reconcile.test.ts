@@ -1,90 +1,118 @@
 import { describe, expect, it } from 'vitest';
 
 import { TOP_LEVEL } from '../../src/levels';
+import { MAX_FETCHES } from '../../src/sync/github';
 import { reconcileSource } from '../../src/sync/reconcile';
 import { listAudit } from '../../src/store/audit';
 import { importPages } from '../../src/store/import';
 import { getPage } from '../../src/store/pages';
-import { listRevisions } from '../../src/store/revisions';
-import { listRepoPages, MAX_SYNC_BATCH, systemReader } from '../../src/store/sync';
+import { getRevision, listRevisions } from '../../src/store/revisions';
+import { listRepoPages, systemReader, type RepoPage } from '../../src/store/sync';
 import { operator, readerAt } from '../store/fixtures';
 import { readSyncSource, seedSyncSource } from './db';
 import { doc, githubMock, type MockFile } from './github';
-
-/** A throwaway RSA key so `jose` can sign the App JWT; see test/sync/key note. */
-const TEST_PRIVATE_KEY = `-----BEGIN PRIVATE KEY-----
-MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCK6eJGRkImgCzV
-UUKHeW3i7O6Py8UDb2fq0iOsBAp6umB5P1Rdq+5YBW4dO+CiNOwY/qrEVflH2S4V
-OSx3jGUH/6X0SQA6Q24FQEzQHyI5NZ9VLfMFsy+NURMIcq3AqenWpoYLZHCd1xc2
-k6oPvLUs0Q6qTMFRpitJqeKEizkyA0UX+wKlFtMUjoAKVeqmBiWyyA79iVL4qQHf
-0tMVbEFK2Fk7KRZvsEeO6D+/IQEv4LYAJM736uID/lCVfydhxD7lBw/ihM1ayoQ/
-jPtaFKfosiKXaeyQBPpnGeKFgkCKz0dbmfZsjYZXRTJNLsBzaOgGBaU+Z8YR+zFO
-AIf7s8HdAgMBAAECggEAAJSH3PVHExcAUx5PUF8tjpcsYnQYm73iA93ideTUm9RB
-FxTquWHMLpipZEJpfd4hFToBnvMJtIE1n5wpEXoIAOe7FRQ1tE5pbd0YQKx2byF2
-11s8l8vGQJ2rEpeBe40orGrui9l0AA1/S8cmqDtxRTADb/CnxDtyFHndzye7KeEf
-3BiAreObzdcPvyK5/C0nCfR7o8Ze+PXZz79E05hLtTLuMTSBlRuC3cgOHjMw62cY
-HsGqobAStwxW0m20Xx62Izwz5R8p3FxU+bA22LbQcj9iaWlSYgQqKGKcrTn77mZ0
-W57VeAqqUVZjsyA7C5boJ9PSPonCCQqRSSUa5pFMXQKBgQC+eWp8HHDdIknOixIw
-c39pUEegGXiX7xmdHpXOAHc/uMRJa8EmZGGFsdVIzd01RxlRuQJ8/q/3gBdrErHE
-WBof0qwW90ZqDPOLdC4XMgVEqkBlOXx98B4iwuSH+9QsWFdpfkqyVipYS8rbyGCp
-tP70JeU6AgyI3nR6FqdXtabvcwKBgQC6s6ar6r/BEYMPhENxw8jZ9O5R6ZTrnWhp
-d4jVLA24KNHjpGl/KCCddKfudO3l4XRDAQVOEj9itRQqFehFRjUPkAn+vK6h/B+w
-7qW5X2LmHoyriIRz63vkeb4uOPjAF2khC+RlMTa3sTQpD3SSMX4r0CoLVdxcVj8T
-pgVmUDyVbwKBgEjt6jStGxXAXCwmGYfNoTosj9AgEIlz9gWvwUIH8aDHWPiXtnPB
-uYlcJsLid9E/cNVWljpPtgZ41/6aQNBhv1bx7gw5D4/pd5KsoD0nXNcGrPNVCHKb
-7p32q1PZu0pjZMyym10fGsWF950hYsl30Kqgm90TDcOWEVjxtY8isVE7AoGAc2y/
-3UdbV3yBH2Ww4LOfCAjiEegr9mKxe4q4ILqEnNc3s9ogksl3KIFHlSfbMCTrYMVP
-x02GvHqgxcgXekSGZ2GwnDmAaYra+OMBuBIdrZEzfJUA9j2esckGZ8M3HmMazqBw
-ipMbdgNq8PuqIPvSOjoO1EU34Co+AuLAMdnnKqcCgYEAjZuiAdI77ZIS2eelYee/
-LEbCrWgE2yEzWwGz9QIZlsxOLQlopkeSZk4SAIjHe/njAOpdvklrX44EEkQwCzu8
-xnauvTgHAGV3/rZWvWBBokTpYG46jSgjHetHXT3MtGUlys2mXt9oay6LSiQhWEpA
-mz6/lcNVwMafvmcufgkP6lA=
------END PRIVATE KEY-----`;
-
-const cfg = { appId: '123456', privateKey: TEST_PRIVATE_KEY, installationId: '42' };
+import { cfg } from './key';
 
 const reconcile = async (id: number, mock: ReturnType<typeof githubMock>) =>
   reconcileSource((await readSyncSource(id))!, cfg, mock.fetch);
 
+/** Everything one run can spend: the token, the ref and the tree leave 42 blobs. */
+const RUN_BLOBS = MAX_FETCHES - 3;
+
+type AuditLine = Awaited<ReturnType<typeof listAudit>>[number];
+
+const detail = (row: AuditLine): Record<string, string> => JSON.parse(row.detail_json ?? '{}') as Record<string, string>;
+
+const auditOf = async (repo: string, action: string): Promise<AuditLine[]> =>
+  (await listAudit(operator(), 500)).filter((row) => row.action === action && detail(row).repo === repo);
+
+const count = async (repo: string, action: string): Promise<number> => (await auditOf(repo, action)).length;
+
+const status = (pages: RepoPage[], originPath: string): string =>
+  pages.find((page) => page.origin_path === originPath)?.status ?? 'missing';
+
+const treeOf = (dir: string, name: string, length: number): MockFile[] =>
+  Array.from({ length }, (_, index) => doc(`${dir}/${name}-${String(index).padStart(3, '0')}.md`, 1));
+
 describe('git sync in (P4)', () => {
-  it('converges a 120-file tree over three capped runs, resuming by cursor', async () => {
+  it('converges a capped run, and a cursor only resumes its own window (F10, F14)', async () => {
     const repo = 't/converge';
-    const files = Array.from({ length: 120 }, (_, index) =>
-      doc(`docs/doc-${String(index).padStart(3, '0')}.md`, 1),
-    );
+    const files = treeOf('docs', 'doc', 120);
     const mock = githubMock(repo, files);
     const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
 
     await reconcile(id, mock);
-    expect((await readSyncSource(id))!.cursor).not.toBeNull();
-    expect((await readSyncSource(id))!.last_applied_sha).toBeNull();
-    expect((await listRepoPages(repo)).length).toBe(MAX_SYNC_BATCH);
+    const first = (await readSyncSource(id))!;
+    expect(first.cursor).toBe('head-sha:docs/doc-041.md');
+    expect(first.last_applied_sha).toBeNull();
+    expect((await listRepoPages(id)).length).toBe(RUN_BLOBS);
+    expect(mock.counts.blob).toBe(RUN_BLOBS);
+
+    // A change at a path before the cursor belongs to the finished window: it
+    // waits for the pass that reaches it instead of reopening the scan (F14).
+    mock.setFiles(files.map((file) => (file.path === 'docs/doc-000.md' ? doc('docs/doc-000.md', 1, 'changed') : file)));
+    await reconcile(id, mock);
+    expect((await getPage(systemReader, '/doc-000'))!.body_md).toContain('body of docs/doc-000.md');
+    expect((await listRepoPages(id)).length).toBe(2 * RUN_BLOBS);
 
     await reconcile(id, mock);
-    expect((await readSyncSource(id))!.last_applied_sha).toBeNull();
-    expect((await listRepoPages(repo)).length).toBe(2 * MAX_SYNC_BATCH);
-
-    await reconcile(id, mock);
+    expect((await listRepoPages(id)).length).toBe(120);
     const done = (await readSyncSource(id))!;
     expect(done.cursor).toBeNull();
     expect(done.last_applied_sha).toBe('head-sha');
-    expect((await listRepoPages(repo)).length).toBe(120);
+
+    // Same head, no cursor: not one request beyond the head read.
+    const seen = { tree: mock.counts.tree, blob: mock.counts.blob };
+    await reconcile(id, mock);
+    expect({ tree: mock.counts.tree, blob: mock.counts.blob }).toEqual(seen);
+
+    // A new head is a new run, and picks the earlier change up.
+    mock.setHeadSha('head-2');
+    await reconcile(id, mock);
+    expect((await getPage(systemReader, '/doc-000'))!.body_md).toContain('changed');
   });
 
-  it('archives a repo page whose file left the tree', async () => {
+  it('ignores a cursor that was taken under another head (F11)', async () => {
+    const repo = 't/head-move';
+    const files = treeOf('notes', 'note', 120);
+    const mock = githubMock(repo, files);
+    const id = await seedSyncSource({ repo, path_prefix: 'notes/' });
+
+    await reconcile(id, mock);
+    expect((await readSyncSource(id))!.cursor).toMatch(/^head-sha:notes\//);
+
+    mock.setFiles(
+      files.map((file) => (file.path === 'notes/note-000.md' ? doc('notes/note-000.md', 1, 'rewritten') : file)),
+    );
+    mock.setHeadSha('head-2');
+    await reconcile(id, mock);
+
+    expect((await getPage(systemReader, '/note-000'))!.body_md).toContain('rewritten');
+  });
+
+  it('archives a repo page whose file left the tree, and republishes it when it returns (F4)', async () => {
     const repo = 't/delete';
     const mock = githubMock(repo, [doc('docs/a.md', 1), doc('docs/b.md', 1)]);
     const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
 
     await reconcile(id, mock);
-    expect((await listRepoPages(repo)).every((page) => page.status === 'published')).toBe(true);
+    expect((await listRepoPages(id)).every((page) => page.status === 'published')).toBe(true);
 
     mock.setFiles([doc('docs/a.md', 1)]);
+    mock.setHeadSha('head-2');
     await reconcile(id, mock);
+    let pages = await listRepoPages(id);
+    expect(status(pages, 'docs/a.md')).toBe('published');
+    expect(status(pages, 'docs/b.md')).toBe('archived');
 
-    const pages = await listRepoPages(repo);
-    expect(pages.find((page) => page.origin_path === 'docs/a.md')!.status).toBe('published');
-    expect(pages.find((page) => page.origin_path === 'docs/b.md')!.status).toBe('archived');
+    // The same blob SHA comes back (a revert or a force-push): it is republished.
+    mock.setFiles([doc('docs/a.md', 1), doc('docs/b.md', 1)]);
+    mock.setHeadSha('head-3');
+    await reconcile(id, mock);
+    pages = await listRepoPages(id);
+    expect(status(pages, 'docs/b.md')).toBe('published');
+    const restored = pages.find((page) => page.origin_path === 'docs/b.md')!;
+    expect((await listRevisions(systemReader, restored.id)).length).toBe(2);
   });
 
   it('never overwrites a web page at the same path (K14)', async () => {
@@ -95,9 +123,147 @@ describe('git sync in (P4)', () => {
 
     await reconcile(id, mock);
 
-    expect((await getPage(operator(), '/guide'))?.body_md).toBe('WEB CONTENT');
-    const conflicts = (await listAudit(operator(), 200)).filter((entry) => entry.action === 'sync_conflict');
-    expect(conflicts.length).toBe(1);
+    expect((await getPage(operator(), '/guide'))!.body_md).toBe('WEB CONTENT');
+    expect(await count(repo, 'sync_conflict')).toBe(1);
+    expect(mock.counts.blob).toBe(0);
+  });
+
+  it('refuses a page a web edit creates mid-run, after the tree was read (F2)', async () => {
+    const repo = 't/race';
+    const mock = githubMock(repo, [doc('docs/late.md', 1, 'Repo Late')]);
+    const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
+    // The pre-check has already run when the blob is fetched, so the edit lands
+    // between the ownership check and the write.
+    mock.onBlob = async () => {
+      await importPages(operator(), [{ path: '/late', title: 'Web Late', level: 1, body_md: 'WEB LATE' }]);
+    };
+
+    await reconcile(id, mock);
+
+    expect((await getPage(operator(), '/late'))!.body_md).toBe('WEB LATE');
+    expect(await count(repo, 'sync_conflict')).toBe(1);
+    expect((await listRepoPages(id)).length).toBe(0);
+  });
+
+  it('owns pages per source: a second source cannot take one over (F3)', async () => {
+    const repo = 't/owner';
+    const mock = githubMock(repo, [doc('owner.md', 1)]);
+    const main = await seedSyncSource({ repo });
+    const release = await seedSyncSource({ repo, branch: 'release' });
+
+    await reconcile(main, mock);
+    mock.setBranch('release');
+    await reconcile(release, mock);
+
+    expect(await count(repo, 'sync_conflict')).toBe(1);
+    expect((await listRepoPages(release)).length).toBe(0);
+    const [page] = await listRepoPages(main);
+    expect(page.status).toBe('published');
+    expect((await getPage(operator(), '/owner'))!.body_md).toContain('body of owner.md');
+    expect((await listRevisions(systemReader, page.id)).length).toBe(1);
+  });
+
+  it('names its own revision in every audit row of a multi-file run (F1)', async () => {
+    const repo = 't/audit-link';
+    const mock = githubMock(repo, [doc('docs/link-a.md', 1), doc('docs/link-b.md', 2), doc('docs/link-c.md', 3)]);
+    const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
+
+    await reconcile(id, mock);
+
+    const imports = await auditOf(repo, 'sync_import');
+    expect(imports.length).toBe(3);
+    const pages = await listRepoPages(id);
+    for (const row of imports) {
+      const revision = await getRevision(systemReader, row.revision_id!);
+      expect(revision!.page_id).toBe(row.page_id);
+      const page = pages.find((entry) => entry.id === row.page_id)!;
+      expect(revision!.body_md).toContain(`body of ${page.origin_path}`);
+    }
+  });
+
+  it('audits a level change in its own row, only once the level moves (F12)', async () => {
+    const repo = 't/level-change';
+    const mock = githubMock(repo, [doc('docs/p.md', 3)]);
+    const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
+
+    await reconcile(id, mock);
+    expect(await count(repo, 'sync_level_change')).toBe(0);
+
+    mock.setFiles([doc('docs/p.md', 1)]);
+    mock.setHeadSha('head-2');
+    await reconcile(id, mock);
+
+    const [change] = await auditOf(repo, 'sync_level_change');
+    expect(change.from_level).toBe(3);
+    expect(change.to_level).toBe(1);
+  });
+
+  it('refuses a path that does not survive canonicalisation (F8)', async () => {
+    const repo = 't/paths';
+    const mock = githubMock(repo, [doc('docs/a\\b.md', 1), doc('docs/ok.md', 1)]);
+    const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
+
+    await reconcile(id, mock);
+
+    expect((await listRepoPages(id)).map((page) => page.path)).toEqual(['/ok']);
+    expect((await auditOf(repo, 'sync_error')).map((row) => detail(row).reason)).toEqual(['non-canonical path']);
+    expect(mock.counts.blob).toBe(1);
+  });
+
+  it('keeps x/index.md over x.md and stops the flip-flop (F9)', async () => {
+    const repo = 't/dupe';
+    const mock = githubMock(repo, [doc('docs/handbook.md', 1, 'Flat'), doc('docs/handbook/index.md', 1, 'Index')]);
+    const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
+
+    await reconcile(id, mock);
+
+    const pages = await listRepoPages(id);
+    expect(pages.map((page) => page.path)).toEqual(['/handbook']);
+    expect((await getPage(systemReader, '/handbook'))!.body_md).toContain('# Index');
+    expect((await auditOf(repo, 'sync_error')).map((row) => detail(row).originPath)).toEqual(['docs/handbook.md']);
+
+    mock.setHeadSha('head-2');
+    await reconcile(id, mock);
+    expect((await listRevisions(systemReader, pages[0].id)).length).toBe(1);
+  });
+
+  it('skips a blob the tree says is over 1 MB, before fetching it (F7)', async () => {
+    const repo = 't/size';
+    const mock = githubMock(repo, [{ ...doc('docs/huge.md', 1), size: 2 * 1048576 }]);
+    const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
+
+    await reconcile(id, mock);
+
+    expect(await getPage(systemReader, '/huge')).toBeNull();
+    expect(mock.counts.blob).toBe(0);
+    expect((await auditOf(repo, 'sync_error')).map((row) => detail(row).reason)).toEqual(['blob over 1 MB']);
+  });
+
+  it('walks only the prefix when the recursive tree is truncated (F7)', async () => {
+    const repo = 't/truncated';
+    const mock = githubMock(repo, [doc('docs/ta.md', 1), doc('docs/deep/tc.md', 1), doc('other/tb.md', 1)]);
+    mock.setTruncated(true);
+    const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
+
+    await reconcile(id, mock);
+
+    expect((await listRepoPages(id)).map((page) => page.path)).toEqual(['/ta', '/tc']);
+    // The recursive attempt, then the root, `docs` and `docs/deep`: `other` is never read.
+    expect(mock.counts.tree).toBe(4);
+  });
+
+  it('sends the user agent and API version on every GitHub call (F6)', async () => {
+    const repo = 't/headers';
+    const mock = githubMock(repo, [doc('docs/ha.md', 1)]);
+    const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
+
+    await reconcile(id, mock);
+
+    expect(mock.requests.length).toBeGreaterThan(0);
+    for (const request of mock.requests) {
+      expect(request.userAgent).toBe('strata-wiki-sync');
+      expect(request.apiVersion).toBe('2022-11-28');
+    }
   });
 
   it('applies frontmatter levels', async () => {
@@ -114,27 +280,25 @@ describe('git sync in (P4)', () => {
 
   it('falls back to the top level when frontmatter level is missing', async () => {
     const repo = 't/missing';
-    const file: MockFile = { path: 'docs/secret.md', content: '---\ntitle: Secret\n---\n# Secret\n\nno level here\n' };
+    const file: MockFile = { path: 'docs/noLevel.md', content: '---\ntitle: Secret\n---\n# Secret\n\nno level here\n' };
     const mock = githubMock(repo, [file]);
     const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
 
     await reconcile(id, mock);
 
-    expect((await getPage(systemReader, '/secret'))?.level).toBe(TOP_LEVEL);
-    expect(await getPage(readerAt(TOP_LEVEL - 1), '/secret')).toBeNull();
+    expect((await getPage(systemReader, '/noLevel'))?.level).toBe(TOP_LEVEL);
+    expect(await getPage(readerAt(TOP_LEVEL - 1), '/noLevel')).toBeNull();
   });
 
-  it('writes no new revision for an unchanged blob', async () => {
-    const repo = 't/unchanged';
-    const mock = githubMock(repo, [doc('docs/unchanged.md', 1)]);
+  it('refuses an invalid level without writing a page', async () => {
+    const repo = 't/bad-level';
+    const mock = githubMock(repo, [{ path: 'docs/bad.md', content: '---\ntitle: Bad\nlevel: 9\n---\nbody\n' }]);
     const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
 
     await reconcile(id, mock);
-    const page = (await getPage(systemReader, '/unchanged'))!;
-    expect((await listRevisions(systemReader, page.id)).length).toBe(1);
 
-    await reconcile(id, mock);
-    expect((await listRevisions(systemReader, page.id)).length).toBe(1);
+    expect(await getPage(systemReader, '/bad')).toBeNull();
+    expect((await auditOf(repo, 'sync_error')).map((row) => detail(row).reason)).toEqual(['invalid level']);
   });
 
   it('rejects a body over 1 MB and audits sync_error', async () => {
@@ -149,7 +313,6 @@ describe('git sync in (P4)', () => {
     await reconcile(id, mock);
 
     expect(await getPage(systemReader, '/big')).toBeNull();
-    const errors = (await listAudit(systemReader, 200)).filter((entry) => entry.action === 'sync_error');
-    expect(errors.length).toBe(1);
+    expect((await auditOf(repo, 'sync_error')).map((row) => detail(row).reason)).toEqual(['body over 1 MB']);
   });
 });

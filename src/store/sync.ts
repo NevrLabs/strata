@@ -39,6 +39,7 @@ export interface RepoPage {
   origin_path: string;
   origin_blob_sha: string | null;
   status: 'draft' | 'published' | 'archived';
+  sync_source_id: number;
 }
 
 /** What a synced file becomes. `path` is canonical, `originPath` is the repo path. */
@@ -50,7 +51,6 @@ export interface UpsertRepoPage {
   title: string;
   level: number;
   order: number;
-  description: string;
   body: string;
 }
 
@@ -63,13 +63,13 @@ export async function listSyncSources(): Promise<SyncSource[]> {
   return results;
 }
 
-/** Every `repo` page for this repo, whatever its `path_prefix` (the caller scopes it). */
-export async function listRepoPages(repo: string): Promise<RepoPage[]> {
+/** Every repo page this source owns (F3: pages belong to a source, not a repo). */
+export async function listSourcePages(syncSourceId: number): Promise<RepoPage[]> {
   const { results } = await env.DB.prepare(
-    `SELECT id, path, origin_path, origin_blob_sha, status
-     FROM pages WHERE source = 'repo' AND origin_repo = ?`,
+    `SELECT id, path, origin_path, origin_blob_sha, status, sync_source_id
+     FROM pages WHERE source = 'repo' AND sync_source_id = ?`,
   )
-    .bind(repo)
+    .bind(syncSourceId)
     .all<RepoPage>();
   return results;
 }
@@ -90,47 +90,72 @@ export async function webPagePaths(paths: readonly string[]): Promise<Set<string
 
 /**
  * One synced file → a new revision that becomes the page's published head, in
- * one D1 batch (K9's compare-and-swap is not needed: the reconcile only calls
- * this when the blob SHA changed). The caller has already skipped web pages
- * (K14) and oversized bodies (§6), so this write is the page/revision/audit
- * triple that a failure must leave behind atomically.
+ * one D1 batch. K14 and page ownership (F2/F3) are enforced *inside* the
+ * statements: a web page or another source's page that appears between the
+ * caller's pre-check and this write never matches the guard, every statement
+ * changes 0 rows, and the caller audits the refusal.
+ *
+ * Returns true when the page and revision were written, false when the guard
+ * refused (a web page or another source owns the path).
  */
-export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Promise<void> {
-  await env.DB.batch([
+export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Promise<boolean> {
+  const results = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO pages (path, status, source, origin_repo, origin_path, origin_blob_sha)
-       VALUES (?, 'published', 'repo', ?, ?, ?)
+      `INSERT INTO pages (path, status, source, origin_repo, origin_path, origin_blob_sha, sync_source_id)
+       VALUES (?, 'published', 'repo', ?, ?, ?, ?)
        ON CONFLICT (path) DO UPDATE SET
          origin_repo = excluded.origin_repo,
          origin_path = excluded.origin_path,
-         origin_blob_sha = excluded.origin_blob_sha`,
-    ).bind(input.path, input.source.repo, input.originPath, input.blobSha),
+         origin_blob_sha = excluded.origin_blob_sha
+       WHERE pages.source = 'repo' AND pages.sync_source_id = excluded.sync_source_id`,
+    ).bind(input.path, input.source.repo, input.originPath, input.blobSha, input.source.id),
     // base_revision_id = the current head, so history chains across syncs.
     env.DB.prepare(
       `INSERT INTO revisions (page_id, base_revision_id, body_md, title, level, author_sub, author_name)
        SELECT p.id, p.head_revision_id, ?, ?, ?, 'system', 'Strata'
-       FROM pages p WHERE p.path = ?`,
-    ).bind(input.body, input.title, input.level, input.path),
-    // K12, in the same transaction: last_insert_rowid() is still the revision above.
+       FROM pages p WHERE p.path = ? AND p.source = 'repo' AND p.sync_source_id = ?`,
+    ).bind(input.body, input.title, input.level, input.path, input.source.id),
+    // K12. D1 does not carry `last_insert_rowid()` across a batch (F1), so the
+    // new revision is this page's newest one, read before the publish UPDATE moves it.
     env.DB.prepare(
       `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       SELECT ?, 'sync_import', p.id, last_insert_rowid(), r.level, ?, ?
+       SELECT ?, 'sync_import', p.id,
+              (SELECT max(id) FROM revisions WHERE page_id = p.id), r.level, ?, ?
        FROM pages p LEFT JOIN revisions r ON r.id = p.published_revision_id
-       WHERE p.path = ?`,
+       WHERE p.path = ? AND p.source = 'repo' AND p.sync_source_id = ?`,
     ).bind(
       reader.sub ?? 'system',
       input.level,
       JSON.stringify({ repo: input.source.repo, originPath: input.originPath }),
       input.path,
+      input.source.id,
+    ),
+    // F12: a sync that changes a page's level gets its own audit row, in the
+    // same batch, read from the still-current published revision.
+    env.DB.prepare(
+      `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+       SELECT ?, 'sync_level_change', p.id,
+              (SELECT max(id) FROM revisions WHERE page_id = p.id), r.level, ?, ?
+       FROM pages p JOIN revisions r ON r.id = p.published_revision_id
+       WHERE p.path = ? AND p.source = 'repo' AND p.sync_source_id = ? AND r.level <> ?`,
+    ).bind(
+      reader.sub ?? 'system',
+      input.level,
+      JSON.stringify({ repo: input.source.repo, originPath: input.originPath }),
+      input.path,
+      input.source.id,
+      input.level,
     ),
     env.DB.prepare(
       `UPDATE pages
        SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
            published_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
-           title = ?, "order" = ?, description = ?, status = 'published', updated_at = datetime('now')
-       WHERE path = ?`,
-    ).bind(input.title, input.order, input.description, input.path),
+           title = ?, "order" = ?, status = 'published', updated_at = datetime('now')
+       WHERE path = ? AND source = 'repo' AND sync_source_id = ?`,
+    ).bind(input.title, input.order, input.path, input.source.id),
   ]);
+
+  return (results[1].meta.changes ?? 0) > 0;
 }
 
 /** A file left the tree: its repo page is archived and audited (K12). */
@@ -159,7 +184,7 @@ export async function completeSource(id: number, lastAppliedSha: string): Promis
     .run();
 }
 
-/** K14: a synced file collided with a `source = 'web'` page. It is skipped and audited. */
+/** K14/F3: a synced file collided with a page owned by the web or another source. */
 export async function auditSyncConflict(
   reader: Reader,
   source: SyncSource,
@@ -169,7 +194,7 @@ export async function auditSyncConflict(
   await audit(reader, { action: 'sync_conflict', detail: { repo: source.repo, path, originPath } });
 }
 
-/** §6: a file that cannot be synced (oversized body, bad level) is audited, not half-written. */
+/** §6: a file that cannot be synced (oversized blob/body, bad level, non-canonical path). */
 export async function auditSyncError(
   reader: Reader,
   source: SyncSource,
