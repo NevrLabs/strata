@@ -15,21 +15,22 @@ export interface AuditEntry {
  * Append-only (K12): this module inserts and nothing else. Schema triggers in
  * `migrations/0001_init.sql` reject any UPDATE or DELETE on `audit`.
  */
-export async function audit(actor: Reader, entry: AuditEntry): Promise<void> {
-  await env.DB.prepare(
+export const auditStatement = (actor: Reader, entry: AuditEntry): D1PreparedStatement =>
+  env.DB.prepare(
     `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(
-      actor.sub ?? 'anonymous',
-      entry.action,
-      entry.pageId ?? null,
-      entry.revisionId ?? null,
-      entry.fromLevel ?? null,
-      entry.toLevel ?? null,
-      entry.detail === undefined ? null : JSON.stringify(entry.detail),
-    )
-    .run();
+  ).bind(
+    actor.sub ?? 'anonymous',
+    entry.action,
+    entry.pageId ?? null,
+    entry.revisionId ?? null,
+    entry.fromLevel ?? null,
+    entry.toLevel ?? null,
+    entry.detail === undefined ? null : JSON.stringify(entry.detail),
+  );
+
+export async function audit(actor: Reader, entry: AuditEntry): Promise<void> {
+  await auditStatement(actor, entry).run();
 }
 
 /**

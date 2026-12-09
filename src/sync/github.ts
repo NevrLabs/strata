@@ -14,9 +14,10 @@ export interface GitHubConfig {
 const API = 'https://api.github.com';
 
 /**
- * §6 limits: one fetch budget per invocation, shared by every source. Workers
- * Free allows 50 external subrequests; a capped first import needs the head,
- * the tree and its blobs, so 45 leaves room for the token and the tree walk.
+ * §6 limits: one fetch budget per invocation, shared by every source. A
+ * deliberate per-tick cost cap (Workers Paid allows far more); a capped first
+ * import needs the head, the tree and its blobs, so 45 leaves room for the
+ * token and the tree walk.
  */
 export const MAX_FETCHES = 45;
 
@@ -27,9 +28,16 @@ export interface FetchBudget {
 
 export const fetchBudget = (total = MAX_FETCHES): FetchBudget => ({ remaining: total });
 
+/** The invocation's fetch budget ran out; the reconcile audits it when a tree walk is the cause. */
+export class BudgetExhausted extends Error {
+  constructor() {
+    super('sync: GitHub fetch budget exhausted');
+  }
+}
+
 /** Spend one subrequest, or throw: no call past the budget is ever made. */
 function take(fetches: FetchBudget): void {
-  if (fetches.remaining <= 0) throw new Error('sync: GitHub fetch budget exhausted');
+  if (fetches.remaining <= 0) throw new BudgetExhausted();
   fetches.remaining -= 1;
 }
 

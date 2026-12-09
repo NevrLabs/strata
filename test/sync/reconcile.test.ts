@@ -72,6 +72,47 @@ describe('git sync in (P4)', () => {
     expect((await getPage(systemReader, '/doc-000'))!.body_md).toContain('changed');
   });
 
+  it('archives 120 departed files over several ticks, one audit row each (R2-P4 N4)', async () => {
+    const repo = 't/mass-archive';
+    const files = treeOf('docs', 'gone', 120);
+    const bad = doc('docs/bad\\name.md', 1);
+    const mock = githubMock(repo, [...files, bad]);
+    const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
+
+    // Import everything (the bad name is refused once, for this head).
+    for (let tick = 0; tick < 4 && (await readSyncSource(id))!.last_applied_sha === null; tick += 1) {
+      await reconcile(id, mock);
+    }
+    expect((await listRepoPages(id)).length).toBe(120);
+    expect((await auditOf(repo, 'sync_error')).map((row) => detail(row).reason)).toEqual(['non-canonical path']);
+
+    // Everything leaves the tree: no more than one cap of work per tick. The first
+    // tick's cap is shared with the head's one tree error audit (1 + 49 archives).
+    mock.setFiles([bad]);
+    mock.setHeadSha('head-2');
+    const archived = async (): Promise<number> =>
+      (await listRepoPages(id)).filter((page) => page.status === 'archived').length;
+
+    await reconcile(id, mock);
+    expect(await archived()).toBe(49);
+    expect((await readSyncSource(id))!.cursor).toBe('head-2:');
+    expect((await readSyncSource(id))!.last_applied_sha).toBe('head-sha');
+
+    await reconcile(id, mock);
+    expect(await archived()).toBe(99);
+    await reconcile(id, mock);
+    expect(await archived()).toBe(120);
+    expect((await readSyncSource(id))!.cursor).toBeNull();
+    expect((await readSyncSource(id))!.last_applied_sha).toBe('head-2');
+
+    // Each page was archived and audited exactly once, and the bad name was
+    // audited once for head-2 rather than once per resumed tick.
+    const rows = await auditOf(repo, 'sync_archive');
+    expect(rows.length).toBe(120);
+    expect(new Set(rows.map((row) => row.page_id)).size).toBe(120);
+    expect((await auditOf(repo, 'sync_error')).length).toBe(2);
+  });
+
   it('ignores a cursor that was taken under another head (F11)', async () => {
     const repo = 't/head-move';
     const files = treeOf('notes', 'note', 120);
@@ -152,9 +193,13 @@ describe('git sync in (P4)', () => {
     const release = await seedSyncSource({ repo, branch: 'release' });
 
     await reconcile(main, mock);
+    expect(mock.counts.blob).toBe(1);
     mock.setBranch('release');
     await reconcile(release, mock);
 
+    // N5: the refusal is decided from the tree and the page row, so the other
+    // source's file costs no blob fetch.
+    expect(mock.counts.blob).toBe(1);
     expect(await count(repo, 'sync_conflict')).toBe(1);
     expect((await listRepoPages(release)).length).toBe(0);
     const [page] = await listRepoPages(main);
