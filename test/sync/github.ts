@@ -61,7 +61,8 @@ export function githubMock(repo: string, files: MockFile[] = [], headSha = 'head
   const counts = { token: 0, ref: 0, tree: 0, blob: 0 };
   const requests: GithubMock['requests'] = [];
 
-  const blobSha = (file: MockFile): string => `blob-${fnv(`${file.path}\u0000${file.content}`)}`;
+  // Content only, as GitHub's blob sha is: a pure rename keeps its sha.
+  const blobSha = (file: MockFile): string => `blob-${fnv(file.content)}`;
 
   /** Every directory the files live in, keyed by the sha the mock serves for it. */
   const dirs = (): Map<string, string> => {

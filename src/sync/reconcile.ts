@@ -231,7 +231,9 @@ async function reconcileOne(
 
   const pages = await listRepoPages(source.id);
   const byPath = new Map<string, RepoPage>(pages.map((page) => [page.path, page]));
-  const presentOrigins = new Set(files.map((file) => file.originPath));
+  // Presence is by page path: a rename onto the same page (`x.md` → `x/index.md`)
+  // keeps the page and only moves its origin (R2-P4 N1).
+  const presentPaths = new Set(files.map((file) => file.pagePath));
   const webPaths = await webPagePaths(files.map((file) => file.pagePath));
 
   // A cursor taken under another head cannot be trusted: start over.
@@ -249,7 +251,15 @@ async function reconcileOne(
     const existing = byPath.get(file.pagePath);
     // Unchanged → no new revision, unless the page was archived: a file that
     // comes back with the same blob SHA (revert, force-push) is republished (F4).
-    if (existing && existing.status !== 'archived' && existing.origin_blob_sha === file.blobSha) continue;
+    // A rename with the same content still goes through the upsert, so the page's
+    // `origin_path` follows the file (R2-P4 N1).
+    if (
+      existing &&
+      existing.status !== 'archived' &&
+      existing.origin_blob_sha === file.blobSha &&
+      existing.origin_path === file.originPath
+    )
+      continue;
 
     if (webPaths.has(file.pagePath)) {
       await auditSyncConflict(systemReader, source, file.pagePath, file.originPath);
@@ -305,7 +315,7 @@ async function reconcileOne(
 
   // Files that left the tree archive their repo page, every run (the tree is authoritative).
   for (const page of pages) {
-    if (page.status !== 'archived' && !presentOrigins.has(page.origin_path)) {
+    if (page.status !== 'archived' && !presentPaths.has(page.path)) {
       await archiveRepoPage(systemReader, page, source);
     }
   }

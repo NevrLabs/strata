@@ -86,7 +86,7 @@ const deploy = readFileSync('.github/workflows/deploy.yml', 'utf8');
 for (const secret of ['STRATA_GH_APP_ID', 'STRATA_GH_APP_PRIVATE_KEY', 'STRATA_GH_INSTALLATION_ID']) {
   if (!deploy.includes(`secrets.${secret}`)) fail(`deploy: ${secret} is not read from the repo secrets`);
 }
-for (const [, name] of deploy.matchAll(/secrets\.(GITHUB_\w+)/g)) {
+for (const [, name] of deploy.matchAll(/secrets\.(GITHUB_(?!TOKEN\b)\w+)/g)) {
   fail(`deploy: GitHub rejects the secret name ${name}; use STRATA_GH_*`);
 }
 

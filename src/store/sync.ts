@@ -167,21 +167,17 @@ export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Pro
 
 /** A file left the tree: its repo page is archived and audited (K12). */
 export async function archiveRepoPage(reader: Reader, page: RepoPage, source: SyncSource): Promise<void> {
+  // Audit first, under the update's own guard: a page that is already archived,
+  // or that this run just re-pointed at another file, gets neither the archive
+  // nor an audit row (R2-P4 N1, N2).
+  const guard = `id = ? AND source = 'repo' AND sync_source_id = ? AND origin_path = ? AND status <> 'archived'`;
+  const bind = [page.id, source.id, page.origin_path] as const;
   await env.DB.batch([
     env.DB.prepare(
-      `UPDATE pages SET status = 'archived', updated_at = datetime('now')
-       WHERE id = ? AND source = 'repo' AND sync_source_id = ? AND status <> 'archived'`,
-    ).bind(page.id, source.id),
-    env.DB.prepare(
       `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       SELECT ?, 'sync_archive', p.id, NULL, NULL, NULL, ?
-       FROM pages p WHERE p.id = ? AND p.source = 'repo' AND p.sync_source_id = ? AND p.status = 'archived'`,
-    ).bind(
-      reader.sub ?? 'system',
-      JSON.stringify({ repo: source.repo, originPath: page.origin_path }),
-      page.id,
-      source.id,
-    ),
+       SELECT ?, 'sync_archive', id, NULL, NULL, NULL, ? FROM pages WHERE ${guard}`,
+    ).bind(reader.sub ?? 'system', JSON.stringify({ repo: source.repo, originPath: page.origin_path }), ...bind),
+    env.DB.prepare(`UPDATE pages SET status = 'archived', updated_at = datetime('now') WHERE ${guard}`).bind(...bind),
   ]);
 }
 

@@ -210,6 +210,28 @@ describe('git sync in (P4)', () => {
     expect(mock.counts.blob).toBe(1);
   });
 
+  it('keeps a page whose file is renamed onto the same page path (R2-P4 N1)', async () => {
+    const repo = 't/rename';
+    const file = doc('docs/guide.md', 1, 'Guide');
+    const mock = githubMock(repo, [file]);
+    const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
+    await reconcile(id, mock);
+
+    // `git mv docs/guide.md docs/guide/index.md`: same content, same page path.
+    mock.setFiles([{ ...file, path: 'docs/guide/index.md' }]);
+    mock.setHeadSha('head-2');
+    await reconcile(id, mock);
+    const pages = await listRepoPages(id);
+    expect(pages.map((page) => [page.path, page.origin_path, page.status])).toEqual([
+      ['/guide', 'docs/guide/index.md', 'published'],
+    ]);
+    expect(await count(repo, 'sync_archive')).toBe(0);
+
+    // The same head again takes the early return and must leave it published.
+    await reconcile(id, mock);
+    expect(status(await listRepoPages(id), 'docs/guide/index.md')).toBe('published');
+  });
+
   it('keeps x/index.md over x.md and stops the flip-flop (F9)', async () => {
     const repo = 't/dupe';
     const mock = githubMock(repo, [doc('docs/handbook.md', 1, 'Flat'), doc('docs/handbook/index.md', 1, 'Index')]);
