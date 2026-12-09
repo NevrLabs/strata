@@ -3,6 +3,12 @@
   "main": "./src/worker.ts",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "OIDC_ISSUER": "https://auth.entelechia.cloud",
+    "OIDC_CLIENT_ID": "403105470262280527",
+    "OIDC_PROJECT_ID": "403105454340702543",
+    "OIDC_AGENT_CLIENT_IDS": "403123629350453583"
+  },
   "d1_databases": [
     {
       "binding": "DB",

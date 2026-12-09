@@ -11,6 +11,8 @@ export default defineConfig({
   adapter: cloudflare(),
   // Hovering a link must not render (and audit) a page.
   prefetch: false,
+  // Strata keeps its own sessions in D1; no Astro session KV namespace.
+  session: false,
   integrations: [
     starlight({
       title: 'Entelechia Wiki',
