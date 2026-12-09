@@ -1,0 +1,126 @@
+import { describe, expect, it } from 'vitest';
+
+import { listAudit } from '../../src/store/audit';
+import { getPage } from '../../src/store/pages';
+import { anonymousReader, type Reader } from '../../src/store/types';
+import { editorTarget, publishRevision, saveRevision, WriteError } from '../../src/store/write';
+import { operator, readerAt, seed, writer } from '../store/fixtures';
+
+const failure = async (run: Promise<unknown>): Promise<WriteError> => {
+  try {
+    await run;
+  } catch (error) {
+    if (error instanceof WriteError) return error;
+    throw error;
+  }
+  throw new Error('expected the write to fail');
+};
+
+/** Save a draft head on a fresh path and return it. */
+const draft = async (reader: Reader, path = '/wip') => {
+  const saved = await saveRevision(reader, {
+    path,
+    title: 'Work in progress',
+    level: 1,
+    order: 9,
+    description: '',
+    body_md: '# WIP',
+    base_revision_id: null,
+  });
+  return saved.revision_id;
+};
+
+describe('publish (§6, K9)', () => {
+  it('makes a draft visible, caches its title, and audits it (K12)', async () => {
+    await seed();
+    const revisionId = await draft(writer(1));
+
+    const published = await publishRevision(writer(1), {
+      path: '/wip',
+      revision_id: revisionId,
+      base_published_revision_id: null,
+    });
+
+    expect(published.revision_id).toBe(revisionId);
+    const page = await getPage(anonymousReader, '/wip');
+    expect(page).toMatchObject({ revision_id: revisionId, title: 'Work in progress', status: 'published', level: 1 });
+
+    const rows = await listAudit(operator());
+    const marked = rows.filter((row) => row.action === 'publish');
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toMatchObject({ page_id: published.page_id, revision_id: revisionId, to_level: 1 });
+  });
+
+  it('publishes a newer head over a published page, keeping the CAS base', async () => {
+    await seed();
+    const before = await getPage(anonymousReader, '/public');
+    const target = await editorTarget(writer(1), '/public');
+    const saved = await saveRevision(writer(1), {
+      path: '/public',
+      title: 'Public, second edition',
+      level: 1,
+      order: 1,
+      description: '',
+      body_md: 'second edition',
+      base_revision_id: target!.head_revision_id,
+    });
+
+    await publishRevision(writer(1), {
+      path: '/public',
+      revision_id: saved.revision_id,
+      base_published_revision_id: before!.revision_id,
+    });
+
+    expect(await getPage(anonymousReader, '/public')).toMatchObject({
+      revision_id: saved.revision_id,
+      title: 'Public, second edition',
+      body_md: 'second edition',
+    });
+  });
+
+  it('answers a stale base with 409 and the current head (K9)', async () => {
+    await seed();
+    const revisionId = await draft(writer(1), '/wip');
+    await publishRevision(writer(1), { path: '/wip', revision_id: revisionId, base_published_revision_id: null });
+
+    const error = await failure(
+      publishRevision(writer(1), { path: '/wip', revision_id: revisionId, base_published_revision_id: null }),
+    );
+    expect(error.status).toBe(409);
+    expect(error.head?.revision_id).toBe(revisionId);
+  });
+
+  it('gives exactly one 200 and one 409 for two concurrent first publishes (K9)', async () => {
+    await seed();
+    const revisionId = await draft(writer(1), '/wip');
+
+    const results = await Promise.allSettled([
+      publishRevision(writer(1), { path: '/wip', revision_id: revisionId, base_published_revision_id: null }),
+      publishRevision(writer(1), { path: '/wip', revision_id: revisionId, base_published_revision_id: null }),
+    ]);
+
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect((results.find((result) => result.status === 'rejected') as PromiseRejectedResult).reason.status).toBe(409);
+  });
+
+  it('needs page:write and a visible revision (§2, K2)', async () => {
+    await seed();
+    const revisionId = await draft(writer(1), '/wip');
+    expect(
+      (await failure(publishRevision(readerAt(4), { path: '/wip', revision_id: revisionId, base_published_revision_id: null })))
+        .status,
+    ).toBe(403);
+
+    // A revision of another page, or one above the publisher's clearance, is a miss.
+    const secretHead = (await editorTarget(operator(), '/secret'))!.head_revision_id!;
+    expect(
+      (await failure(publishRevision(writer(1), { path: '/wip', revision_id: secretHead, base_published_revision_id: null })))
+        .status,
+    ).toBe(404);
+    // The page itself is hidden from a clearance-2 writer, so it is a miss too (K2).
+    expect(
+      (await failure(publishRevision(writer(2), { path: '/secret', revision_id: secretHead, base_published_revision_id: null })))
+        .status,
+    ).toBe(404);
+  });
+});
