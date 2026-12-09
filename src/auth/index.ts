@@ -56,7 +56,7 @@ function sleep(milliseconds: number): Promise<void> {
  * revocations land, within one access-token lifetime), and keep the session
  * row's hard cap.
  */
-async function refreshSession(env: AuthEnv, idHash: string, now: number): Promise<SessionRow | null> {
+async function refreshSession(env: AuthEnv, idHash: string, now: number, force = false): Promise<SessionRow | null> {
   const cfg = authConfig(env);
   if (!cfg) return null;
 
@@ -78,7 +78,7 @@ async function refreshSession(env: AuthEnv, idHash: string, now: number): Promis
   // would revoke the whole family if we sent the old one.
   const locked = await readSession(env, idHash);
   if (!locked) return null;
-  if (locked.accessExp > now) {
+  if (!force && locked.accessExp > now) {
     await releaseRefreshLock(env, idHash);
     return locked;
   }
@@ -170,4 +170,26 @@ export async function resolveReader(request: Request, env: AuthEnv, ctx: Executi
   }
 
   return session ? readerFromSession(session) : anonymousReader;
+}
+
+/**
+ * §6: before a level is lowered, the reader is re-checked against the IdP. A
+ * forced refresh recomputes clearance and perms from a fresh ID token, so a
+ * revocation lands now rather than within one access-token lifetime. Anything
+ * short of a verified refresh is anonymous: the caller then refuses the write.
+ */
+export async function refreshNow(request: Request, env: AuthEnv): Promise<Reader> {
+  const cfg = authConfig(env);
+  if (!cfg) return anonymousReader;
+
+  const cookie = readCookie(request, SESSION_COOKIE);
+  if (!cookie) return anonymousReader;
+
+  const now = Math.floor(Date.now() / 1000);
+  const idHash = await sha256Hex(cookie);
+  const session = await readSession(env, idHash);
+  if (!session || session.expiresAt <= now) return anonymousReader;
+
+  const refreshed = await singleFlight(idHash, () => refreshSession(env, idHash, now, true));
+  return refreshed ? readerFromSession(refreshed) : anonymousReader;
 }

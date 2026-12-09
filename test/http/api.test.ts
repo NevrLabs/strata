@@ -107,3 +107,36 @@ describe('JSON read API (K2)', () => {
     }
   });
 });
+
+describe('bearer API ignores cookies (K7)', () => {
+  /**
+   * `locals.reader` stands in for whatever the middleware built. With a session
+   * cookie and no bearer it would be a signed-in user at the top clearance; the
+   * API must treat that request as anonymous anyway.
+   */
+  const signedIn = readerAt(TOP);
+
+  const cookieCall = async (rest: string, authorization?: string) => {
+    const { context } = fakeContext({
+      reader: signedIn,
+      params: { rest },
+      headers: authorization === undefined ? {} : { authorization },
+    });
+    return GET(context);
+  };
+
+  it('is anonymous on a cookie-only request', async () => {
+    await seed();
+
+    for (const rest of ['pages/secret', 'pages/internal']) {
+      const response = await cookieCall(rest);
+      expect(response.status).toBe(404);
+      const missing = await cookieCall('pages/nothing-here');
+      expect(await response.text()).toBe(await missing.text());
+    }
+
+    // The same reader with a bearer (the middleware replaces it with the token's
+    // reader) is served — so the 404 above is K7, not a broken fixture.
+    expect((await cookieCall('pages/secret', 'Bearer test')).status).toBe(200);
+  });
+});

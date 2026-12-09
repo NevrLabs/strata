@@ -4,6 +4,8 @@
 declare namespace App {
   interface Locals {
     reader: import('./store/types').Reader;
+    /** The Worker env, forwarded by the middleware (K1: only the store imports it). */
+    env?: import('./auth/config').AuthEnv;
     /** Set by the Cloudflare adapter; `waitUntil` is how K12 audits a read. */
     cfContext?: ExecutionContext;
   }

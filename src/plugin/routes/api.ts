@@ -4,6 +4,7 @@ import { auditTopRead, jsonNotFound, jsonResponse, parseId } from '../http';
 import { getPage } from '../../store/pages';
 import { canonicalPath } from '../../store/paths';
 import { getDiff, getRevision } from '../../store/revisions';
+import { anonymousReader, type Reader } from '../../store/types';
 
 /**
  * Read-only JSON for the same five objects as the HTML surface: a page, a
@@ -15,10 +16,16 @@ export const GET: APIRoute = async ({ params, locals, request }) => {
   const rest = (params.rest ?? '').split('/').filter(Boolean);
   const [kind, ...id] = rest;
 
+  // K7: the bearer API ignores cookies. `locals.reader` already came from the
+  // bearer when one was sent; without one, a session cookie must not widen the
+  // answer, so this surface is anonymous.
+  const reader: Reader = request.headers.has('authorization') ? locals.reader : anonymousReader;
+  const scope: App.Locals = { ...locals, reader };
+
   if (kind === 'pages') {
-    const page = await getPage(locals.reader, canonicalPath('/' + id.join('/')));
+    const page = await getPage(reader, canonicalPath('/' + id.join('/')));
     if (page) {
-      await auditTopRead(locals, method, page);
+      await auditTopRead(scope, method, page);
       return jsonResponse(
         {
           path: page.path,
@@ -36,9 +43,9 @@ export const GET: APIRoute = async ({ params, locals, request }) => {
 
   if (kind === 'revisions' && id.length === 1) {
     const revisionId = parseId(id[0]);
-    const revision = revisionId === null ? null : await getRevision(locals.reader, revisionId);
+    const revision = revisionId === null ? null : await getRevision(reader, revisionId);
     if (revision) {
-      await auditTopRead(locals, method, { id: revision.page_id, revision_id: revision.id, level: revision.level });
+      await auditTopRead(scope, method, { id: revision.page_id, revision_id: revision.id, level: revision.level });
       return jsonResponse(
         {
           id: revision.id,
@@ -57,7 +64,7 @@ export const GET: APIRoute = async ({ params, locals, request }) => {
 
   if (kind === 'diffs' && id.length === 2) {
     const [before, after] = [parseId(id[0]), parseId(id[1])];
-    const diff = before === null || after === null ? null : await getDiff(locals.reader, before, after);
+    const diff = before === null || after === null ? null : await getDiff(reader, before, after);
     if (diff) {
       return jsonResponse(
         {
