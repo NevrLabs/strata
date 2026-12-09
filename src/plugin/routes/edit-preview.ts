@@ -37,7 +37,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
   if (new TextEncoder().encode(bodyMd).length > MAX_BODY) return jsonResponse({ error: 'body over 1 MB' }, 400);
 
   // P10: the preview resolves links exactly as the page will once it is saved.
-  // ponytail: one indexed read per preview; a reader who cannot write gets the file rule (they cannot save either).
+  // ponytail: one indexed read per preview; a writer with no editable version of the page (its head above their clearance, or archived) gets the file rule.
   const fromIndex = isIndexSource((await editorTarget(locals.reader, path))?.origin_path);
   const visible = await visiblePaths(locals.reader, pageLinks(bodyMd, path, fromIndex));
   const { html } = renderMarkdown(bodyMd, { currentPath: path, visible, fromIndex });

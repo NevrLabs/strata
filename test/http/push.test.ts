@@ -441,9 +441,11 @@ describe('push sync (P7)', () => {
 
   it('refuses a listing that names none of the source while a page from an earlier rule is still live (R3-P9 N2)', async () => {
     const { token, id } = await createSource('legacy-guard-owner', 'ns/');
+    // The first deploy of the push removed the prefix, so `ns/z.md` was the page /z.
+    // Its file has not arrived under its full path, so nothing replaces it yet.
     await upsertRepoPage(systemReader, {
       source: (await readSyncSource(id))!,
-      path: '/legacy-z',
+      path: '/z',
       originPath: 'ns/z.md',
       blobSha: 'old-rule',
       title: 'Z',
@@ -453,18 +455,20 @@ describe('push sync (P7)', () => {
     });
     await pushFiles(token, [{ path: 'ns/a.md', body: 'a' }]);
 
-    // The caller forgot the prefix. The old page must count, or every current page would go.
+    // The caller forgot the prefix. Its listing keeps the old page by its old spelling;
+    // that must not let it archive every current page.
     expect((await finish(token, ['z.md', 'a.md'])).status).toBe(400);
     let pages = await listRepoPages(id);
-    expect(pages.find((page) => page.path === '/legacy-z')).toMatchObject({ status: 'published' });
+    expect(pages.find((page) => page.path === '/z')).toMatchObject({ status: 'published' });
     expect(pages.find((page) => page.path === '/ns/a')).toMatchObject({ status: 'published' });
 
     // The file arrives under its full path: the old page goes and the current one stays.
     await pushFiles(token, [{ path: 'ns/z.md', body: 'fresh' }]);
     expect(await (await finish(token, ['ns/z.md', 'ns/a.md'])).json()).toEqual({ archived: 1, remaining: 0 });
     pages = await listRepoPages(id);
-    expect(pages.find((page) => page.path === '/legacy-z')?.status).toBe('archived');
+    expect(pages.find((page) => page.path === '/z')?.status).toBe('archived');
     expect(pages.find((page) => page.path === '/ns/a')?.status).toBe('published');
+    expect(pages.find((page) => page.path === '/ns/z')?.status).toBe('published');
   });
 
   it('still finishes a listing that repeats files the source refused, as long as it names the pages', async () => {
