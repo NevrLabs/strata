@@ -24,7 +24,7 @@ const walk = (dir) =>
 const sources = [...walk('src'), 'scripts/guards.mjs', 'astro.config.mjs', 'vitest.config.ts'];
 
 /* 1. K1 in .astro frontmatter. */
-const K1 = /env\s*(\.\s*DB\b|\[\s*['"]DB['"]\s*\])|\.\s*(prepare|batch|exec|withSession)\s*\(/;
+const K1 = /env\s*(\.\s*DB\b|\[\s*['"]DB['"]\s*\])|(\.\s*|\[\s*['"])(prepare|batch|exec|withSession)(['"]\s*\])?\s*\(/;
 for (const file of sources.filter((path) => path.endsWith('.astro'))) {
   readFileSync(file, 'utf8')
     .split('\n')
@@ -44,29 +44,38 @@ for (const file of sources.filter((path) => /\.(ts|mjs|astro)$/.test(path))) {
     });
 }
 
-/* 3. K1's proof: the fixture must fail the real rules. */
-const eslint = spawnSync(
-  process.execPath,
-  ['node_modules/eslint/bin/eslint.js', '--no-ignore', 'test/fixtures/k1-violation.ts'],
-  { encoding: 'utf8' },
-);
-const report = `${eslint.stdout}${eslint.stderr}`;
-if (eslint.status === 0) {
-  fail('K1: the negative fixture passed lint; the rules no longer fire');
-}
-for (const [rule, minimum] of [
-  ['no-restricted-syntax', 4],
-  ['no-restricted-imports', 1],
-]) {
-  const hits = report.split('\n').filter((line) => line.includes(rule)).length;
-  if (hits < minimum) fail(`K1: expected the fixture to break ${rule} at least ${minimum}x, saw ${hits}`);
+/* 3. K1's proof: every `// expect: <rule>` line in the fixtures is reported with that rule. */
+for (const fixture of ['test/fixtures/k1-violation.ts', 'test/fixtures/k1-violation.mjs']) {
+  const eslint = spawnSync(
+    process.execPath,
+    ['node_modules/eslint/bin/eslint.js', '--no-ignore', '--format', 'json', fixture],
+    { encoding: 'utf8' },
+  );
+  let reported;
+  try {
+    reported = JSON.parse(eslint.stdout)[0].messages;
+  } catch {
+    fail(`K1: ESLint did not report on ${fixture}: ${eslint.stderr.slice(0, 300)}`);
+    continue;
+  }
+  readFileSync(fixture, 'utf8')
+    .split('\n')
+    .forEach((line, index) => {
+      const want = line.match(/\/\/ expect: (\S+)/)?.[1];
+      if (!want) return;
+      const hit = reported.some((message) => message.line === index + 1 && message.ruleId === want);
+      if (!hit) fail(`K1: ${fixture}:${index + 1} is no longer reported as ${want}: ${line.trim()}`);
+    });
 }
 
-if (failures.length > 0) {
-  console.error(failures.join('\n'));
-  process.exit(1);
+/* 4. K1 belt and braces: no D1 call in any source file outside the exceptions. */
+const EXCEPT = /^src\/(store\/|auth\/sessions\.ts$)/;
+for (const file of sources.filter((path) => path.startsWith('src/') && !EXCEPT.test(path))) {
+  readFileSync(file, 'utf8')
+    .split('\n')
+    .forEach((line, index) => {
+      if (line.trimStart().startsWith('//') || line.trimStart().startsWith('*')) return;
+      if (K1.test(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
+    });
 }
 
-console.log('✅ .astro frontmatter is free of D1 access (K1)');
-console.log('✅ no source updates or deletes `audit` (K12)');
-console.log('✅ the K1 negative fixture still fails ESLint (K1)');

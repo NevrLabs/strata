@@ -44,4 +44,10 @@ describe('page visibility (§2, K1)', () => {
     const visible = await visiblePaths(readerAt(2), ['/public', '/internal', '/secret', '/nope']);
     expect([...visible].sort()).toEqual(['/internal', '/public']);
   });
+
+  it('handles a page with more links than D1 has bind slots (150)', async () => {
+    await seed();
+    const many = [...Array.from({ length: 149 }, (_, index) => `/missing/${index}`), '/public'];
+    expect([...(await visiblePaths(anonymousReader, many))]).toEqual(['/public']);
+  });
 });

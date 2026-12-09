@@ -5,6 +5,7 @@ import { createAttachment, readAttachment } from '../../src/store/attachments';
 import { importPages } from '../../src/store/import';
 import { getPage } from '../../src/store/pages';
 import { anonymousReader } from '../../src/store/types';
+import { archive } from '../archive';
 import { operator, readerAt, seed } from './fixtures';
 
 const put = (key: string) => env.FILES.put(key, 'bytes');
@@ -56,5 +57,22 @@ describe('attachments (§2, K13)', () => {
     });
 
     expect(await readAttachment(anonymousReader, id)).toBeNull();
+  });
+
+  it('hides the attachment when its page is archived (K13)', async () => {
+    await seed();
+    const internal = await getPage(readerAt(2), '/internal');
+    await put('internal/archived.png');
+    const id = await createAttachment(operator(), internal!.id, {
+      r2Key: 'internal/archived.png',
+      sniffedType: 'image/png',
+      bytes: 5,
+      sha256: 'a',
+    });
+    expect(await readAttachment(readerAt(2), id)).not.toBeNull();
+
+    await archive('/internal');
+    expect(await readAttachment(readerAt(2), id)).toBeNull();
+    expect(await readAttachment(operator(), id)).toBeNull();
   });
 });

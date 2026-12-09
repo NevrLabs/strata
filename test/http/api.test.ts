@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { GET } from '../../src/plugin/routes/api';
+import { listAudit } from '../../src/store/audit';
 import { anonymousReader } from '../../src/store/types';
-import { readerAt, seed } from '../store/fixtures';
+import { operator, readerAt, seed, TOP } from '../store/fixtures';
 import { fakeContext } from './context';
 
 interface PageJson {
@@ -78,5 +79,31 @@ describe('JSON read API (K2)', () => {
     const revision = await call(`revisions/${page.revision_id}`, readerAt(2));
     expect(revision.status).toBe(200);
     expect((await json<{ level: number }>(revision)).level).toBe(2);
+  });
+
+  it('audits a top-level body read through the API, never a lower level or HEAD (K12, F4)', async () => {
+    await seed();
+    const reads = async () => (await listAudit(operator(), 100)).filter((row) => row.action === 'read').length;
+
+    expect((await call('pages/internal', readerAt(2))).status).toBe(200);
+    expect((await call('pages/secret', readerAt(TOP), 'HEAD')).status).toBe(200);
+    expect((await call('pages/secret', readerAt(2))).status).toBe(404);
+    expect(await reads()).toBe(0);
+
+    const secret = await json<PageJson>(await call('pages/secret', readerAt(TOP)));
+    expect(await reads()).toBe(1);
+    expect((await call(`revisions/${secret.revision_id}`, readerAt(TOP))).status).toBe(200);
+    expect(await reads()).toBe(2);
+  });
+
+  it('answers any id that is not a plain positive integer with the one 404 (F10)', async () => {
+    await seed();
+    const welcome = await json<PageJson>(await call('pages/'));
+    const missing = await (await call('revisions/999999')).text();
+    for (const id of [`0x${welcome.revision_id.toString(16)}`, `${welcome.revision_id}.0`, ` ${welcome.revision_id}`, 'abc', '-1', '0']) {
+      const response = await call(`revisions/${id}`);
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe(missing);
+    }
   });
 });

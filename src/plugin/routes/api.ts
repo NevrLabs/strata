@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 
-import { jsonNotFound, jsonResponse } from '../http';
+import { auditTopRead, jsonNotFound, jsonResponse, parseId } from '../http';
 import { getPage } from '../../store/pages';
 import { canonicalPath } from '../../store/paths';
 import { getDiff, getRevision } from '../../store/revisions';
@@ -18,6 +18,7 @@ export const GET: APIRoute = async ({ params, locals, request }) => {
   if (kind === 'pages') {
     const page = await getPage(locals.reader, canonicalPath('/' + id.join('/')));
     if (page) {
+      await auditTopRead(locals, method, page);
       return jsonResponse(
         {
           path: page.path,
@@ -34,8 +35,10 @@ export const GET: APIRoute = async ({ params, locals, request }) => {
   }
 
   if (kind === 'revisions' && id.length === 1) {
-    const revision = await getRevision(locals.reader, Number(id[0]));
+    const revisionId = parseId(id[0]);
+    const revision = revisionId === null ? null : await getRevision(locals.reader, revisionId);
     if (revision) {
+      await auditTopRead(locals, method, { id: revision.page_id, revision_id: revision.id, level: revision.level });
       return jsonResponse(
         {
           id: revision.id,
@@ -53,7 +56,8 @@ export const GET: APIRoute = async ({ params, locals, request }) => {
   }
 
   if (kind === 'diffs' && id.length === 2) {
-    const diff = await getDiff(locals.reader, Number(id[0]), Number(id[1]));
+    const [before, after] = [parseId(id[0]), parseId(id[1])];
+    const diff = before === null || after === null ? null : await getDiff(locals.reader, before, after);
     if (diff) {
       return jsonResponse(
         {

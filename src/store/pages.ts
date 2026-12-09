@@ -59,13 +59,13 @@ export async function listPages(reader: Reader): Promise<PageSummary[]> {
  */
 export async function visiblePaths(reader: Reader, paths: readonly string[]): Promise<Set<string>> {
   if (paths.length === 0) return new Set();
-  const placeholders = paths.map(() => '?').join(', ');
+  // One JSON parameter, not one `?` per link: D1 caps a statement at 100 bindings.
   const { results } = await env.DB.prepare(
     `SELECT p.path
      ${VISIBLE_FROM}
-     WHERE p.path IN (${placeholders}) AND ${VISIBLE_WHERE}`,
+     WHERE p.path IN (SELECT value FROM json_each(?)) AND ${VISIBLE_WHERE}`,
   )
-    .bind(...paths, reader.clearance, canWrite(reader) ? 1 : 0)
+    .bind(JSON.stringify(paths), reader.clearance, canWrite(reader) ? 1 : 0)
     .all<{ path: string }>();
   return new Set(results.map((row) => row.path));
 }

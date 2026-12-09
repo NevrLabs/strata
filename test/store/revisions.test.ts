@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { getPage } from '../../src/store/pages';
 import { getDiff, getRevision, listRevisions } from '../../src/store/revisions';
 import { anonymousReader } from '../../src/store/types';
+import { archive } from '../archive';
 import { readerAt, seed, writer } from './fixtures';
 
 describe('revisions and diffs (§2, K2)', () => {
@@ -38,5 +39,15 @@ describe('revisions and diffs (§2, K2)', () => {
     expect(await getDiff(anonymousReader, welcome!.revision_id, internal!.revision_id)).toBeNull();
     expect(await getDiff(readerAt(2), welcome!.revision_id, internal!.revision_id)).toBeNull();
     expect(await getDiff(anonymousReader, welcome!.revision_id, 999_999)).toBeNull();
+  });
+
+  it('hides every revision of an archived page, from writers too (F5)', async () => {
+    await seed();
+    const internal = await getPage(readerAt(2), '/internal');
+    await archive('/internal');
+
+    expect(await getRevision(readerAt(2), internal!.revision_id)).toBeNull();
+    expect(await getRevision(writer(4), internal!.revision_id)).toBeNull();
+    expect(await listRevisions(writer(4), internal!.id)).toEqual([]);
   });
 });

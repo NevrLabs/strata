@@ -176,7 +176,9 @@ if echo "$csp_header" | grep -q "script-src 'self'" && echo "$csp_header" | grep
 else
   bad "CSP is incomplete: ${csp_header:-none}"
 fi
-node scripts/csp-hashes.mjs page.html "$csp_header" && ok "every inline script is hashed in the CSP" || bad "an inline script is blocked by the CSP"
+node scripts/csp-hashes.mjs "$csp_header" page.html page404.html public.html && ok "every inline script is in the fixed CSP list" || bad "an inline script is not in src/csp.ts"
+csp_404=$(curl -s -o /dev/null -D - "$BASE/docs/nothing-here" | tr -d '\r' | grep -i '^content-security-policy:' | sed 's/^[^:]*: //')
+[ "$csp_404" = "$csp_header" ] && ok "the CSP is the same fixed policy on every page" || bad "the CSP differs between pages"
 
 if grep -q 'starlight-theme' page.html; then
   ok "Starlight's inline theme script is rendered"

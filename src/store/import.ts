@@ -1,6 +1,5 @@
 import { env } from 'cloudflare:workers';
 
-import { audit } from './audit';
 import { canWrite } from './pages';
 import { canonicalPath } from './paths';
 import type { Reader } from './types';
@@ -44,15 +43,17 @@ export interface ImportEntry {
 
 /**
  * §6 operator import (K15): each entry becomes a revision and the page's new
- * published head. Every call is audited. `reader` is the operator, so the store
- * still owns the permission and level checks.
+ * published head. `reader` is the operator, so the store still owns the
+ * permission and level checks. Every entry is validated before anything is
+ * written, and the whole batch (pages, revisions, audit rows) is one D1 batch,
+ * so a failure leaves nothing behind and every write has its audit row.
  */
 export async function importPages(reader: Reader, entries: readonly ImportEntry[]): Promise<number[]> {
   if (!canWrite(reader)) throw new ImportError('import needs page:write');
   if (entries.length === 0) throw new ImportError('nothing to import');
   if (entries.length > MAX_IMPORT) throw new ImportError(`at most ${MAX_IMPORT} revisions per batch`);
 
-  const revisionIds: number[] = [];
+  const bytes = new TextEncoder();
   for (const entry of entries) {
     if (typeof entry.path !== 'string' || canonicalPath(entry.path) !== entry.path) {
       throw new ImportError(`bad path: ${String(entry.path)}`);
@@ -61,59 +62,48 @@ export async function importPages(reader: Reader, entries: readonly ImportEntry[
     if (!Number.isInteger(entry.level) || entry.level < 1 || entry.level > reader.clearance) {
       throw new ImportError(`level out of range for ${entry.path}`);
     }
-    if (typeof entry.body_md !== 'string' || entry.body_md.length > MAX_BODY) {
+    // The schema's CHECK counts bytes, so count bytes here too.
+    if (typeof entry.body_md !== 'string' || bytes.encode(entry.body_md).length > MAX_BODY) {
       throw new ImportError(`body over 1 MB or not text: ${entry.path}`);
     }
-    const order = Number.isInteger(entry.order) ? (entry.order as number) : 0;
-
-    const before = await env.DB.prepare(
-      `SELECT p.id, r.level
-       FROM pages p LEFT JOIN revisions r ON r.id = p.published_revision_id
-       WHERE p.path = ?`,
-    )
-      .bind(entry.path)
-      .first<{ id: number; level: number | null }>();
-
-    await env.DB.prepare(
-      `INSERT INTO pages (path, title, "order", status, source) VALUES (?, '', ?, 'draft', 'web')
-       ON CONFLICT (path) DO NOTHING`,
-    )
-      .bind(entry.path, order)
-      .run();
-
-    const revision = await env.DB.prepare(
-      `INSERT INTO revisions (page_id, base_revision_id, body_md, title, level, author_sub, author_name)
-       SELECT p.id, p.head_revision_id, ?, ?, ?, ?, ? FROM pages p WHERE p.path = ?`,
-    )
-      .bind(entry.body_md, entry.title, entry.level, reader.sub ?? 'operator', 'Operator', entry.path)
-      .run();
-
-    await env.DB.prepare(
-      entry.draft
-        ? `UPDATE pages
-           SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
-               "order" = ?, status = 'draft', updated_at = datetime('now')
-           WHERE path = ?`
-        : `UPDATE pages
-           SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
-               published_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
-               title = ?, "order" = ?, status = 'published', updated_at = datetime('now')
-           WHERE path = ?`,
-    )
-      .bind(...(entry.draft ? [order] : [entry.title, order]), entry.path)
-      .run();
-
-    const revisionId = revision.meta.last_row_id;
-    revisionIds.push(revisionId);
-    await audit(reader, {
-      action: 'operator_import',
-      pageId: before?.id ?? null,
-      revisionId,
-      fromLevel: before?.level ?? null,
-      toLevel: entry.level,
-      detail: { path: entry.path },
-    });
   }
 
-  return revisionIds;
+  const statements: D1PreparedStatement[] = [];
+  for (const entry of entries) {
+    const order = Number.isInteger(entry.order) ? (entry.order as number) : 0;
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO pages (path, title, "order", status, source) VALUES (?, '', ?, 'draft', 'web')
+         ON CONFLICT (path) DO NOTHING`,
+      ).bind(entry.path, order),
+      env.DB.prepare(
+        `INSERT INTO revisions (page_id, base_revision_id, body_md, title, level, author_sub, author_name)
+         SELECT p.id, p.head_revision_id, ?, ?, ?, ?, ? FROM pages p WHERE p.path = ?`,
+      ).bind(entry.body_md, entry.title, entry.level, reader.sub ?? 'operator', 'Operator', entry.path),
+      // K12, inside the same transaction: `last_insert_rowid()` is still the
+      // revision above, and the published level is read before the update moves it.
+      env.DB.prepare(
+        `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+         SELECT ?, 'operator_import', p.id, last_insert_rowid(), r.level, ?, ?
+         FROM pages p LEFT JOIN revisions r ON r.id = p.published_revision_id
+         WHERE p.path = ?`,
+      ).bind(reader.sub ?? 'anonymous', entry.level, JSON.stringify({ path: entry.path }), entry.path),
+      // A D1 batch is one transaction, so this page's newest revision is the one inserted above.
+      env.DB.prepare(
+        entry.draft
+          ? `UPDATE pages
+             SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
+                 "order" = ?, status = 'draft', updated_at = datetime('now')
+             WHERE path = ?`
+          : `UPDATE pages
+             SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
+                 published_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
+                 title = ?, "order" = ?, status = 'published', updated_at = datetime('now')
+             WHERE path = ?`,
+      ).bind(...(entry.draft ? [order] : [entry.title, order]), entry.path),
+    );
+  }
+
+  const results = await env.DB.batch(statements);
+  return entries.map((_, index) => results[index * 4 + 1].meta.last_row_id);
 }

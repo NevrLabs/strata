@@ -1,14 +1,19 @@
 import tseslint from 'typescript-eslint';
 
 /** K1: the D1 surface belongs to `src/store/`. */
+const K1 = 'K1: D1 access belongs in src/store/.';
 const D1_SYNTAX = [
-  { selector: "MemberExpression[object.name='env'][property.name='DB']", message: 'K1: D1 access belongs in src/store/.' },
-  { selector: "MemberExpression[object.name='env'][property.value='DB']", message: 'K1: D1 access belongs in src/store/.' },
-  {
-    selector: "CallExpression[callee.property.name=/^(prepare|batch|exec|withSession)$/]",
-    message: 'K1: D1 access belongs in src/store/.',
-  },
+  { selector: "MemberExpression[object.name='env'][property.name='DB']", message: K1 },
+  { selector: "MemberExpression[object.name='env'][property.value='DB']", message: K1 },
+  // Dotted and computed (`db['prepare']`) calls alike.
+  { selector: 'CallExpression[callee.property.name=/^(prepare|batch|exec|withSession)$/]', message: K1 },
+  { selector: 'CallExpression[callee.property.value=/^(prepare|batch|exec|withSession)$/]', message: K1 },
+  // `await import('cloudflare:workers')` would dodge `no-restricted-imports`.
+  { selector: "ImportExpression[source.value='cloudflare:workers']", message: 'K1: only src/store/ reads env.' },
 ];
+
+/** Every script extension, so a `.js`/`.mjs`/`.tsx` file cannot step around K1. */
+const EXT = '{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
 
 /** K1: only `src/store/` imports `env` from the Workers runtime module. */
 const ENV_IMPORT = {
@@ -44,29 +49,35 @@ export default [
   {
     // ESLint cannot parse `.astro`; `scripts/guards.mjs` scans those frontmatter
     // blocks for the same K1 patterns.
-    files: ['src/**/*.ts', 'scripts/**/*.mjs', '*.mjs', '*.ts'],
+    files: [`src/**/*.${EXT}`, `scripts/**/*.${EXT}`, `*.${EXT}`, `test/**/*.${EXT}`],
     rules: {
       'no-restricted-syntax': ['error', ...D1_SYNTAX],
       'no-restricted-imports': ['error', ENV_IMPORT],
     },
   },
   {
-    // Tests may reach `env` for R2 fixtures, but never run raw D1: the syntax
-    // rules still apply.
-    files: ['test/**/*.ts'],
-    rules: { 'no-restricted-syntax': ['error', ...D1_SYNTAX] },
-  },
-  {
     // K1's exceptions (design §7): the store, the pre-Reader session lookup, and
     // the test harness that applies migrations to the ephemeral D1.
-    files: ['src/store/**', 'src/auth/sessions.ts', 'test/setup.ts'],
+    files: ['src/store/**', 'src/auth/sessions.ts', 'test/setup.ts', 'test/archive.ts'],
     rules: { 'no-restricted-syntax': 'off', 'no-restricted-imports': 'off' },
+  },
+  {
+    // Auth routes read OIDC vars and secrets from `env` (design §5) and pass it
+    // to `src/auth/sessions.ts`; the syntax rules still forbid any D1 use there.
+    files: ['src/auth/routes/**'],
+    rules: { 'no-restricted-imports': 'off' },
+  },
+  {
+    // Tests import `env` to stage R2 objects (design §7); raw D1 stays forbidden.
+    files: ['test/**'],
+    rules: { 'no-restricted-imports': 'off' },
   },
   {
     // Ignored by the normal run, reachable with `--no-ignore` so `scripts/guards.mjs`
     // can prove both K1 rules still fire.
     files: ['test/fixtures/**'],
     rules: {
+      // The fixtures prove the import rule as well, so it is back on for them.
       'no-restricted-syntax': ['error', ...D1_SYNTAX],
       'no-restricted-imports': ['error', ENV_IMPORT],
     },

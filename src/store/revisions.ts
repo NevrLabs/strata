@@ -6,11 +6,13 @@ import type { Reader, Revision } from './types';
 const COLUMNS = `r.id, r.page_id, r.body_md, r.title, r.level, r.author_sub, r.author_name, r.created_at`;
 
 /**
- * §2: a revision is visible when its level ≤ clearance, and — unless it is the
- * page's published revision — the reader also holds `page:write`.
+ * §2: a revision is visible when its level ≤ clearance and its page is not
+ * archived. A reader without `page:write` sees only the published revision of a
+ * published page; a writer also sees the rest of a live page's history.
  */
 const VISIBLE = `r.level <= ?
-  AND (r.id = (SELECT published_revision_id FROM pages p WHERE p.id = r.page_id) OR ? = 1)`;
+  AND EXISTS (SELECT 1 FROM pages p WHERE p.id = r.page_id AND (
+    (p.status = 'published' AND p.published_revision_id = r.id) OR (p.status <> 'archived' AND ? = 1)))`;
 
 export async function getRevision(reader: Reader, id: number): Promise<Revision | null> {
   const row = await env.DB.prepare(`SELECT ${COLUMNS} FROM revisions r WHERE r.id = ? AND ${VISIBLE}`)

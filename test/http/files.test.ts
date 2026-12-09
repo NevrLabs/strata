@@ -34,12 +34,13 @@ describe('attachment route (K10, K13)', () => {
   });
 
   it('never renders html or svg inline', async () => {
-    for (const type of ['text/html', 'image/svg+xml']) {
+    for (const type of ['text/html', 'image/svg+xml', 'text/javascript']) {
       const id = await attach(type);
       const { context } = fakeContext({ reader: anonymousReader, params: { id: String(id) } });
       const response = await GET(context);
 
-      expect(response.headers.get('content-type')).toBe(type);
+      // Only allowlisted types keep their type: a stored script is never same-origin script (F9).
+      expect(response.headers.get('content-type')).toBe('application/octet-stream');
       expect(response.headers.get('content-disposition')).toMatch(/^attachment;/);
       expect(response.headers.get('content-security-policy')).toBe("sandbox; default-src 'none'");
       expect(response.headers.get('x-content-type-options')).toBe('nosniff');
@@ -47,7 +48,7 @@ describe('attachment route (K10, K13)', () => {
   });
 
   it('sends a hidden or missing attachment to the one 404 renderer (K2, K13)', async () => {
-    for (const id of ['999999', 'not-a-number', '-1']) {
+    for (const id of ['999999', 'not-a-number', '-1', '1e2', '0x1']) {
       const { context, rewrites } = fakeContext({ reader: anonymousReader, params: { id } });
       const response = await GET(context);
 

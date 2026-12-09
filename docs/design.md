@@ -48,7 +48,7 @@ Export to git, push webhooks, full-text ranking (FTS5), back-channel logout, MCP
 | Source | `web` (edited in Strata) or `repo` (synced from git and read-only in Strata). |
 
 - **Page visible** = it is published and its **published revision's** level ≤ clearance. A reader with `page:write` also sees an unpublished page whose **head revision's** level ≤ clearance.
-- **Revision visible** = its level ≤ clearance. If it is not the published revision, the reader must also hold `page:write`.
+- **Revision visible** = its level ≤ clearance and its page is not archived. A reader without `page:write` sees only the published revision of a published page.
 - **Diff visible** = both of its revisions are visible.
 - **Attachment visible** = `attachment.level ≤ clearance` **and** its page is visible.
 
@@ -128,7 +128,7 @@ What the Strata plugin adds to the Starlight project (through `addIntegration`, 
 
 | ID | Threat | Control | Verified by (phase) |
 |---|---|---|---|
-| K1 | A query skips visibility | All D1 access goes through `src/store/`, and every function there takes a `Reader`. The one exception is `src/auth/sessions.ts`, which looks up a session by hash before any Reader exists, and touches only `sessions`. Lint (tests included) forbids, outside those paths: `env.DB`, `env['DB']`, `.prepare(`, `.batch(`, `.exec(`, `.withSession(`, and importing `env` from `cloudflare:workers`. | Lint in CI (P1) |
+| K1 | A query skips visibility | All D1 access goes through `src/store/`, and every function there takes a `Reader`. The one exception is `src/auth/sessions.ts`, which looks up a session by hash before any Reader exists, and touches only `sessions`. Lint (tests included) forbids, outside those paths: `env.DB`, `env['DB']`, `.prepare(`, `.batch(`, `.exec(`, `.withSession(`, and importing `env` from `cloudflare:workers` (statically or with `import()`), in every script extension. Auth routes may import `env` for OIDC settings, and tests may import it to stage R2 objects; neither may touch D1. | Lint in CI, plus a fixture whose every line must stay reported (P1) |
 | K2 | Existence leak | Anything not visible (page, revision, diff, attachment, API object) gets a 404 byte-identical to a missing one: status, headers, body, `<head>`, `HEAD`, JSON. It writes nothing. Paths are canonicalised by rewriting alone, before any lookup. One Strata renderer makes every 404. | Contract test over all five object kinds (P1) |
 | K3 | Leak through nav or search | Sidebar, search, prev/next and links come from the same `store/` queries. A link to a page the reader can't see renders as plain text. Search applies visibility in SQL, and snippets come only from rows that pass. | Seeded top-level terms are never returned; `"`, `%` and `_` in queries return 200 (P1) |
 | K4 | XSS | `html:false`, the scheme allowlist, Mermaid `securityLevel: 'strict'` with its default `secure` list, §8 headers | Hostile corpus, including Mermaid `click … javascript:` and `%%{init}%%` (P1) |
@@ -150,7 +150,7 @@ One header block, set by the middleware on every Worker response:
 
 `Content-Security-Policy: default-src 'self'; script-src 'self' <hashes>; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: private, no-store`.
 
-`<hashes>` are the SHA-256 hashes of the inline scripts Starlight emits (its theme script), which Astro's `security.csp` computes at build time. The policy goes in a response header, not a `<meta>` tag, because `frame-ancestors` is ignored in `<meta>`. Static assets get the same CSP and `nosniff` through `public/_headers`. Attachments get the stricter K10 policy instead.
+`<hashes>` are the SHA-256 hashes of the inline scripts Starlight emits, kept as a fixed list in `src/csp.ts` (never computed from a response body, so an injected script stays blocked). CI renders pages and fails when one carries an inline script not in that list, which is how a Starlight upgrade surfaces. The policy goes in a response header, not a `<meta>` tag, because `frame-ancestors` is ignored in `<meta>`. Static assets get the same CSP and `nosniff` through `public/_headers`. Attachments get the stricter K10 policy instead.
 
 ## 9. Operations
 

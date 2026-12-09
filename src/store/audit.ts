@@ -36,7 +36,11 @@ export async function audit(actor: Reader, entry: AuditEntry): Promise<void> {
  * K12: a view of a top-level page is audited after the response, through
  * `ctx.waitUntil`. Lower levels write nothing, so ordinary reads stay cheap.
  */
-export function auditRead(reader: Reader, page: Page, topLevel: number): Promise<void> | undefined {
+export function auditRead(
+  reader: Reader,
+  page: Pick<Page, 'id' | 'revision_id' | 'level'>,
+  topLevel: number,
+): Promise<void> | undefined {
   if (page.level !== topLevel) return undefined;
   return audit(reader, {
     action: 'read',

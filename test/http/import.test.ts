@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { POST } from '../../src/plugin/routes/import';
 import { operatorAuthorised } from '../../src/store/import';
+import { listAudit } from '../../src/store/audit';
 import { getPage } from '../../src/store/pages';
 import { anonymousReader } from '../../src/store/types';
 import { operator, readerAt } from '../store/fixtures';
@@ -57,5 +58,23 @@ describe('operator import (K15)', () => {
 
     expect((await post([{ ...page, path: '/toohigh', level: 5 }], TOKEN)).response.status).toBe(400);
     expect(await getPage(operator(), '/toohigh')).toBeNull();
+  });
+
+  it('writes nothing when any entry of a batch is invalid (F3)', async () => {
+    const before = (await listAudit(operator(), 100)).length;
+    const batch = [
+      { ...page, path: '/atomic/ok' },
+      { ...page, path: '/atomic/big', body_md: '\u4e00'.repeat(400_000) },
+    ];
+    expect((await post(batch, TOKEN)).response.status).toBe(400);
+    expect(await getPage(operator(), '/atomic/ok')).toBeNull();
+    expect((await listAudit(operator(), 100)).length).toBe(before);
+  });
+
+  it('audits each imported page with its own id (F11)', async () => {
+    await post([{ ...page, path: '/audited' }], TOKEN);
+    const imported = await getPage(operator(), '/audited');
+    const row = (await listAudit(operator(), 100)).find((entry) => entry.action === 'operator_import' && entry.revision_id === imported!.revision_id);
+    expect(row).toMatchObject({ page_id: imported!.id, to_level: 2, from_level: null });
   });
 });
