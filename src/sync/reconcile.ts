@@ -22,10 +22,6 @@ export interface SyncEnv {
   GITHUB_APP_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
   GITHUB_INSTALLATION_ID?: string;
-  // The full Worker env carries bindings and vars beyond these three; accept it
-  // as a whole so `env: Env` is assignable (an all-optional interface is a
-  // "weak type", which TypeScript rejects otherwise).
-  [key: string]: unknown;
 }
 
 /** Null means "sync not configured": the cron logs and returns. */
