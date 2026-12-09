@@ -88,6 +88,19 @@ describe('bearer verification', () => {
     await expect(verify(token)).rejects.toThrow('bearer: client not allowed');
   });
 
+  it('resolveReader ignores a verifying bearer outside the API scope (K7, F1)', async () => {
+    const token = await idp.sign(claims());
+    const headers = { authorization: ['Bearer', token].join(' ') };
+    const ctx = { waitUntil() {} } as unknown as ExecutionContext;
+
+    // Control: the same token on an API path is an agent...
+    const api = await resolveReader(new Request('https://wiki.test/_strata/api/pages', { headers }), env, ctx);
+    expect(api.kind).toBe('agent');
+    // ...and on an editor path it is not: the reader comes from the cookie, so anonymous here.
+    const edit = await resolveReader(new Request('https://wiki.test/_strata/edit/write/x', { headers }), env, ctx);
+    expect(edit.kind).toBe('anonymous');
+  });
+
   it('resolveReader drops a bad bearer to anonymous instead of throwing', async () => {
     const token = await idp.sign(claims({ iss: 'https://evil.test' }));
     const reader = await resolveReader(request(token), env, { waitUntil() {} } as unknown as ExecutionContext);

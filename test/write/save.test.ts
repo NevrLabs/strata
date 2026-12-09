@@ -375,7 +375,7 @@ describe('save (§6, K9)', () => {
     expect(error.head?.body_md).toBe('first');
   });
 
-  it('writes no page row for a base against a missing path (K9, F7)', async () => {
+  it('answers 404 and writes no page for a base against a missing path (pre-check; the SQL guard is defence in depth, F7)', async () => {
     await seed();
     expect(
       (await failure(saveRevision(writer(1), { ...input('/no-page'), base_revision_id: 1 }))).status,

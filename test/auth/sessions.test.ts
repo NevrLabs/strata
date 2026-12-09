@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { resolveReader } from '../../src/auth';
+import { refreshNow, resolveReader } from '../../src/auth';
 import { seal } from '../../src/auth/cookies';
 import type { AuthEnv } from '../../src/auth/config';
 import { DAY, createSession } from '../../src/auth/sessions';
@@ -115,6 +115,28 @@ describe('refresh single-flight (K6)', () => {
     expect(idp.tokenCalls).toBe(1);
     expect(a.kind).toBe('user');
     expect(b.kind).toBe('user');
+  });
+
+  it('a forced refresh behind a held lock fails closed, even when the access token is live (§6, F9)', async () => {
+    const at = now();
+    const id = await createSession(env, {
+      sub: 'user-1',
+      clearance: 3,
+      perms: ['page:write', 'page:classify'],
+      refreshEnc: await seal(secret, { refresh_token: 'refresh-1', deadline: at + 90 * DAY }),
+      idTokenEnc: null,
+      accessExp: at + 300,
+      expiresAt: at + 10 * DAY,
+    });
+    // Another isolate is mid-refresh and never finishes: the row stays as it was.
+    [...fake.rows.values()][0].refresh_lock_until = at + 60;
+
+    // Without the `refreshEnc` comparison the waiter would return this live row as
+    // "fresh" and the level drop would pass on a stale clearance.
+    const reader = await refreshNow(withCookie(id), env);
+
+    expect(reader.kind).toBe('anonymous');
+    expect(idp.tokenCalls).toBe(0);
   });
 
   it('a refreshed ID token for a different sub is refused (session not hijacked)', async () => {
