@@ -5,7 +5,6 @@ import {
   byteLength,
   defaultTitle,
   globToRegExp,
-  hasPercentEscape,
   normalizePrefix,
   parseFrontmatter,
   resolveLevel,
@@ -91,11 +90,6 @@ async function applyFiles(source: PushOwner, data: { files?: unknown }): Promise
     const body = (file as { body?: unknown } | null)?.body;
     if (typeof path !== 'string' || path === '' || typeof body !== 'string') {
       errors.push({ path: String(path ?? ''), reason: 'not a { path, body } file' });
-      continue;
-    }
-    // Stored as typed but served decoded, such a page could never be opened (R-P7 m5).
-    if (hasPercentEscape(path)) {
-      errors.push({ path, reason: 'non-canonical path' });
       continue;
     }
     entries.push({ path, sha: await sha256Hex(body), body });

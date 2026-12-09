@@ -168,13 +168,13 @@ export function byteLength(value: string): number {
  * A path with a percent-escape (`docs/%2e%2e/x.md`, `caf%C3%A9.md`) survives
  * `canonicalPath` as typed, but every route decodes it before the lookup, so
  * the page could never be opened (R-P7 m5). Clients send file names as they are.
+ * A lone `%` (`100%.md`) encodes nothing and aliases nothing: it is a name.
  */
 export function hasPercentEscape(path: string): boolean {
   try {
     return decodeURIComponent(path) !== path;
   } catch {
-    // A lone `%`, as in `100%.md`: not a name a URL can carry.
-    return true;
+    return false;
   }
 }
 
@@ -197,6 +197,12 @@ export function selectFiles(
     if (!entry.path.endsWith('.md')) continue;
     if (!glob.test(entry.path)) continue;
     if (prefix !== '' && !entry.path.startsWith(prefix)) continue;
+    // Both paths that write pages pass here, push and pull: a percent-escaped
+    // name would be stored as typed and looked up decoded (R2-P7 N2).
+    if (hasPercentEscape(entry.path)) {
+      errors.push({ originPath: entry.path, reason: 'non-canonical path' });
+      continue;
+    }
     const rel = prefix === '' ? entry.path : entry.path.slice(prefix.length);
     if (rel === '') continue;
 

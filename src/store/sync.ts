@@ -284,6 +284,8 @@ export class PushSourceConflict extends Error {}
  * of inserted (R-P7 M3), so a rotated token keeps its pages: pages belong to
  * the source id, and a new row would make all of them foreign (K14). The write
  * and its audit row commit together (K12), so a token is never minted unaudited.
+ * On a rotation, a `glob` or `allow_empty` the call leaves out keeps its stored
+ * value (R2-P7 N6).
  */
 export async function createPushSource(
   reader: Reader,
@@ -292,8 +294,8 @@ export async function createPushSource(
   const token = randomToken();
   const hash = await sha256Hex(token);
   const pathPrefix = input.path_prefix ?? '';
-  const glob = input.glob ?? '**/*.md';
-  const allowEmpty = input.allow_empty ? 1 : 0;
+  const glob = input.glob ?? null;
+  const allowEmpty = input.allow_empty === undefined ? null : input.allow_empty ? 1 : 0;
 
   const live = await env.DB.prepare(
     `SELECT id FROM sync_sources WHERE branch IS NULL AND repo = ? AND path_prefix = ? AND push_token_hash IS NOT NULL`,
@@ -308,27 +310,36 @@ export async function createPushSource(
   )
     .bind(input.name, pathPrefix)
     .first<{ id: number }>();
-  const audit = (action: 'sync_source_create' | 'sync_source_rotate'): D1PreparedStatement =>
-    auditStatement(reader, { action, detail: { repo: input.name, path_prefix: pathPrefix } });
+  const actor = reader.sub ?? 'operator';
 
   let written: D1Result;
   try {
     // `push_token_hash IS NULL` on the update: a live source is never re-keyed silently.
-    [written] =
+    // The rotate's audit row goes first, under the same guard as its update, so a
+    // rotate that matches nothing records nothing either (R2-P7 N3).
+    const results =
       revoked === null
         ? await env.DB.batch([
             env.DB.prepare(
-              `INSERT INTO sync_sources (repo, branch, glob, path_prefix, push_token_hash, allow_empty) VALUES (?, NULL, ?, ?, ?, ?)`,
+              `INSERT INTO sync_sources (repo, branch, glob, path_prefix, push_token_hash, allow_empty)
+               VALUES (?, NULL, COALESCE(?, '**/*.md'), ?, ?, COALESCE(?, 0))`,
             ).bind(input.name, glob, pathPrefix, hash, allowEmpty),
-            audit('sync_source_create'),
+            auditStatement(reader, { action: 'sync_source_create', detail: { repo: input.name, path_prefix: pathPrefix } }),
           ])
         : await env.DB.batch([
             env.DB.prepare(
-              `UPDATE sync_sources SET push_token_hash = ?, glob = ?, allow_empty = ?
+              `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+               SELECT ?, 'sync_source_rotate', NULL, NULL, NULL, NULL, ?
+               FROM sync_sources WHERE id = ? AND branch IS NULL AND push_token_hash IS NULL`,
+            ).bind(actor, JSON.stringify({ repo: input.name, id: revoked.id, path_prefix: pathPrefix }), revoked.id),
+            env.DB.prepare(
+              `UPDATE sync_sources
+               SET push_token_hash = ?, glob = COALESCE(?, glob), allow_empty = COALESCE(?, allow_empty)
                WHERE id = ? AND branch IS NULL AND push_token_hash IS NULL`,
             ).bind(hash, glob, allowEmpty, revoked.id),
-            audit('sync_source_rotate'),
           ]);
+    // The statement that wrote the source: the insert, or the rotate's update (its audit row is first).
+    written = results[revoked === null ? 0 : 1];
   } catch (error) {
     // Two creates raced past the check above: the unique index kept one.
     if (revoked === null && error instanceof Error && /UNIQUE constraint/.test(error.message)) {
@@ -337,7 +348,7 @@ export async function createPushSource(
     throw error;
   }
   // A rotate that raced another create stored nothing: this token was never the source's.
-  if (revoked !== null && written.meta.changes === 0) throw new PushSourceConflict();
+  if (revoked !== null && (written.meta.changes ?? 0) === 0) throw new PushSourceConflict();
   return { id: revoked?.id ?? (written.meta.last_row_id as number), token, rotated: revoked !== null };
 }
 
@@ -368,11 +379,17 @@ export async function revokePushSource(reader: Reader, id: number): Promise<bool
     .bind(id)
     .first<{ repo: string }>();
   if (row === null) return false;
+  // The audit row goes first, under the update's own guard: a revoke that
+  // matches nothing (another revoke got there first) records nothing (R2-P7 N3).
   await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+       SELECT ?, 'sync_source_revoke', NULL, NULL, NULL, NULL, ?
+       FROM sync_sources WHERE id = ? AND branch IS NULL AND push_token_hash IS NOT NULL`,
+    ).bind(reader.sub ?? 'operator', JSON.stringify({ id, repo: row.repo }), id),
     env.DB.prepare(
       `UPDATE sync_sources SET push_token_hash = NULL WHERE id = ? AND branch IS NULL AND push_token_hash IS NOT NULL`,
     ).bind(id),
-    auditStatement(reader, { action: 'sync_source_revoke', detail: { id, repo: row.repo } }),
   ]);
   return true;
 }

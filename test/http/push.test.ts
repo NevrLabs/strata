@@ -235,14 +235,22 @@ describe('push sync (P7)', () => {
     const { token } = await createSource('shape-owner');
     await pushFiles(token, [{ path: 'docs/shape.md', body: 'shape body' }]);
 
-    expect((await push(undefined, token, {}, '{not json')).response.status).toBe(400);
+    // The reason is part of the contract: the client prints it.
+    expect(await (await push(undefined, token, {}, '{not json')).response.json()).toEqual({
+      error: 'expected a JSON body',
+    });
     // JSON, but not the object the route reads.
-    expect((await push(undefined, token, {}, 'null')).response.status).toBe(400);
+    expect(await (await push(undefined, token, {}, 'null')).response.json()).toEqual({
+      error: 'expected a JSON object',
+    });
 
     // A partial listing must never archive (K14): a `paths` that is not a list of strings is one.
     for (const paths of ['x', ['/shape', 7], null]) {
       expect((await push({ head: 'head-sha', done: true, paths }, token)).response.status).toBe(400);
     }
+    expect(await (await push({ head: 'head-sha', done: true, paths: 'x' }, token)).response.json()).toEqual({
+      error: 'paths must be a list of page paths',
+    });
     expect(await getPage(operator(), '/shape')).not.toBeNull();
   });
 
@@ -269,31 +277,33 @@ describe('push sync (P7)', () => {
       { path: 'docs/100%.md', body: 'x' },
     ]);
     const result = (await response.json()) as { applied: number; errors: { path: string; reason: string }[] };
-    expect(result.applied).toBe(0);
-    expect(result.errors.map((error) => error.path).sort()).toEqual(
+    // A lone percent is a name (`100%.md`), not an escape: that file syncs (R2-P7 N2).
+    expect(result.applied).toBe(1);
+    expect(result.errors.map((error) => `${error.path}: ${error.reason}`).sort()).toEqual(
       [
-        'docs/../escape.md',
-        'docs/100%.md',
-        'docs/back\\slash.md',
-        'docs/bad-level.md',
-        'docs/caf%C3%A9.md',
-        'docs/%2e%2e/encoded.md',
+        'docs/../escape.md: non-canonical path',
+        'docs/back\\slash.md: non-canonical path',
+        'docs/%2e%2e/encoded.md: non-canonical path',
+        'docs/bad-level.md: invalid level',
+        'docs/caf%C3%A9.md: non-canonical path',
       ].sort(),
     );
-    expect(result.errors.every((error) => error.reason === 'non-canonical path' || error.path === 'docs/bad-level.md')).toBe(true);
     expect((await auditFor('bad-owner', 'sync_error')).map((row) => detail(row).reason)).toEqual(['invalid level']);
-    for (const path of ['/escape', '/encoded', '/caf%C3%A9', '/100%', '/back\\slash', '/bad-level']) {
+    for (const path of ['/escape', '/encoded', '/caf%C3%A9', '/back\\slash', '/bad-level']) {
       expect(await getPage(operator(), path)).toBeNull();
     }
+    expect(await getPage(operator(), '/100%')).not.toBeNull();
   });
 
   it('audits create and revoke, refuses a live duplicate with 409, and rotates a revoked source on the same id', async () => {
-    const first = await createSource('rotate-owner');
+    const first = await createSource('rotate-owner', 'docs/', { allowEmpty: true });
     expect(first.status).toBe(201);
     await pushFiles(first.token, [{ path: 'docs/rotate.md', body: 'rotate body' }]);
 
     // One live source per name and prefix (R-P7 m2): the second is a conflict, not a twin.
     expect((await createRaw({ name: 'rotate-owner', path_prefix: 'docs/' })).status).toBe(409);
+    // The prefix is compared as the reads use it: `docs` and `docs/` are one source (R2-P7 N1).
+    expect((await createRaw({ name: 'rotate-owner', path_prefix: 'docs' })).status).toBe(409);
     expect(await auditFor('rotate-owner', 'sync_source_create')).toHaveLength(1);
 
     expect((await revoke(first.id)).status).toBe(200);
@@ -310,14 +320,16 @@ describe('push sync (P7)', () => {
     expect(await getPage(operator(), '/rotate')).toMatchObject({ body_md: 'rotated body' });
     expect(await auditFor('rotate-owner', 'sync_source_rotate')).toHaveLength(1);
     expect(await auditFor('rotate-owner', 'sync_conflict')).toHaveLength(0);
+    // A rotation keeps what the call left out: the operator's empty-tree switch (R2-P7 N6).
+    expect((await finish(second.token, [], true)).status).toBe(200);
   });
 
   it('refuses a name over 100 characters and an allow_empty that is not a boolean', async () => {
     expect((await createRaw({ name: 'x'.repeat(101) })).status).toBe(400);
     expect((await createRaw({ name: 'flag-owner', allow_empty: 'yes' })).status).toBe(400);
     expect((await createRaw(null)).status).toBe(400);
-    const list = await (await listSources()).text();
-    expect(list).not.toContain('flag-owner');
+    // The refused request left nothing behind: the name still creates a new source.
+    expect((await createSource('flag-owner')).status).toBe(201);
   });
 
   it('archives everything on an empty tree only when the operator allowed it on the source', async () => {

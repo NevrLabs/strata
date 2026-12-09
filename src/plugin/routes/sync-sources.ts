@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro';
 
 import { operatorAuthorised, operatorReader } from '../../store/import';
 import { createPushSource, listPushSources, PushSourceConflict, revokePushSource } from '../../store/sync';
+import { normalizePrefix } from '../../sync/reconcile';
 import { jsonResponse, jsonNotFound, parseId } from '../http';
 
 /**
@@ -37,10 +38,12 @@ export const POST: APIRoute = async ({ request, rewrite }) => {
   }
 
   try {
+    // Stored as the reads use it: `docs` and `docs/` are one prefix, so they are
+    // one source, not two live ones over the same pages (R2-P7 N1).
     const created = await createPushSource(operatorReader(), {
       name: body.name.trim(),
       glob: body.glob,
-      path_prefix: body.path_prefix,
+      path_prefix: normalizePrefix(body.path_prefix ?? ''),
       allow_empty: body.allow_empty,
     });
     // The token is returned once; only its hash is stored. A source created

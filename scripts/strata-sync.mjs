@@ -90,7 +90,10 @@ const reason = async (response) => {
 
 let failed = false;
 let chunk = [];
-let bytes = 0;
+// The body is `{ head, files: [...] }`: the count includes that envelope, or a
+// chunk can land just over the server's limit (R2-P7 N4).
+const ENVELOPE = Buffer.byteLength(JSON.stringify({ head, files: [] }));
+let bytes = ENVELOPE;
 
 const send = async () => {
   const response = await post({ head, files: chunk });
@@ -108,7 +111,7 @@ const send = async () => {
     for (const error of result.errors) console.error(`strata-sync: ${error.path}: ${error.reason}`);
   }
   chunk = [];
-  bytes = 0;
+  bytes = ENVELOPE;
 };
 
 for (const rel of files) {

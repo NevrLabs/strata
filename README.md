@@ -27,7 +27,7 @@ jobs:
 
 Create the source once with the operator token: `POST /_strata/admin/sync-sources` with `{ "name": "acme", "path_prefix": "docs/" }`. Store the returned token as the repo secret `STRATA_SYNC_TOKEN`. It is shown once; only its hash is kept. `STRATA_URL` is the wiki's origin. A file without a `level:` in its frontmatter publishes at the top level, so only top-clearance readers see it.
 
-To rotate a token, revoke the source (`DELETE /_strata/admin/sync-sources/<id>`) and create it again with the same name and prefix. It keeps its id, so its pages stay its own. A second live source with the same name and prefix is refused with a 409.
+To rotate a token, revoke the source (`DELETE /_strata/admin/sync-sources/<id>`) and create it again with the same name and prefix. It keeps its id, so its pages stay its own, and it keeps its `glob` and `allow_empty` unless you send new ones. A second live source with the same name and prefix is refused with a 409.
 
 An empty directory would archive every page of the source. The run fails on it unless the source was created with `"allow_empty": true`.
 
