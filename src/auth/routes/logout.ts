@@ -32,7 +32,7 @@ export const POST: APIRoute = async ({ request }) => {
     }
   }
 
-  const headers = new Headers();
+  const headers = new Headers({ 'content-type': 'text/html; charset=utf-8' });
   headers.append('set-cookie', clearCookie(SESSION_COOKIE));
 
   let location = '/';
@@ -50,6 +50,16 @@ export const POST: APIRoute = async ({ request }) => {
     }
   }
 
-  headers.set('location', location);
-  return new Response(null, { status: 302, headers });
+  // A 302 here would be blocked by the page's `form-action 'self'` once it
+  // points at the IdP, leaving the IdP session alive (R-P5A M2). A new document
+  // that hands off by meta refresh is not bound by the form's CSP, and needs no
+  // script, so the §8 hash list is unchanged.
+  const safe = escapeHtml(location);
+  return new Response(
+    `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${safe}"><title>Signing out</title><p><a href="${safe}">Continue signing out</a></p>`,
+    { status: 200, headers },
+  );
 };
+
+const escapeHtml = (value: string): string =>
+  value.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);

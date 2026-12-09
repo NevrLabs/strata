@@ -151,6 +151,15 @@ describe('save (§6, K9)', () => {
     expect((results.find((result) => result.status === 'rejected') as PromiseRejectedResult).reason.status).toBe(409);
   });
 
+  it('refuses a level above the install top, even for a classifier at the top (R-P5A M3)', async () => {
+    await seed();
+    const top: Reader = { kind: 'user', sub: 'classifier', clearance: 99, perms: ['page:write', 'page:classify'] };
+    const error = await failure(save(top, { base_revision_id: await head(top), level: 5 }));
+
+    expect(error.status).toBe(400);
+    expect((await editorTarget(top, '/public'))?.level).toBe(1);
+  });
+
   it('refuses a level above the writer’s clearance (§6)', async () => {
     await seed();
     const error = await failure(save(writer(2), { base_revision_id: await head(writer(2)), level: 3 }));

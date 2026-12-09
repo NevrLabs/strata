@@ -104,6 +104,11 @@ if ! grep -q '/docs/secret' public.html; then
 else
   bad "the sidebar lists the level-4 page"
 fi
+if grep -q 'href="/_strata/login' public.html; then
+  ok "the header shows a sign-in link for anonymous readers"
+else
+  bad "the header has no sign-in link (the SocialIcons override is not rendered)"
+fi
 
 hits=$(curl -s "$BASE/_strata/search?q=needle")
 if echo "$hits" | grep -q '"path":"/public"' && ! echo "$hits" | grep -q '"path":"/secret"' &&
@@ -197,6 +202,17 @@ code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/_strata/login")
 [ "$code" != 404 ] && ok "/_strata/login is routed ($code)" || bad "/_strata/login is not routed"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/_strata/logout")
 [ "$code" = 403 ] && ok "/_strata/logout refuses a cross-origin POST (K8)" || bad "/_strata/logout answered $code"
+# A same-origin sign-out hands off by meta refresh, not a 302 that the page's
+# `form-action 'self'` would block on its way to the IdP (R-P5A M2).
+out=$(curl -s -i -X POST -H "Origin: $BASE" "$BASE/_strata/logout")
+if echo "$out" | head -1 | grep -q ' 200' && echo "$out" | grep -qi 'http-equiv="refresh"' && ! echo "$out" | grep -qi '^location:'; then
+  ok "/_strata/logout hands off by meta refresh (no 302)"
+else
+  bad "/_strata/logout did not answer with the refresh hand-off"
+fi
+# Same-site form POSTs keep their Origin only under a referrer policy that allows it (R-P5A M1).
+policy=$(curl -s -D - -o /dev/null "$BASE/docs/" | tr -d '\r' | awk -F': ' 'tolower($1)=="referrer-policy"{print $2}')
+[ "$policy" = same-origin ] && ok "Referrer-Policy is same-origin" || bad "Referrer-Policy is '$policy'"
 
 # --- P3 wiring: the editor, its endpoints and its script are routed ----------
 # The editor needs page:write, so it is Strata's one 404 for this anonymous run.

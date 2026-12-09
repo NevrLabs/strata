@@ -3,8 +3,11 @@ import type { APIRoute } from 'astro';
 import { readAttachment } from '../../store/attachments';
 import { parseId } from '../http';
 
-/** K10: these types may render inline; everything else is a download. */
-const INLINE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf']);
+/**
+ * K10: these types may render inline; everything else, pdf included, is a
+ * download (F14: Chromium will not run its PDF viewer under `CSP: sandbox`).
+ */
+const INLINE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
 /** ASCII fallback plus RFC 5987 `filename*`, so a non-Latin-1 key never makes `Headers` throw. */
 const filename = (key: string): string => {

@@ -3,7 +3,11 @@
  * role maps to a clearance level and/or permissions. The claim value may be a
  * string, an array of strings, or an object whose keys are the role names
  * (Zitadel's role claim is that object shape). No second mapping engine.
+ *
+ * The install's ladder (`strata({ levels })`) is the only top: a mapping that
+ * names a higher level is clamped to it (R-P5A M3).
  */
+import { TOP_LEVEL } from '../levels';
 
 export interface ClaimMapping {
   claim: string;
@@ -40,21 +44,15 @@ export function mapClearance(claims: Record<string, unknown>, mapping: ClaimMapp
     if (typeof level === 'number' && level > clearance) clearance = level;
     for (const perm of mapping.perms[value] ?? []) perms.add(perm);
   }
-  return { clearance, perms: [...perms] };
-}
-
-/** The install's top level, read from the mapping that defines the levels. */
-export function topLevel(mapping: ClaimMapping): number {
-  return Math.max(1, ...Object.values(mapping.levels));
+  return { clearance: Math.min(clearance, TOP_LEVEL), perms: [...perms] };
 }
 
 /**
- * An agent sees at most one level below the top (design §5). Derived from the
- * mapping's own levels, so it is a constant per install, never per request.
+ * An agent sees at most one level below the install's top (design §5): a
+ * constant per install, never per request.
  */
-export function agentClearance(clearance: number, mapping: ClaimMapping): number {
-  const top = topLevel(mapping);
-  return Math.min(clearance, top > 2 ? top - 1 : 1);
+export function agentClearance(clearance: number): number {
+  return Math.min(clearance, TOP_LEVEL > 2 ? TOP_LEVEL - 1 : 1);
 }
 
 /** Zitadel: roles arrive in `urn:zitadel:iam:org:project:roles`. */
