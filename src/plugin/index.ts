@@ -1,11 +1,15 @@
 import type { StarlightPlugin } from '@astrojs/starlight/types';
 
 import { authRoutes } from '../auth/routes';
+import { configPlugin } from './config';
 
 export interface StrataOptions {
   /** Ordered classification labels; the first is public. 1–9 entries. */
   levels?: string[];
 }
+
+/** The default ladder; `src/levels.ts` always reads what the plugin resolved. */
+const DEFAULT_LEVELS = ['Public', 'Internal', 'Confidential', 'Restricted'];
 
 const ROUTES = new URL('./routes/', import.meta.url);
 
@@ -17,7 +21,7 @@ const route = (file: string) => new URL(file, ROUTES).pathname;
  * The page route lives under /docs/ because Starlight always injects its own
  * `[...slug]` and an identical pattern would lose the tie. See docs/decisions/0001-routing.md.
  */
-export function strata({ levels = ['Public', 'Internal', 'Confidential', 'Restricted'] }: StrataOptions = {}): StarlightPlugin {
+export function strata({ levels = DEFAULT_LEVELS }: StrataOptions = {}): StarlightPlugin {
   if (levels.length < 1 || levels.length > 9) {
     throw new Error('strata: `levels` must have 1–9 labels');
   }
@@ -25,7 +29,9 @@ export function strata({ levels = ['Public', 'Internal', 'Confidential', 'Restri
   return {
     name: 'strata',
     hooks: {
-      'config:setup'({ addIntegration, config, logger }) {
+      'config:setup'({ addIntegration, config, logger, updateConfig }) {
+        // F13: the one ladder the runtime sees is this list, as a virtual module.
+        updateConfig({ vite: { plugins: [configPlugin(levels)] } });
         if (config.prerender !== false) {
           logger.warn('Strata needs `prerender: false` in the Starlight config.');
         }

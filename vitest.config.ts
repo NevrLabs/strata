@@ -1,12 +1,19 @@
 import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 
+import { configPlugin } from './src/plugin/config';
+
+/** The ladder the test install runs with; the fixtures' `TOP` comes from it. */
+const LEVELS = ['Public', 'Internal', 'Confidential', 'Restricted'];
+
 /**
  * Tests run inside the Workers runtime (real D1, real R2) so `src/store/` can
  * keep using `env` from `cloudflare:workers` exactly as it does in production.
  */
 export default defineConfig({
   plugins: [
+    // The same virtual module the plugin registers, so `src/levels.ts` resolves.
+    configPlugin(LEVELS),
     cloudflareTest(async () => ({
       miniflare: {
         compatibilityDate: '2026-12-01',
