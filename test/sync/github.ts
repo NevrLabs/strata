@@ -31,8 +31,8 @@ export function githubMock(repo: string, files: MockFile[] = [], headSha = 'head
   // A path-like blob SHA would leak slashes into the blob URL; keep it URL-safe.
   const blobSha = (path: string): string => `blob-${path.replace(/\//g, '-')}`;
 
-  const handler: typeof fetch = async (input) => {
-    const request = input instanceof Request ? input : new Request(String(input));
+  const handler: typeof fetch = async (input, init) => {
+    const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init);
     const url = new URL(request.url);
     const path = url.pathname;
 
