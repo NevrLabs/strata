@@ -4,6 +4,8 @@
 declare namespace App {
   interface Locals {
     reader: import('./store/types').Reader;
+    /** Set by the one 404 renderer: this page is a not-found, rewritten or served directly. */
+    notFound?: boolean;
     /**
      * §6: the forced IdP re-check before a level drop. The middleware closes
      * over the env (K1), so routes get the capability, never the secrets.

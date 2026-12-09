@@ -91,6 +91,12 @@ if [ "$code" = 404 ] && grep -q 'Not found' body404.html; then
 else
   bad "unknown path returned $code without Strata's 404 page"
 fi
+# A 404 served directly (no rewrite) must not reflect the requested path either (K2, R-P6 m1).
+if grep -q 'href="/_strata/login"' body404.html && ! grep -q 'no-such-page' body404.html; then
+  ok "the directly served 404 carries no next and does not name the requested path"
+else
+  bad "the directly served 404 carries a next, or names the requested path"
+fi
 
 # --- K3: links, sidebar and search never expose a hidden page -------------------
 curl -s "$BASE/docs/public" -o public.html

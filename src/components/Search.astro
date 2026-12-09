@@ -53,12 +53,14 @@
       let timer: ReturnType<typeof setTimeout> | undefined;
       const run = async (): Promise<void> => {
         const query = input.value.trim();
-        const mine = ++seq;
+        const mine = seq;
         if (!query) return;
 
         const response = await fetch('/_strata/search?q=' + encodeURIComponent(query));
         const hits = (await response.json()) as Hit[];
+        // A keystroke since this request started wins: its query is newer (R-P6 M1).
         if (mine !== seq) return;
+        list.replaceChildren();
 
         for (const hit of hits) {
           const item = document.createElement('li');
@@ -76,8 +78,10 @@
         }
       };
       // One request per pause in typing, not one per keystroke: every hit at the
-      // top level is an audited read (K12).
+      // top level is an audited read (K12). Each keystroke also invalidates any
+      // request in flight, so its hits can never land under a newer query.
       input.addEventListener('input', () => {
+        seq += 1;
         list.replaceChildren();
         clearTimeout(timer);
         timer = setTimeout(run, 250);

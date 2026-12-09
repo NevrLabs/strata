@@ -34,8 +34,9 @@ describe('search read audit (N7, K12)', () => {
 
     // The row says it was a search snippet, so it can be told from a page view
     // (R-P5A m4).
+    // The log is newest first.
     const rows = await listAudit(operator(), 100);
-    expect(JSON.parse(rows.filter((row) => row.action === 'read').at(-1)!.detail_json!)).toEqual({
+    expect(JSON.parse(rows.filter((row) => row.action === 'read')[0]!.detail_json!)).toEqual({
       kind: 'user',
       via: 'search',
     });

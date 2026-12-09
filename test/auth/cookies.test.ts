@@ -93,6 +93,11 @@ describe('nextTarget', () => {
     expect(at('https://wiki.test/_strata/login', 'not a url')).toBe('/');
     expect(at('https://wiki.test/_strata/login')).toBe('/');
   });
+
+  it('passes the Referer path through safeNext, so a protocol-relative path cannot leave the origin (R-P6 m5)', () => {
+    expect(at('https://wiki.test/_strata/login', 'https://wiki.test//evil.test')).toBe('/');
+    expect(at('https://wiki.test/_strata/login', 'https://wiki.test/\\evil.test')).toBe('/');
+  });
 });
 
 describe('tx cookie sealing', () => {

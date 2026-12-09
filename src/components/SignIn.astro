@@ -9,22 +9,11 @@
  * subject).
  */
 const reader = Astro.locals.reader;
-// On a rewritten page (the one 404, for a hidden or missing page) `Astro.url` is
-// the rewrite target, so no `next` is sent: the login route then returns the
-// reader to the page they asked for via the Referer. The requested path is never
-// reflected into the 404 body, so hidden and missing stay byte-identical (K2).
-// Astro normalises `originPathname` with a trailing slash and leaves `url` as
-// typed, and `url` arrives percent-decoded, so compare both decoded, without
-// trailing slashes.
-const norm = (path: string): string => {
-  try {
-    path = decodeURIComponent(path);
-  } catch {
-    // A literal percent sign: compare as typed.
-  }
-  return path.replace(/\/+$/, '') || '/';
-};
-const next = norm(Astro.url.pathname) === norm(Astro.originPathname) ? `?next=${encodeURIComponent(Astro.url.pathname)}` : '';
+// The 404 page carries no `next`, whether it was rewritten to or served
+// directly: the login route then returns the reader to the page they asked for
+// via the Referer. The requested path is therefore never reflected into a 404
+// body, so hidden and missing pages stay byte-identical (K2).
+const next = Astro.locals.notFound ? '' : `?next=${encodeURIComponent(Astro.url.pathname)}`;
 ---
 
 {reader.kind === 'anonymous' ? (

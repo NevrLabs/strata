@@ -188,6 +188,16 @@ describe('agent search (N5)', () => {
 
     expect(await json<unknown[]>(await search('wombat', agentAt(TOP)))).toHaveLength(1);
     expect(await reads()).toBe(before + 1);
+
+    // The row says it was a search snippet, and a page view through the same API
+    // does not (R-P6 m4).
+    // The log is newest first.
+    const newestRead = async (): Promise<unknown> =>
+      JSON.parse((await listAudit(operator(), 100)).filter((row) => row.action === 'read')[0]!.detail_json!);
+    expect(await newestRead()).toEqual({ kind: 'agent', via: 'search' });
+    expect((await call('pages/secret', agentAt(TOP))).status).toBe(200);
+    expect(await newestRead()).toEqual({ kind: 'agent' });
+
     expect(await json<unknown[]>(await search('wombat', agentAt(TOP - 1)))).toEqual([]);
     expect(await reads()).toBe(before + 1);
   });

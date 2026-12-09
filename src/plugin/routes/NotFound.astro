@@ -5,6 +5,8 @@ import { listPages } from '../../store/pages';
 import { buildSidebar } from '../../store/sidebar';
 
 Astro.response.status = 404;
+// The header's sign-in link carries no `next` on a not-found page (K2).
+Astro.locals.notFound = true;
 
 const sidebar = buildSidebar(await listPages(Astro.locals.reader));
 ---
