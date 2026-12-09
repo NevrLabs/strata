@@ -74,7 +74,6 @@ export const POST: APIRoute = async ({ request, params, locals }) => {
           path,
           revision_id: revisionId,
           base_published_revision_id: id(body.base_published_revision_id),
-          order: id(body.order),
         }),
       );
     }
