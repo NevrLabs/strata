@@ -389,11 +389,25 @@ describe('push sync (P7)', () => {
     expect(await getPage(operator(), '/docs/vocab')).not.toBeNull();
 
     // A source with a prefix, called without it: every file was refused, so the
-    // listing describes a run that did not land. It must not archive the pages.
+    // listing names no page of the source. For the pages that is an empty
+    // folder, and it needs the same allowance.
     const prefixed = await createSource('wipe-owner', 'acme/');
     await pushFiles(prefixed.token, [{ path: 'acme/wipe.md', body: 'wipe body' }]);
     expect((await finish(prefixed.token, ['wipe.md'])).status).toBe(400);
     expect(await getPage(operator(), '/acme/wipe')).not.toBeNull();
+  });
+
+  it('still finishes a listing that repeats files the source refused, as long as it names the pages', async () => {
+    const created = (await (await createRaw({ name: 'glob-owner', glob: 'docs/**' })).json()) as { token: string };
+    const { response } = await pushFiles(created.token, [
+      { path: 'docs/g.md', body: 'g body' },
+      { path: 'other/h.md', body: 'h body' },
+    ]);
+    expect((await response.json()).errors).toEqual([{ path: 'other/h.md', reason: 'outside this source' }]);
+
+    // The client lists everything it collected, the refused file included.
+    expect(await (await finish(created.token, ['docs/g.md', 'other/h.md'])).json()).toEqual({ archived: 0, remaining: 0 });
+    expect(await getPage(operator(), '/docs/g')).not.toBeNull();
   });
 
   it('matches a listing by the page its path names, so one file spelled two ways is one page (R-P9 M1)', async () => {

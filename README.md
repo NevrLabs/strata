@@ -31,7 +31,7 @@ Create the source once with the operator token: `POST /_strata/admin/sync-source
 
 A file without a `level:` in its frontmatter publishes at the top level, so only top-clearance readers see it.
 
-A run ends by sending the full list of the files it pushed, as it pushed them. The wiki works out each listed file's page with the push's own rule and archives the source's pages at any other path. A listing that names a file the source would have refused on a push is rejected and archives nothing.
+A run ends by sending the full list of the files it pushed, as it pushed them. The wiki works out each listed file's page with the push's own rule and archives the source's pages at any other path. Archiving every page of the source needs the operator's allowance, however the listing gets there: an empty folder, or a listing that names none of the source's pages (a caller that forgot the source's prefix, say), is rejected and archives nothing.
 
 A source that pushed under an earlier version, which removed the prefix, keeps its old pages at the root until its next run. That run archives them once the same file arrives under its full path.
 

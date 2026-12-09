@@ -82,10 +82,7 @@ interface PushEntry {
 const isPushedPath = (path: unknown): path is string =>
   typeof path === 'string' && path.length > 3 && path.endsWith('.md');
 
-/**
- * What a push to this source may carry: a Markdown file under its glob and,
- * when it has one, its prefix. The finish listing is held to the same rule.
- */
+/** What a push to this source may carry: a Markdown file under its glob and, when it has one, its prefix. */
 const acceptsPath = (source: PushOwner, path: string): boolean => {
   const prefix = normalizePrefix(source.path_prefix);
   return path.endsWith('.md') && globToRegExp(source.glob).test(path) && (prefix === '' || path.startsWith(prefix));
@@ -214,14 +211,6 @@ async function finish(
     );
   }
 
-  // The listing is held to the rule the push applied. A path this source would
-  // have refused was never written, so a listing that holds one describes a
-  // run that did not land (a caller that forgot the source's prefix, say) and
-  // must not archive anything (R-P9 M2).
-  if ((paths as string[]).some((path) => !acceptsPath(source, path))) {
-    return jsonResponse({ error: 'the paths list names a file this source does not accept; nothing was archived' }, 400);
-  }
-
   const pages = await listRepoPages(source.id);
   // A page stays when its path is the one the rule derives from a listed file.
   // Deriving it here, with the push's own rule, is what lets the client send
@@ -230,7 +219,18 @@ async function finish(
   // archived it. It also archives a page left where an earlier rule put it
   // (R-P9 M1, M2).
   const kept = new Set((paths as string[]).map((path) => canonicalPath(pagePathFromRel(path))));
-  const leaving = pages.filter((page) => page.status !== 'archived' && !kept.has(page.path));
+  const live = pages.filter((page) => page.status !== 'archived');
+  const leaving = live.filter((page) => !kept.has(page.path));
+  // Emptying the source is the operator's call, however the listing gets there
+  // (R-P9 M2). A caller that forgot the source's prefix had every file refused,
+  // so its listing names no page of the source: for the pages that is the same
+  // event as an empty folder, and it needs the same allowance.
+  if (live.length > 0 && leaving.length === live.length && !(source.allow_empty === 1 && data.allowEmpty === true)) {
+    return jsonResponse(
+      { error: 'this paths list would archive every page of the source, because it names none of them; nothing was archived' },
+      400,
+    );
+  }
   const batch = leaving.slice(0, MAX_SYNC_BATCH);
   await archiveRepoPages(systemReader, batch, source);
   const remaining = leaving.length - batch.length;
