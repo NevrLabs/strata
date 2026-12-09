@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers';
 
+import { randomToken, sha256Hex } from '../auth/cookies';
 import { TOP_LEVEL } from '../levels';
 import { auditStatement } from './audit';
 import type { Reader } from './types';
@@ -53,7 +54,7 @@ export interface RepoPage {
 
 /** What a synced file becomes. `path` is canonical, `originPath` is the repo path. */
 export interface UpsertRepoPage {
-  source: SyncSource;
+  source: SyncOwner;
   path: string;
   originPath: string;
   blobSha: string;
@@ -73,14 +74,18 @@ export interface UpsertRepoPage {
  */
 const OWNED = `p.path = ? AND p.source = 'repo' AND p.sync_source_id = ? AND p.origin_blob_sha = ?`;
 
+/** What a write needs of its source; push and pull sources both qualify. */
+export type SyncOwner = Pick<SyncSource, 'id' | 'repo'>;
+
 /**
  * The sources the cron reconciles, least recently run first, so a source that
- * ate the budget (R2-P4 N3) goes behind the ones it starved.
+ * ate the budget (R2-P4 N3) goes behind the ones it starved. A push source
+ * (P7) has no repo for the cron to read and is never listed here.
  */
 export async function listSyncSources(): Promise<SyncSource[]> {
   const { results } = await env.DB.prepare(
     `SELECT id, repo, branch, glob, path_prefix, last_applied_sha, cursor
-     FROM sync_sources ORDER BY last_run_seq, id`,
+     FROM sync_sources WHERE branch IS NOT NULL ORDER BY last_run_seq, id`,
   ).all<SyncSource>();
   return results;
 }
@@ -204,7 +209,7 @@ export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Pro
  * gets neither the archive nor an audit row (R2-P4 N1, N2). The pair stays in
  * one batch (an even chunk size keeps it so).
  */
-export async function archiveRepoPages(reader: Reader, pages: readonly RepoPage[], source: SyncSource): Promise<void> {
+export async function archiveRepoPages(reader: Reader, pages: readonly RepoPage[], source: SyncOwner): Promise<void> {
   const guard = `id = ? AND source = 'repo' AND sync_source_id = ? AND origin_path = ? AND status <> 'archived'`;
   await batched(
     pages.flatMap((page) => {
@@ -241,8 +246,161 @@ export type SyncAuditRow =
   | { action: 'sync_error'; originPath: string; reason: string };
 
 /** A run's refusals, in batches of at most 50 statements. */
-export async function auditSyncRows(reader: Reader, source: SyncSource, rows: readonly SyncAuditRow[]): Promise<void> {
+export async function auditSyncRows(reader: Reader, source: SyncOwner, rows: readonly SyncAuditRow[]): Promise<void> {
   await batched(
     rows.map(({ action, ...detail }) => auditStatement(reader, { action, detail: { repo: source.repo, ...detail } })),
   );
+}
+
+/** One push source (P7), as the operator routes see it: no hash, no branch. */
+export interface PushSource {
+  id: number;
+  /** The operator's label; for a pull source this column is the repo. */
+  name: string;
+  glob: string;
+  path_prefix: string;
+  /** True once the token is revoked. The source's pages remain. */
+  revoked: boolean;
+  /** The operator allowed an empty tree: an empty push archives every page of the source (R-P7 M4). */
+  allow_empty: boolean;
+}
+
+/** A push source as the push route sees it. */
+export interface PushOwner extends SyncOwner {
+  glob: string;
+  path_prefix: string;
+  allow_empty: number;
+}
+
+/** A second live source with the same name and prefix (R-P7 m2). */
+export class PushSourceConflict extends Error {}
+
+/**
+ * Push sync (P7): create a source and its token. The token is 32 random bytes,
+ * base64url, and only its SHA-256 hex is stored — it is returned once, here.
+ *
+ * One live source per name and prefix (a unique index enforces it): a second
+ * one while the first is live is a conflict. A revoked one is re-keyed instead
+ * of inserted (R-P7 M3), so a rotated token keeps its pages: pages belong to
+ * the source id, and a new row would make all of them foreign (K14). The write
+ * and its audit row commit together (K12), so a token is never minted unaudited.
+ * On a rotation, a `glob` or `allow_empty` the call leaves out keeps its stored
+ * value (R2-P7 N6).
+ */
+export async function createPushSource(
+  reader: Reader,
+  input: { name: string; glob?: string; path_prefix?: string; allow_empty?: boolean },
+): Promise<{ id: number; token: string; rotated: boolean }> {
+  const token = randomToken();
+  const hash = await sha256Hex(token);
+  const pathPrefix = input.path_prefix ?? '';
+  const glob = input.glob ?? null;
+  const allowEmpty = input.allow_empty === undefined ? null : input.allow_empty ? 1 : 0;
+
+  const live = await env.DB.prepare(
+    `SELECT id FROM sync_sources WHERE branch IS NULL AND repo = ? AND path_prefix = ? AND push_token_hash IS NOT NULL`,
+  )
+    .bind(input.name, pathPrefix)
+    .first();
+  if (live !== null) throw new PushSourceConflict();
+
+  const revoked = await env.DB.prepare(
+    `SELECT id FROM sync_sources WHERE branch IS NULL AND repo = ? AND path_prefix = ? AND push_token_hash IS NULL
+     ORDER BY id DESC LIMIT 1`,
+  )
+    .bind(input.name, pathPrefix)
+    .first<{ id: number }>();
+  const actor = reader.sub ?? 'operator';
+
+  let written: D1Result;
+  try {
+    // `push_token_hash IS NULL` on the update: a live source is never re-keyed silently.
+    // The rotate's audit row goes first, under the same guard as its update, so a
+    // rotate that matches nothing records nothing either (R2-P7 N3).
+    const results =
+      revoked === null
+        ? await env.DB.batch([
+            env.DB.prepare(
+              `INSERT INTO sync_sources (repo, branch, glob, path_prefix, push_token_hash, allow_empty)
+               VALUES (?, NULL, COALESCE(?, '**/*.md'), ?, ?, COALESCE(?, 0))`,
+            ).bind(input.name, glob, pathPrefix, hash, allowEmpty),
+            auditStatement(reader, { action: 'sync_source_create', detail: { repo: input.name, path_prefix: pathPrefix } }),
+          ])
+        : await env.DB.batch([
+            env.DB.prepare(
+              `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+               SELECT ?, 'sync_source_rotate', NULL, NULL, NULL, NULL, ?
+               FROM sync_sources WHERE id = ? AND branch IS NULL AND push_token_hash IS NULL`,
+            ).bind(actor, JSON.stringify({ repo: input.name, id: revoked.id, path_prefix: pathPrefix }), revoked.id),
+            env.DB.prepare(
+              `UPDATE sync_sources
+               SET push_token_hash = ?, glob = COALESCE(?, glob), allow_empty = COALESCE(?, allow_empty)
+               WHERE id = ? AND branch IS NULL AND push_token_hash IS NULL`,
+            ).bind(hash, glob, allowEmpty, revoked.id),
+          ]);
+    // The statement that wrote the source: the insert, or the rotate's update (its audit row is first).
+    written = results[revoked === null ? 0 : 1];
+  } catch (error) {
+    // Two creates raced past the check above: the unique index kept one.
+    if (revoked === null && error instanceof Error && /UNIQUE constraint/.test(error.message)) {
+      throw new PushSourceConflict();
+    }
+    throw error;
+  }
+  // A rotate that raced another create stored nothing: this token was never the source's.
+  if (revoked !== null && (written.meta.changes ?? 0) === 0) throw new PushSourceConflict();
+  return { id: revoked?.id ?? (written.meta.last_row_id as number), token, rotated: revoked !== null };
+}
+
+/** The operator's list: push sources only, never a hash. */
+export async function listPushSources(): Promise<PushSource[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT id, repo, glob, path_prefix, allow_empty, push_token_hash IS NULL AS revoked
+     FROM sync_sources WHERE branch IS NULL ORDER BY id`,
+  ).all<{ id: number; repo: string; glob: string; path_prefix: string; allow_empty: number; revoked: number }>();
+  return results.map(({ id, repo, glob, path_prefix, allow_empty, revoked }) => ({
+    id,
+    name: repo,
+    glob,
+    path_prefix,
+    allow_empty: allow_empty !== 0,
+    revoked: revoked !== 0,
+  }));
+}
+
+/**
+ * Revoke the token: the hash goes to NULL and the pages stay. Audited (K12).
+ * False when there is no token to revoke: unknown id, a pull source, or revoked already.
+ */
+export async function revokePushSource(reader: Reader, id: number): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT repo FROM sync_sources WHERE id = ? AND branch IS NULL AND push_token_hash IS NOT NULL`,
+  )
+    .bind(id)
+    .first<{ repo: string }>();
+  if (row === null) return false;
+  // The audit row goes first, under the update's own guard: a revoke that
+  // matches nothing (another revoke got there first) records nothing (R2-P7 N3).
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+       SELECT ?, 'sync_source_revoke', NULL, NULL, NULL, NULL, ?
+       FROM sync_sources WHERE id = ? AND branch IS NULL AND push_token_hash IS NOT NULL`,
+    ).bind(reader.sub ?? 'operator', JSON.stringify({ id, repo: row.repo }), id),
+    env.DB.prepare(
+      `UPDATE sync_sources SET push_token_hash = NULL WHERE id = ? AND branch IS NULL AND push_token_hash IS NOT NULL`,
+    ).bind(id),
+  ]);
+  return true;
+}
+
+/**
+ * The push source a Bearer token names, or null. Lookup is by the stored hash,
+ * so the plaintext token never sits in a query and a read database leaks no
+ * tokens (the same trade as the session-id hash, §4).
+ */
+export async function pushSourceByToken(token: string): Promise<PushOwner | null> {
+  return env.DB.prepare(`SELECT id, repo, glob, path_prefix, allow_empty FROM sync_sources WHERE push_token_hash = ?`)
+    .bind(await sha256Hex(token))
+    .first<PushOwner>();
 }
