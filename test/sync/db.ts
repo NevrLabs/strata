@@ -1,4 +1,5 @@
 import { env } from 'cloudflare:workers';
+import type { D1Migration } from '@cloudflare/vitest-plugin';
 
 /**
  * Test-only K1 exception (like `test/archive.ts`): the cron has no operator
@@ -36,4 +37,23 @@ export async function readSyncSource(id: number): Promise<SourceRow | null> {
   )
     .bind(id)
     .first<SourceRow>();
+}
+
+/**
+ * Test-only (R-P7 m8): re-run one migration's statements over the populated
+ * test database, as D1 applies it, in one batch. CI only ever applies 0008 to
+ * an empty database, where its table rebuild touches no row. The indexes it
+ * creates are dropped first so it can run again. Returns the rows of
+ * `PRAGMA foreign_key_check`, which must be empty afterwards.
+ */
+export async function replayMigration(fileName: string): Promise<{ id: number }[]> {
+  const migrations = (env as unknown as { TEST_MIGRATIONS: D1Migration[] }).TEST_MIGRATIONS;
+  const migration = migrations.find((candidate) => candidate.name.endsWith(fileName));
+  if (migration === undefined) throw new Error(`no migration named ${fileName}`);
+  for (const index of ['sync_sources_pull', 'sync_sources_push_token', 'sync_sources_push_live']) {
+    await env.DB.prepare(`DROP INDEX IF EXISTS ${index}`).run();
+  }
+  await env.DB.batch(migration.queries.map((sql) => env.DB.prepare(sql)));
+  const { results } = await env.DB.prepare(`PRAGMA foreign_key_check`).all<{ id: number }>();
+  return results;
 }
