@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers';
 
+import { TOP_LEVEL } from '../levels';
 import { canWrite } from './pages';
 import { canonicalPath } from './paths';
 import type { Reader } from './types';
@@ -13,6 +14,14 @@ export class ImportError extends Error {}
 
 /** K15: the operator secret. Held here so only `src/store/` reads `env`. */
 export const operatorToken = (): string | undefined => env.OPERATOR_TOKEN;
+
+/** §6: every operator call runs as this reader, and is audited under it (K12). */
+export const operatorReader = (): Reader => ({
+  kind: 'system',
+  sub: 'operator',
+  clearance: TOP_LEVEL,
+  perms: ['page:write', 'page:classify', 'space:manage'],
+});
 
 const digest = async (value: string): Promise<Uint8Array> =>
   new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));

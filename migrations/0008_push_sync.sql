@@ -23,7 +23,10 @@ CREATE TABLE sync_sources_push (
   last_run_seq INTEGER NOT NULL DEFAULT 0,
   -- Only the SHA-256 hex of a push token is ever stored. NULLs are distinct in
   -- a unique index, so every source can be revoked and stay revoked.
-  push_token_hash TEXT
+  push_token_hash TEXT,
+  -- An operator's switch: an empty push archives every page of the source, so
+  -- the client's own `allowEmpty` means nothing unless this is set (R-P7 M4).
+  allow_empty INTEGER NOT NULL DEFAULT 0
 );
 
 INSERT INTO sync_sources_push (id, repo, branch, glob, path_prefix, last_applied_sha, cursor, last_run_seq)
@@ -39,3 +42,8 @@ UPDATE pages SET sync_source_id = -sync_source_id WHERE sync_source_id < 0;
 -- The pull's uniqueness (same repo, branch and prefix is one source), rebuilt.
 CREATE UNIQUE INDEX sync_sources_pull ON sync_sources (repo, branch, path_prefix);
 CREATE UNIQUE INDEX sync_sources_push_token ON sync_sources (push_token_hash);
+-- One live push source per name and prefix (the pull's index cannot do it:
+-- `branch IS NULL` makes every tuple distinct). A revoked row frees its key, so
+-- re-creating a revoked source re-keys that row and its pages stay owned.
+CREATE UNIQUE INDEX sync_sources_push_live
+  ON sync_sources (repo, path_prefix) WHERE branch IS NULL AND push_token_hash IS NOT NULL;

@@ -165,6 +165,20 @@ export function byteLength(value: string): number {
 }
 
 /**
+ * A path with a percent-escape (`docs/%2e%2e/x.md`, `caf%C3%A9.md`) survives
+ * `canonicalPath` as typed, but every route decodes it before the lookup, so
+ * the page could never be opened (R-P7 m5). Clients send file names as they are.
+ */
+export function hasPercentEscape(path: string): boolean {
+  try {
+    return decodeURIComponent(path) !== path;
+  } catch {
+    // A lone `%`, as in `100%.md`: not a name a URL can carry.
+    return true;
+  }
+}
+
+/**
  * The files this source owns, canonicalised, and the entries it must refuse:
  * a path that does not survive `canonicalPath` matches no route (F8), and
  * `x.md` next to `x/index.md` is one page where `index.md` wins (F9). The push

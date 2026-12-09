@@ -261,48 +261,120 @@ export interface PushSource {
   path_prefix: string;
   /** True once the token is revoked. The source's pages remain. */
   revoked: boolean;
+  /** The operator allowed an empty tree: an empty push archives every page of the source (R-P7 M4). */
+  allow_empty: boolean;
 }
+
+/** A push source as the push route sees it. */
+export interface PushOwner extends SyncOwner {
+  glob: string;
+  path_prefix: string;
+  allow_empty: number;
+}
+
+/** A second live source with the same name and prefix (R-P7 m2). */
+export class PushSourceConflict extends Error {}
 
 /**
  * Push sync (P7): create a source and its token. The token is 32 random bytes,
  * base64url, and only its SHA-256 hex is stored — it is returned once, here.
+ *
+ * One live source per name and prefix (a unique index enforces it): a second
+ * one while the first is live is a conflict. A revoked one is re-keyed instead
+ * of inserted (R-P7 M3), so a rotated token keeps its pages: pages belong to
+ * the source id, and a new row would make all of them foreign (K14). The write
+ * and its audit row commit together (K12), so a token is never minted unaudited.
  */
-export async function createPushSource(input: { name: string; glob?: string; path_prefix?: string }): Promise<{
-  id: number;
-  token: string;
-}> {
+export async function createPushSource(
+  reader: Reader,
+  input: { name: string; glob?: string; path_prefix?: string; allow_empty?: boolean },
+): Promise<{ id: number; token: string; rotated: boolean }> {
   const token = randomToken();
-  const result = await env.DB.prepare(
-    `INSERT INTO sync_sources (repo, branch, glob, path_prefix, push_token_hash) VALUES (?, NULL, ?, ?, ?)`,
+  const hash = await sha256Hex(token);
+  const pathPrefix = input.path_prefix ?? '';
+  const glob = input.glob ?? '**/*.md';
+  const allowEmpty = input.allow_empty ? 1 : 0;
+
+  const live = await env.DB.prepare(
+    `SELECT id FROM sync_sources WHERE branch IS NULL AND repo = ? AND path_prefix = ? AND push_token_hash IS NOT NULL`,
   )
-    .bind(input.name, input.glob ?? '**/*.md', input.path_prefix ?? '', await sha256Hex(token))
-    .run();
-  return { id: result.meta.last_row_id as number, token };
+    .bind(input.name, pathPrefix)
+    .first();
+  if (live !== null) throw new PushSourceConflict();
+
+  const revoked = await env.DB.prepare(
+    `SELECT id FROM sync_sources WHERE branch IS NULL AND repo = ? AND path_prefix = ? AND push_token_hash IS NULL
+     ORDER BY id DESC LIMIT 1`,
+  )
+    .bind(input.name, pathPrefix)
+    .first<{ id: number }>();
+  const audit = (action: 'sync_source_create' | 'sync_source_rotate'): D1PreparedStatement =>
+    auditStatement(reader, { action, detail: { repo: input.name, path_prefix: pathPrefix } });
+
+  let written: D1Result;
+  try {
+    // `push_token_hash IS NULL` on the update: a live source is never re-keyed silently.
+    [written] =
+      revoked === null
+        ? await env.DB.batch([
+            env.DB.prepare(
+              `INSERT INTO sync_sources (repo, branch, glob, path_prefix, push_token_hash, allow_empty) VALUES (?, NULL, ?, ?, ?, ?)`,
+            ).bind(input.name, glob, pathPrefix, hash, allowEmpty),
+            audit('sync_source_create'),
+          ])
+        : await env.DB.batch([
+            env.DB.prepare(
+              `UPDATE sync_sources SET push_token_hash = ?, glob = ?, allow_empty = ?
+               WHERE id = ? AND branch IS NULL AND push_token_hash IS NULL`,
+            ).bind(hash, glob, allowEmpty, revoked.id),
+            audit('sync_source_rotate'),
+          ]);
+  } catch (error) {
+    // Two creates raced past the check above: the unique index kept one.
+    if (revoked === null && error instanceof Error && /UNIQUE constraint/.test(error.message)) {
+      throw new PushSourceConflict();
+    }
+    throw error;
+  }
+  // A rotate that raced another create stored nothing: this token was never the source's.
+  if (revoked !== null && written.meta.changes === 0) throw new PushSourceConflict();
+  return { id: revoked?.id ?? (written.meta.last_row_id as number), token, rotated: revoked !== null };
 }
 
 /** The operator's list: push sources only, never a hash. */
 export async function listPushSources(): Promise<PushSource[]> {
   const { results } = await env.DB.prepare(
-    `SELECT id, repo, glob, path_prefix, push_token_hash IS NULL AS revoked
+    `SELECT id, repo, glob, path_prefix, allow_empty, push_token_hash IS NULL AS revoked
      FROM sync_sources WHERE branch IS NULL ORDER BY id`,
-  ).all<{ id: number; repo: string; glob: string; path_prefix: string; revoked: number }>();
-  return results.map(({ id, repo, glob, path_prefix, revoked }) => ({
+  ).all<{ id: number; repo: string; glob: string; path_prefix: string; allow_empty: number; revoked: number }>();
+  return results.map(({ id, repo, glob, path_prefix, allow_empty, revoked }) => ({
     id,
     name: repo,
     glob,
     path_prefix,
+    allow_empty: allow_empty !== 0,
     revoked: revoked !== 0,
   }));
 }
 
-/** Revoke the token: the hash goes to NULL and the pages stay. */
-export async function revokePushSource(id: number): Promise<boolean> {
-  const result = await env.DB.prepare(
-    `UPDATE sync_sources SET push_token_hash = NULL WHERE id = ? AND branch IS NULL`,
+/**
+ * Revoke the token: the hash goes to NULL and the pages stay. Audited (K12).
+ * False when there is no token to revoke: unknown id, a pull source, or revoked already.
+ */
+export async function revokePushSource(reader: Reader, id: number): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT repo FROM sync_sources WHERE id = ? AND branch IS NULL AND push_token_hash IS NOT NULL`,
   )
     .bind(id)
-    .run();
-  return (result.meta.changes ?? 0) > 0;
+    .first<{ repo: string }>();
+  if (row === null) return false;
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE sync_sources SET push_token_hash = NULL WHERE id = ? AND branch IS NULL AND push_token_hash IS NOT NULL`,
+    ).bind(id),
+    auditStatement(reader, { action: 'sync_source_revoke', detail: { id, repo: row.repo } }),
+  ]);
+  return true;
 }
 
 /**
@@ -310,10 +382,8 @@ export async function revokePushSource(id: number): Promise<boolean> {
  * so the plaintext token never sits in a query and a read database leaks no
  * tokens (the same trade as the session-id hash, §4).
  */
-export async function pushSourceByToken(
-  token: string,
-): Promise<(SyncOwner & { glob: string; path_prefix: string }) | null> {
-  return env.DB.prepare(`SELECT id, repo, glob, path_prefix FROM sync_sources WHERE push_token_hash = ?`)
+export async function pushSourceByToken(token: string): Promise<PushOwner | null> {
+  return env.DB.prepare(`SELECT id, repo, glob, path_prefix, allow_empty FROM sync_sources WHERE push_token_hash = ?`)
     .bind(await sha256Hex(token))
-    .first<SyncOwner & { glob: string; path_prefix: string }>();
+    .first<PushOwner>();
 }

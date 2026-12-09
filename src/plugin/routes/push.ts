@@ -5,6 +5,7 @@ import {
   byteLength,
   defaultTitle,
   globToRegExp,
+  hasPercentEscape,
   normalizePrefix,
   parseFrontmatter,
   resolveLevel,
@@ -15,13 +16,14 @@ import {
   MAX_SYNC_BATCH,
   archiveRepoPages,
   auditSyncRows,
+  completeSource,
   foreignPagePaths,
   listRepoPages,
   pushSourceByToken,
   systemReader,
   upsertRepoPage,
+  type PushOwner,
   type SyncAuditRow,
-  type SyncOwner,
 } from '../../store/sync';
 import { jsonResponse } from '../http';
 
@@ -46,6 +48,12 @@ export const POST: APIRoute = async ({ request, rewrite }) => {
   const source = await authorisedSource(request);
   if (!source) return rewrite('/404');
 
+  // Refuse on the declared size first, so a token holder cannot make the Worker
+  // buffer 8 MB before the refusal (R-P7 m1). The check after the read stays:
+  // the header can be absent or wrong.
+  const declared = Number(request.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > MAX_PUSH_BYTES) return jsonResponse({ error: 'push over 8 MB' }, 413);
+
   const raw = await request.text();
   if (byteLength(raw) > MAX_PUSH_BYTES) return jsonResponse({ error: 'push over 8 MB' }, 413);
 
@@ -55,6 +63,8 @@ export const POST: APIRoute = async ({ request, rewrite }) => {
   } catch {
     return jsonResponse({ error: 'expected a JSON body' }, 400);
   }
+  // `null`, a number, a list: not the object the route reads.
+  if (typeof data !== 'object' || data === null) return jsonResponse({ error: 'expected a JSON object' }, 400);
 
   if (data.done === true) return finish(source, data);
   return applyFiles(source, data);
@@ -67,10 +77,7 @@ interface PushEntry {
   body: string;
 }
 
-async function applyFiles(
-  source: SyncOwner & { glob: string; path_prefix: string },
-  data: { files?: unknown },
-): Promise<Response> {
+async function applyFiles(source: PushOwner, data: { files?: unknown }): Promise<Response> {
   const files = data.files;
   if (!Array.isArray(files)) return jsonResponse({ error: 'files must be an array' }, 400);
   if (files.length > MAX_SYNC_BATCH) return jsonResponse({ error: `at most ${MAX_SYNC_BATCH} files per push` }, 413);
@@ -84,6 +91,11 @@ async function applyFiles(
     const body = (file as { body?: unknown } | null)?.body;
     if (typeof path !== 'string' || path === '' || typeof body !== 'string') {
       errors.push({ path: String(path ?? ''), reason: 'not a { path, body } file' });
+      continue;
+    }
+    // Stored as typed but served decoded, such a page could never be opened (R-P7 m5).
+    if (hasPercentEscape(path)) {
+      errors.push({ path, reason: 'non-canonical path' });
       continue;
     }
     entries.push({ path, sha: await sha256Hex(body), body });
@@ -168,8 +180,8 @@ async function applyFiles(
 }
 
 async function finish(
-  source: SyncOwner & { glob: string; path_prefix: string },
-  data: { paths?: unknown; allowEmpty?: unknown },
+  source: PushOwner,
+  data: { head?: unknown; paths?: unknown; allowEmpty?: unknown },
 ): Promise<Response> {
   const paths = data.paths;
   // A listing that is not a complete list of strings is a partial one, and a
@@ -177,8 +189,13 @@ async function finish(
   if (!Array.isArray(paths) || paths.some((path) => typeof path !== 'string')) {
     return jsonResponse({ error: 'paths must be a list of page paths' }, 400);
   }
-  if (paths.length === 0 && data.allowEmpty !== true) {
-    return jsonResponse({ error: 'an empty paths list would archive everything; send allowEmpty: true' }, 400);
+  // An empty tree archives every page of the source, so the client's word is
+  // not enough: the operator must have allowed it on the source (R-P7 M4).
+  if (paths.length === 0 && !(source.allow_empty === 1 && data.allowEmpty === true)) {
+    return jsonResponse(
+      { error: 'an empty paths list would archive everything; it needs allowEmpty: true and a source whose operator allows it' },
+      400,
+    );
   }
 
   const listed = new Set(paths as string[]);
@@ -186,6 +203,8 @@ async function finish(
   const leaving = pages.filter((page) => page.status !== 'archived' && !listed.has(page.path));
   const batch = leaving.slice(0, MAX_SYNC_BATCH);
   await archiveRepoPages(systemReader, batch, source);
-  // The client repeats until `remaining` is 0.
-  return jsonResponse({ archived: batch.length, remaining: leaving.length - batch.length });
+  const remaining = leaving.length - batch.length;
+  // The client repeats until `remaining` is 0; then the wiki is at this commit.
+  if (remaining === 0 && typeof data.head === 'string' && data.head !== '') await completeSource(source.id, data.head);
+  return jsonResponse({ archived: batch.length, remaining });
 }
