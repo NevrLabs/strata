@@ -1167,15 +1167,22 @@ row of a revoked or deleted source. And from A5 on, the create and rotate rows s
 of two tests, because a refused file need not be a page at all: a file with a non-canonical or
 duplicate path, or one over 1 MB, is refused before any page row is written for it
 (`src/sync/reconcile.ts:203-224,330,349`), so the page probe has nothing to authorize its name
-against. The row is shown with its source, its `reason` and its time; its `origin_path` is shown
-only when that path is a page the reader may list, and is `null` otherwise. D-7 accepts a source's
-configuration on the strength of one visible page; it does not accept every file name the source
-ever refused. The Sync screen's error list (A8) takes its rows through the same builder, so it
-inherits this. A `sync_conflict` row keeps its `path`: that is the page's own address, which the
-reader may list, not the source's secret. A5's test: a create row that carries `path_prefix` reaches
+against. The row is shown with its source, its `reason` and its time. D-7 accepts a source's
+    configuration on the strength of one visible page; it does not accept every file name the source
+    ever refused. So `origin_path` has one rule on every row the builder serves: it is shown only
+    when it is the origin path of a page the reader may list, and is `null` otherwise. That covers
+    `sync_error`, and it covers `sync_conflict` too. Its row keeps its `path`, the page's own
+    address at the collision, which the limited reader's page probe hides above the clearance
+    (§12.5). Its `origin_path` is another name: the rejected file's, recorded beside the address
+    when a file collides with a page owned by the web or by another source
+    (`src/sync/reconcile.ts:321,363`). The page the reader may list at that address does not make
+    the other file's name visible. The Sync screen's error list (A8) takes its rows through the same
+    builder, so it inherits this. A5's test: a create row that carries `path_prefix` reaches
 a reader who may list none of that source's pages without `path_prefix`, `glob` or any
 `origin_path`, a `sync_error` row whose path is no page the reader may list reaches every reader
-with `origin_path` `null` and its `reason`, and a pre-A5 create row, or a row of a revoked source,
+    with `origin_path` `null` and its `reason`, a `sync_conflict` row reaches the reader with its
+    `path` when they may list that page and with `origin_path` `null` unless that name is a listable
+    page's own, and a pre-A5 create row, or a row of a revoked source,
 loses the keys.
 
 **States.** Empty: "No sync sources". Loading, error (503, §9), limited, denied.
