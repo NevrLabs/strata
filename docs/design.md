@@ -518,11 +518,11 @@ header. Loading, error (503 with no partial table, §9), limited, denied.
   own 404. Not drawn on an archived row at all, and on a draft row only for a `page:write`
   holder: `getPage` serves a draft to that holder alone and never an archived page
   (`src/store/pages.ts:24`), so any other link would be the K2 404.
-- **History** — `/_strata/admin/history<path>` (§12.4). Drawn on every row, a draft or
-  archived one included: the panel's history rule covers any page the reader may list. It
-  shows each revision's level and date, which is more than such a row carries, so whether
-  it fits the owner's wording is **D-8** (§12.12), open until the owner answers; the lines
-  that follow that answer are named there.
+- **History** — `/_strata/admin/history<path>` (§12.4). Drawn on a published row, and on a
+  draft row only for a `page:write` holder (the row's `editable`). A reader without
+  `page:write` gets none of a draft or an archived page (D-8): History shows each
+  revision's level and date, more than such a row carries, and the wiki serves a draft to
+  a `page:write` holder alone and never an archived page (`src/store/pages.ts:24`).
 - **Edit** — `/_strata/edit<path>`; needs `page:write`, a visible head and `source = web`
   (`src/plugin/routes/edit.astro:13`, `src/store/write.ts:142,171-172`). A `repo` page is
   read-only and editing it is a 409 (`src/store/write.ts:172`).
@@ -549,10 +549,9 @@ these rules
     that depends on the page's state: a published page with a newer draft
     is a 409 (next bullet), whatever the draft's level. It says that a draft exists on a
     page the reader may list, and nothing about it: not its level, not its content, and
-    History (§12.4) lists only the revisions at or below the reader's clearance. Nothing
-    new is told. A draft above the reader's clearance already makes `archivable` false on
-    that row, a fact §6's accepted residual records; a draft at or below it is already in
-    History.
+    History (§12.4) shows a reader without `page:write` none of it. Nothing new is told.
+    A draft above the reader's clearance already makes `archivable` false on that row, a
+    fact §6's accepted residual records; a `page:write` holder may already read the draft.
   - **Level.** Two tests, each its own. The new level is an integer from 1 to the
     reader's own clearance (`src/store/write.ts:188`); one that is not is a 400, answered
     before anything else is taken from the page, so it does not depend on the page's
@@ -627,20 +626,60 @@ these rules
 **Purpose.** One page's revisions, the reader's own, and the diff between two of them.
 
 **Permission.** `space:manage`. Without it: 404 on the data route, denied page on the HTML.
-The panel's revision rule is §2's **Revision visible** bullet, panel clause: a `space:manage`
-holder reads the revisions of any page they may **list** — published, draft or archived — and
-each revision only if its own level ≤ clearance. A `page:write` holder keeps §2's wider rule
-on a live page (`src/store/revisions.ts:13-15`); the wiki's own history route is unchanged.
-`listPanelRevisions(reader, path)` and `getPanelDiff(reader, before, after)` implement it in
-`src/store/revisions.ts` (A4) over one shared `PANEL_VISIBLE` predicate — the page passes
-§12.1's **Page listed** test and the revision's own level is ≤ the reader's clearance — and
-neither calls `getRevision` or `getDiff`, whose `? = 1` clause and `status <> 'archived'`
-test are the wiki's rule (`src/store/revisions.ts:13-15,35-42`). Without that, the approved
-screen's "7 revisions you can see · head 223" would draw one revision (M1):
-`listRevisions` admits a non-published revision only to `page:write`, and a `space:manage`
-manager without it would have no visible pair left for the diff. Where the head is above the
-reader, the page still lists by its published level, and the head is simply not among the
-revisions returned.
+The revision rule has two halves, by reader (D-8). A `page:write` holder keeps §2's
+**Revision visible** rule on a live page (`src/store/revisions.ts:13-15`), the wiki's own
+rule, a draft included. A reader without `page:write` reads the **published line** of a
+published page they may **list**: every revision that has ever been that page's published
+revision, each only if its own level ≤ their clearance. Nothing unpublished is shown to
+them. A revision written between two publishes and never published sits off the line, even
+where its number falls between two published ones. A draft or an archived page has no
+History for them, and both data routes answer the K2 404: `getPage` serves a draft to a
+`page:write` holder alone and never an archived page (`src/store/pages.ts:24`), and a diff
+of those revisions would hand over the same bodies. The wiki's own history route is
+unchanged. `listPanelRevisions(reader, path)` and `getPanelDiff(reader, before, after)`
+implement both halves in `src/store/revisions.ts` (A4) over one shared `PANEL_VISIBLE`
+predicate — the page passes §12.1's **Page listed** test, the revision's own level is ≤
+the reader's clearance, and for a reader without `page:write` the page is published and
+the publication log names the revision — and neither calls `getRevision` or `getDiff`,
+whose `? = 1` clause and `status <> 'archived'` test are the wiki's rule
+(`src/store/revisions.ts:13-15,35-42`). Without the second half, the approved screen's
+"7 revisions you can see · head 223" would draw one revision (M1): `listRevisions`
+admits a non-published revision only to `page:write`, and a `space:manage` manager
+without it would have no visible pair left for the diff. A revision the reader cannot
+read is not in the list, so the head of a page with a newer draft is simply not among
+the revisions returned.
+
+**The publication log (D-8).** "Has ever been published" is written nowhere today:
+`revisions` has no such column (`migrations/0001_init.sql:19-32`), and the audit log
+cannot answer it either, because a save that changes a level writes a `classify` row for
+a revision that stays a draft (`src/store/write.ts:247`). A4 therefore adds one
+append-only table and one trigger, in `migrations/0010_revision_publications.sql`:
+
+```sql
+CREATE TABLE revision_publications (
+  revision_id INTEGER PRIMARY KEY REFERENCES revisions (id)
+);
+CREATE TRIGGER pages_published AFTER UPDATE OF published_revision_id ON pages
+WHEN NEW.published_revision_id IS NOT NULL
+BEGIN
+  INSERT OR IGNORE INTO revision_publications (revision_id) VALUES (NEW.published_revision_id);
+END;
+```
+
+The table gets the same two `RAISE(ABORT)` triggers the audit table has
+(`migrations/0001_init.sql:78-84`), so it can be added to and never rewritten, and the
+K12 scan learns its name (`scripts/guards.mjs:38`). The migration ends with one
+backfill: `INSERT INTO revision_publications SELECT published_revision_id FROM pages
+WHERE published_revision_id IS NOT NULL`, so every page's current published revision is
+named from the migration on. Every publish moves `pages.published_revision_id`. That column
+has three writes today, all `UPDATE` statements: the web (`src/store/write.ts:339`), the
+operator import (`src/store/import.ts:110`) and the sync (`src/store/sync.ts:197`); the
+panel's Change level adds a fourth of the same shape (§12.3), and no statement inserts a
+page with a published revision. So one trigger covers every publish and no write path
+changes. A revision may be published more than once — none is today: a sync writes a new
+revision for a revert (`src/store/sync.ts:164`) — so the insert ignores a row that is already
+there. The failure is closed: a revision the log does not name is hidden from a reader
+without `page:write`. Rows are never purged (D-6).
 
 **Page route.** `GET /_strata/admin/history/<path>`
 
@@ -658,10 +697,10 @@ revisions returned.
 Revision ids are real and gaps stay: `listPanelRevisions` drops hidden rows and never counts
 them (`src/store/revisions.ts:24-32`, `docs/design.md:58`). `published` is
 `id === published_revision_id`. The page block carries no page id (§12.9 row 40), and
-`head_revision_id` is `null` whenever the head's level is above the reader — never the id
-of a revision they may not read. `title` and the page row come from §2's listing rule, so a
-draft or archived page shows the head's title, and an archived page still draws its
-revisions (the wiki's history refuses them, `src/store/revisions.ts:15`).
+`head_revision_id` is never the id of a revision the reader may not read: for a reader
+without `page:write` it is the head's id only when the head is the published revision,
+and `null` otherwise. `title` and the page row come from §2's listing rule. An archived
+page has no History here, as in the wiki (`src/store/revisions.ts:15`).
 
 `author_name` is the revision's stored value (`src/store/revisions.ts:6`). Today that is the
 literal `'Editor'` or `'Agent'` (`src/store/write.ts:233`), `'Operator'`
@@ -681,7 +720,9 @@ diff read: `getPanelDiff` (above) resolves the pair under the panel rule, and th
 answers `{page, before, after, lines}`, `lines` from `lineDiff` over the two bodies
 (`src/plugin/diff.ts:17`). It never routes the reader to `/_strata/diff/<a>/<b>`, whose
 `diffView` → `getDiff` → `getRevision` chain is the wiki rule and answers every pair with
-the K2 404 for this persona, and every pair on an archived page for anyone (M1). The route
+the K2 404 for this persona, and every pair on an archived page for anyone (M1). The
+panel's route gives the same 404 for a draft or an archived page to a reader without
+`page:write`, and for a side the publication log does not name. The route
 audits each side at the top level through `auditTopRead`, as the wiki's diff page does
 (`src/plugin/reads.ts:51-53`), because a diff renders bodies (K12). Both sides are at or
 below the reader's clearance or the answer is that same 404. Both ids must belong to one
@@ -802,11 +843,12 @@ the screen, with `format=csv`, so the export cannot contain a row or a field the
 show; the read is audited as above. The window is 30 days on `at`, which is UTC text written by
 `datetime('now')` (`migrations/0001_init.sql:65`): `from` and `to` are UTC dates and the
 screen says so. An export stops at **10 000 rows** and answers 413 past that (`?before=`
-pages it), so one request cannot stream an unbounded file (m10). Retention is D-6, and it
-stays **open**: the screen shows one window and does not invent a longer one, and today any
-purge is blocked by the append-only trigger (`migrations/0001_init.sql:82-84`) and the K12
-guard (`scripts/guards.mjs:38`), so choosing retention later is a migration that drops a
-control and needs a security sign-off.
+pages it), so one request cannot stream an unbounded file (m10). Retention is decided (D-6,
+the owner): **rows are kept for the life of the install and nothing is purged**. The
+screen shows one window and does not invent a longer one. A purge would be a migration
+that drops a control, since the append-only trigger (`migrations/0001_init.sql:82-84`)
+and the K12 guard (`scripts/guards.mjs:38`) forbid it today, and it would need a new
+decision and a security sign-off.
 
 ### 12.6 People
 
@@ -1102,7 +1144,7 @@ the code this section specifies; nothing in this column exists at `65024ec`.
 | **K14** sync versus web | Sync sources is read-only in the panel; the archive action refuses a `repo` page (`src/store/write.ts:368`), the level route refuses one in its guard (§12.3) and the sync write guards ownership (`src/store/sync.ts:150-203`); no panel route can overwrite a `web` page | Pages, Sync |
 | Owner: a hidden page and a missing page look the same | Every listing's `WHERE`; the Pages empty state distinguishes "nothing for you" from "no filter match", never "some hidden" | all listings |
 | Owner: a `space:manage` holder lists drafts and archived pages at or below their clearance | §2's **Page listed**; max(head, published) ≤ clearance with a head present, the head's title, and on a published row `published_revision_id: null` above the reader (`src/store/audit.ts:94-98`); a draft or archived row carries no revision id | Pages, History, Overview |
-| Owner: a `space:manage` holder reads a listed page's revisions, each by its own level | §12.4, the panel-only widening of `src/store/revisions.ts:13-15` | History |
+| Owner: a `space:manage` holder reads a published page's published line, each revision by its own level; nothing unpublished to a reader without `page:write` (D-8) | §12.4: the panel-only widening of `src/store/revisions.ts:13-15` over the publication log | History |
 | Owner: no page id and no audit row id below the top clearance | No payload carries either. Path is the key; `before` is the last row's `path` on Pages and a sealed `(at, id)` on Audit, and the audit row id appears in no field. Revision ids stay, with gaps (§12.9 row 40) | all |
 | Owner: a session above the clearance reads "Above your clearance" | People: the row shows with `clearance: null`/`above: true`, the level does not; no numeral, no label | People |
 | Owner: the `Updated` date of the version the reader sees | Pages `updated_at` is the shown revision's `created_at`, never `pages.updated_at` (`migrations/0001_init.sql:14`) | Pages, Overview |
@@ -1133,7 +1175,7 @@ unaudited, which breaks K12 (M4).
 | **A5** Audit log, the read row, the remaining audit sites | Audit log; Sync errors | `src/store/audit.ts` (action filter, count, `adminAuditRead`, the sealed cursor, the page-less level test), `src/store/write.ts`, `src/store/import.ts`, `src/store/sync.ts` (the nine existing call sites move to the helper A2 added), `src/plugin/routes/admin-data-audit.ts`, `admin-audit.astro`, component, `scripts/guards.mjs` (the new rule, matched on whole file text) | `test/store/audit-query.test.ts` — a filter cannot widen the clearance set, the `path=` filter matches `$.path` alone and returns no row for a hidden prefix, the CSV and the Overview card come from the one row builder and carry no stripped key, `total` equals the rows, one read row is written with `to_level = clearance` and appears on the next read of the same reader; a level-2 manager never sees a level-4 manager's read row; its detail holds filter names and no typed value; `actor_name` is stored, a row written before the migration shows its sub, an altered, malformed or foreign-key cursor is a 400, and a decoded token shows neither the time nor the row id as text. The guards script fails if `INSERT INTO audit` occurs outside `src/store/audit.ts` |
 | **A8** Sync sources | Sync sources | `src/store/sync.ts` (`source_id` in `auditSyncRows`, push rows gain `last_applied_sha`, new `countSourcePages`), `src/plugin/routes/admin-data-sources.ts`, `admin-sync-sources.astro`, `test/http/push.test.ts` (the exact-match test at `:216-223` learns the new key) | `test/store/sync-sources-admin.test.ts` — counts are the reader's own set; a revoked source still lists with `revoked: true`; two sources sharing one `repo` get their own error rows; a push row shows `resuming: false` and never the cursor's value; a source with no listed page carries no `glob` or `path_prefix`, in its error rows' `origin_path` too (D-7) |
 | **A3** Overview | Overview | `src/store/admin.ts` (aggregates), `src/plugin/routes/admin-data-overview.ts`, `admin-overview.astro`, component | `test/store/admin-overview.test.ts` — totals equal the listing's, shares sum to 100.0, the activity card returns only rows `listAudit` returns, through the audit read's one row builder, the rail's state groups by `source_id`, and no payload carries a numeral above the reader's clearance |
-| **A4** Page history | Page history | `src/store/revisions.ts` (`PANEL_VISIBLE`, `listPanelRevisions`, `getPanelDiff`), `src/store/write.ts:233` (`reader.name`), `src/plugin/routes/admin-data-history.ts`, `src/plugin/routes/admin-data-diff.ts` (new), `admin-history.astro`, component | `test/http/admin-history.test.ts` — a limited manager gets real ids with gaps, no revision above the clearance, no head id **when the head is above it**, the revisions of an archived page, and a new revision carrying the signer's name. `test/http/admin-diff.test.ts` — a `space:manage` manager without `page:write` gets a diff of two of a page's revisions, a pair with a side above the clearance is the one 404, an archived page's pair works, a cross-page pair and a pair with equal ids are the 404, the reply carries no `page_id`, and a top-level side writes its read row |
+| **A4** Page history | Page history | `src/store/revisions.ts` (`PANEL_VISIBLE`, `listPanelRevisions`, `getPanelDiff`), `src/store/write.ts:233` (`reader.name`), `src/plugin/routes/admin-data-history.ts`, `src/plugin/routes/admin-data-diff.ts` (new), `admin-history.astro`, component, `migrations/0010_revision_publications.sql` (new), `scripts/guards.mjs` (the K12 scan learns the table) | `test/store/revisions-visible.test.ts` — a page that was never published lists nothing to a reader without `page:write`; after a publish it lists the published revision; a revision saved after it is off the line; a revision saved between two publishes and never published is off the line after the second publish; the migration's backfill names every page's current published revision; the table refuses `UPDATE` and `DELETE`. `test/http/admin-history.test.ts` — a limited manager gets real ids with gaps, no revision above the clearance, no head id when the head is not the published revision, the one 404 for a draft page and for an archived page, and a new revision carrying the signer's name; a `page:write` holder still lists a draft page's revisions and gets the 404 for an archived page. `test/http/admin-diff.test.ts` — a `space:manage` manager without `page:write` gets a diff of two of a page's revisions, a pair with a side above the clearance is the one 404, so are an archived page's pair, a draft page's pair and a pair with a side the publication log does not name for a reader without `page:write`, a cross-page pair and a pair with equal ids are the 404, the reply carries no `page_id`, and a top-level side writes its read row |
 | **A6** People | People | `src/store/people.ts` (new), `src/plugin/routes/admin-data-people.ts`, `admin-people.astro` | `test/store/people.test.ts` — the returned keys exclude `id_hash`/`refresh_enc`/`id_token_enc`, an expired session is absent, a row above the clearance carries `clearance: null` and no numeral, `by_level` sums to 100.0 |
 | **A7** Settings | Settings | `src/store/import.ts` (`operatorConfigured`), `src/auth/config.ts` (a `Reader`-taking view that cannot return secrets), `src/middleware.ts` (`locals.adminConfig`), `src/env.d.ts` (`App.Locals.adminConfig`, next to `refreshNow` at `:5-16`), `src/plugin/routes/admin-data-settings.ts`, `admin-settings.astro` | `test/http/admin-settings.test.ts` — the payload carries no secret, no `cap` or agent-cap limit below the top clearance, and `idp.levels`/`idp.perms` are filtered on the server |
 
@@ -1152,9 +1194,9 @@ Nothing here is a question again.
 | **D-3** | People's user/agent split | People lists people only. No `kind` column and no agent row: a session row exists only where the sign-in callback made one (`src/auth/routes/callback.ts:74`). The approved screen's "6 users, 1 agent" split is withdrawn. | taken |
 | **D-4** | Audit actor names | A nullable `audit.actor_name` column, filled from `reader.name` when the row is created — one migration (`0009`) and the one audit helper every write path is routed through, `relevelPage` in A2 and the nine existing sites in A5; ten statements at `65024ec` (§12.5). Never looked up from live `sessions`: a rename would rewrite history, and a name would vanish 30 idle days later. Rows written before it, and rows whose actor has no name, show their sub. | taken |
 | **D-5** | Widening the operator sync-source routes to sessions | No: the Sync screen is read-only and the routes stay bearer-only. Widening adds a second authorisation path and an Origin check to a route that deliberately has none (`src/plugin/routes/sync-sources.ts:8-15`). | taken |
-| **D-6** | Audit retention and the export window | The screen shows one 30-day window on `at` (UTC text) and exports exactly it, capped at 10 000 rows. **Retention is open, not decided** — and it is blocked rather than absent: the append-only trigger (`migrations/0001_init.sql:82-84`) and the K12 guard (`scripts/guards.mjs:38`) forbid any purge, so retention is a later migration that drops a control and needs a security sign-off. | window taken, retention **open** |
+| **D-6** | Audit retention and the export window | The screen shows one 30-day window on `at` (UTC text) and exports exactly it, capped at 10 000 rows. **Rows are kept for the life of the install; nothing is purged** (the owner's decision). The append-only trigger (`migrations/0001_init.sql:82-84`) and the K12 guard (`scripts/guards.mjs:38`) already forbid a purge, so there is nothing to build and nothing to sign off; undoing it would be a migration that drops a control and needs both again. | taken |
 | **D-7** | A sync source with no page at or below the reader's clearance: list it with its name, glob and `path_prefix`, or hide its configuration | The source lists, always, with its name and its counts; its `glob` and `path_prefix` are shown only to a reader who may list at least one of its pages, because a prefix or a glob that names a folder is a path above them in effect (§12.8). The Audit log strips the same keys from every row's `detail`, and the create and rotate rows stop storing the prefix (§12.5, A5). Closed after the closure check; the owner is told. | **closed** |
-| **D-8** | History and the diff for a reader without `page:write`: every revision at or below their clearance of any page they may list, or less | **Open, the owner's answer needed before A4 is built.** The section keeps the panel clause as reviewed (§12.4): a draft or an archived page draws History, and a diff of two such revisions shows their bodies. The owner's wording for these rows was "path, title and description only" (D-2). Recommended: a reader without `page:write` reads the **published line** of a published page — its first revision up to and including the published revision, each at or below their clearance — and a draft or an archived page draws no History, because the wiki serves a draft to a `page:write` holder alone and never an archived page (`src/store/pages.ts:24`). A `page:write` holder keeps §2's rule. If taken, three places change together: the History bullet of §12.3, §12.4's panel clause, and two A4 tests ("the revisions of an archived page", "an archived page's pair works"). | open |
+| **D-8** | History and the diff for a reader without `page:write`: every revision at or below their clearance of any page they may list, or less | **The published line only** (the owner's decision): a reader without `page:write` reads the revisions of a published page that have ever been its published revision, each at or below their clearance, and a draft or an archived page draws no History for them, so nothing unpublished is shown. The owner's wording for those rows was "path, title and description only" (D-2), and the wiki serves a draft to a `page:write` holder alone and never an archived page (`src/store/pages.ts:24`). A `page:write` holder keeps §2's rule. It takes one append-only table and one trigger (§12.4). | taken |
 
 ### 12.13 Carried from issue #24
 
