@@ -250,9 +250,13 @@ the built Worker. They prove different things.
    `authConfig(env)` is null, which needs `OIDC_ISSUER`, `OIDC_CLIENT_ID` and a
    `SESSION_SECRET` of 32 or more characters (`src/auth/index.ts:164-165`,
    `src/auth/config.ts:33-37`), and the smoke preview has none today
-   (`scripts/smoke.sh:229`, `.github/workflows/ci.yml:50-53`). A1 exports throwaway values
-   for those three to the preview process inside `scripts/smoke.sh`: nothing is committed
-   in `.dev.vars`, and no request in the smoke reaches the issuer. A1 then re-reads the
+   (`scripts/smoke.sh:229`, `.github/workflows/ci.yml:50-53`). A1 sets throwaway values
+   for those three in `scripts/smoke.sh` together with `CLOUDFLARE_INCLUDE_PROCESS_ENV=true`,
+   the switch that passes the preview process's environment to the Worker, so they reach
+   `env`; `.dev.vars` stays absent (it is git-ignored, `.gitignore:7`), and no request in
+   the smoke reaches the issuer. If the preview's runtime does not honour that switch,
+   A1 writes a throwaway `.dev.vars` instead and removes it in the script's exit trap;
+   nothing is committed either way. A1 then re-reads the
    smoke lines that assumed sign-in was unconfigured (`scripts/smoke.sh:229-240`). With
    that cookie,
    `GET /_strata/admin/data/pages` must answer 200 and a body holding `"rows"`. Only the
@@ -394,8 +398,7 @@ whose published level is above them.
 
 **Page route.** `GET /_strata/admin/pages`
 
-**Data route.** `GET /_strata/admin/data/pages?level=&status=&source=&q=&order=&before_path=&before_order=&before_title=&limit=`
-(for the default sort; another sort names its own column in the `before_` parameters)
+**Data route.** `GET /_strata/admin/data/pages?level=&status=&source=&q=&order=&before=&limit=`
 
 ```json
 { "rows": [ { "path": "/engineering/simlock-migration", "title": "SIM lock migration plan",
@@ -409,19 +412,21 @@ whose published level is above them.
 `q` is a `LIKE` over path and title with `%` and `_` escaped as search does it
 (`src/store/search.ts:8`); `limit` defaults to 15 and caps at 100. `order=` takes `path`,
 `title`, `updated_at`, `status`, `level`, or the default `"order", title` (the sidebar's
-sort). `before` is the last row of the page the reader was shown, as they were shown
-it: one parameter per sort column, `before_<column>` with the value that row showed, and
-`before_path` beside them (`pages.path` is `UNIQUE`, `migrations/0001_init.sql:4`). The
-route pages on `(sort key, path)` after that pair and takes the key as observed. It does
-not re-read the row. If the row is renamed, moved or hidden between two pages, the
-boundary stays where the reader left it, so with equal titles and the paths `/a`, `/b`
-and `/c`, a page that ends at `/b` continues at `/c`. The cursor carries no id and needs
-no seal: those values are what the reader was just shown, so they can describe no row
-they cannot list (M8). A path the reader may no longer list is still a valid position and
-reveals nothing, because only rows the reader may list are ever returned. `next` carries
-the **current** page's last row in the same parameters, the cursor for the page that
-follows: with rows A to F and a limit of two, it is B, not D. It is `null` on the last
-page.
+sort). `before` is an opaque, sealed cursor for the row that ended the page the reader
+was shown. The server seals that row's **path** and its **stored** sort values as it
+serves the page, the way the audit cursor is sealed (§12.5: AES-256-GCM under
+`locals.cursorKey()`), and hands the same string back as `next` for the following page.
+The shape has three reasons. The boundary is where the reader left it: the values are
+captured when the page is served, so a row renamed, moved or hidden between two pages
+skips nothing, and with equal titles and the paths `/a`, `/b` and `/c`, a page that ends
+at `/b` continues at `/c`. A draft or archived row can end a page in any sort although
+its row shows no `order`, `level` or `updated_at` (below): the server holds the stored
+values and the reader never sees them, so the cursor does not widen the narrow row. And
+the cursor discloses nothing: a string that does not decrypt under the key is a 400, not
+a page. A path the reader may no longer list is still a valid position and reveals
+nothing, because only rows the reader may list are ever returned. `next` is the current
+page's cursor, the value the following request sends as `before`: with rows A to F and a
+limit of two, it is the cursor for B, not D. It is `null` on the last page.
 
 `level` is the level of the revision the reader is shown — the published revision for a
 published page, the head for a draft or an archived page — exactly §2
@@ -440,11 +445,13 @@ objects are bodies — the page, the diff, and the search snippet that quotes on
 (`docs/design.md:78`, K12) — so the listing audits nothing of its own (m4).
 
 A draft or archived row is narrower, by the owner's wording (D-2). It carries `path`,
-`title`, `description` and `status`, and its one action boolean, `archivable`, which
-says nothing about the content. The History link is drawn from the path alone. It
-carries no `level`, `order`, `source`,
-`updated_at`, `sync_source_id` or revision id, whatever is true of them. The fields
-described above belong to a published page's row.
+`title`, `description` and `status`, and its action booleans, which say nothing about
+the content: a draft row carries `archivable` and `classifiable`, because a draft page
+is offered Change level (next section) and the button is drawn from that boolean; an
+archived row carries `archivable` only, and it is `false`. The History link is drawn
+from the path alone. It carries no `level`, `order`, `source`, `updated_at`,
+`sync_source_id` or revision id, whatever is true of them. The fields described above
+belong to a published page's row.
 
 The three action booleans are computed server-side with the predicate each action actually
 uses (`src/store/write.ts:74-78`), which is how a visible page with a hidden head becomes
@@ -917,12 +924,16 @@ with no page and no level (`src/store/sync.ts:332-339`), so the page-less branch
 `listAudit` shows them to every manager (`src/store/audit.ts:112-116`). A5 closes it
 twice. Its audit JSON builder strips `path_prefix`, `glob` and `originPath` from every
 row's `detail` unless the reader may list at least one page of the source the row names,
-found by `detail.id` or by a `detail.repo` that matches exactly one live source; a row
-whose source cannot be found loses those keys. And from A5 on, the create and rotate
+found only through an id, `detail.source_id` (the key A8 adds) or `detail.id`, and only
+when it names a live source. A row is never matched by its `repo` label: a label can be
+shared, and a revoked source's label can be reused, so a create row written before A5,
+which carries the label and the prefix but no id, loses the keys, and so does a row of a
+revoked or deleted source. And from A5 on, the create and rotate
 rows stop storing `path_prefix`: they store `repo` and, for a rotate, `id`. A
 `sync_error` row's `origin_path` follows the same rule. A5's test: a create row that
 carries `path_prefix` reaches a reader who may list none of that source's pages without
-`path_prefix`, `glob` or any `origin_path`.
+`path_prefix`, `glob` or any `origin_path`, and a pre-A5 create row, or a row of a revoked
+source, loses the keys.
 
 **States.** Empty: "No sync sources". Loading, error (503, §9), limited, denied.
 
@@ -1051,8 +1062,8 @@ unaudited, which breaks K12 (M4).
 
 | PR | Serves | Files | Test that proves it |
 |---|---|---|---|
-| **A1** gate, the managed listing, the data catch-all | every screen's gate; Pages' data | `src/store/admin.ts` (new: `canManage`, `pageListed`, `listManagedPages`), `src/plugin/routes/admin-data-pages.ts` (new, JSON), `src/plugin/routes/admin-data-miss.ts` (new, the catch-all), `src/store/write.ts` (`archivePage`'s predicate, and its reply), `src/plugin/routes/edit-write.ts` (`{archived: true}`), `src/plugin/index.ts`, `scripts/smoke.sh`, `test/fixtures/session-manager.sql` (new) | `test/store/admin.test.ts` — an archived page whose published level is above the reader is absent, one wholly at or below is listed with `path`, `title` (the head's), `description` and `status` and no other field, whatever is true of its level, order, source or date; no page id in the payload or in the archive reply. `test/http/admin-gate.test.ts` — no `space:manage` gets the same bytes as `/_strata/admin/data/nothing`, an agent 404, a bearer 404, and the operator's `GET /_strata/admin/sync-sources` and `POST` still answer. Two `scripts/smoke.sh` checks, a signed-in 200 and the `identical` line, because the test above cannot run the router; the smoke preview gets a throwaway sign-in config for them (§12.1) |
-| **A2** Pages screen, inspector, the two writes | Pages | `src/plugin/routes/admin-pages.astro`, `src/components/AdminPages.astro`, `src/plugin/routes/admin-client.ts`, `admin-data-pages.ts` (filters, cursor), `src/plugin/routes/admin-level.ts` (new POST), `migrations/0009_audit_actor_name.sql` (new), `src/store/audit.ts` (the one insert helper with `actor_name`), `src/store/write.ts` (`relevelPage`, with its own re-check; `saveRevision` is not changed), `src/plugin/index.ts` | `test/http/admin-pages.test.ts` — filters and cursor paging agree with `total`; a cursor keeps the sort key as observed, so a row renamed between two pages skips nothing; `next` is the current page's last row; a visible page with a hidden head is `editable: false`/`archivable: false` and the JSON carries no level above the reader's; a `space:manage` + `page:classify` holder without `page:write` raises a level and a reader below sees it, a level above the clearance is refused, a non-classifier's drop is refused, a published page with a newer draft is a 409 and writes nothing, including the published level-2 page with a level-4 draft head for a clearance-2 classifier, a lost race writes nothing, `saveRevision`'s re-check still refuses a refreshed reader without `page:write`, the audit row carries `from_level`/`to_level`/`actor_name`, a missing Origin is 403 and a `repo` page the one 404 |
+| **A1** gate, the managed listing, the data catch-all | every screen's gate; Pages' data | `src/store/admin.ts` (new: `canManage`, `pageListed`, `listManagedPages`), `src/plugin/routes/admin-data-pages.ts` (new, JSON), `src/plugin/routes/admin-data-miss.ts` (new, the catch-all), `src/store/write.ts` (`archivePage`'s predicate, and its reply), `src/plugin/routes/edit-write.ts` (`{archived: true}`), `src/plugin/index.ts`, `scripts/smoke.sh`, `test/fixtures/session-manager.sql` (new) | `test/store/admin.test.ts` — an archived page whose published level is above the reader is absent, one wholly at or below is listed with `path`, `title` (the head's), `description` and `status`, and its action booleans, `archivable` `false` on an archived row and `archivable` and `classifiable` on a draft row, and no other field, whatever is true of its level, order, source or date; no page id in the payload or in the archive reply. `test/http/admin-gate.test.ts` — no `space:manage` gets the same bytes as `/_strata/admin/data/nothing`, an agent 404, a bearer 404, and the operator's `GET /_strata/admin/sync-sources` and `POST` still answer. Two `scripts/smoke.sh` checks, a signed-in 200 and the `identical` line, because the test above cannot run the router; the smoke preview gets a throwaway sign-in config for them (§12.1) |
+| **A2** Pages screen, inspector, the two writes | Pages | `src/plugin/routes/admin-pages.astro`, `src/components/AdminPages.astro`, `src/plugin/routes/admin-client.ts`, `admin-data-pages.ts` (filters, cursor), `src/plugin/routes/admin-level.ts` (new POST), `migrations/0009_audit_actor_name.sql` (new), `src/store/audit.ts` (the one insert helper with `actor_name`), `src/store/write.ts` (`relevelPage`, with its own re-check; `saveRevision` is not changed), `src/plugin/index.ts` | `test/http/admin-pages.test.ts` — filters and cursor paging agree with `total`; a cursor is sealed and holds the sort values as served, so a row renamed between two pages skips nothing and a draft or archived row that ends a page resumes in every sort; a cursor that does not decrypt is a 400; `next` is the current page's last row; a visible page with a hidden head is `editable: false`/`archivable: false` and the JSON carries no level above the reader's; a `space:manage` + `page:classify` holder without `page:write` raises a level and a reader below sees it, a level above the clearance is refused, a non-classifier's drop is refused, a published page with a newer draft is a 409 and writes nothing, including the published level-2 page with a level-4 draft head for a clearance-2 classifier, a lost race writes nothing, `saveRevision`'s re-check still refuses a refreshed reader without `page:write`, the audit row carries `from_level`/`to_level`/`actor_name`, a missing Origin is 403 and a `repo` page the one 404 |
 | **A5** Audit log, the read row, the remaining audit sites | Audit log; Sync errors | `src/store/audit.ts` (action filter, count, `adminAuditRead`, the sealed cursor, the page-less level test), `src/store/write.ts`, `src/store/import.ts`, `src/store/sync.ts` (the nine existing call sites move to the helper A2 added), `src/middleware.ts` (`locals.cursorKey`), `src/env.d.ts` (`App.Locals.cursorKey`), `src/plugin/routes/admin-data-audit.ts`, `admin-audit.astro`, component, `scripts/guards.mjs` (the fourth rule) | `test/store/audit-query.test.ts` — a filter cannot widen the clearance set, `total` equals the rows, one read row is written with `to_level = clearance` and appears on the next read of the same reader; a level-2 manager never sees a level-4 manager's read row; its detail holds filter names and no typed value; `actor_name` is stored, a row written before the migration shows its sub, an altered, malformed or foreign-key cursor is a 400, and a decoded token shows neither the time nor the row id as text. The guards script fails if `INSERT INTO audit` occurs outside `src/store/audit.ts` |
 | **A8** Sync sources | Sync sources | `src/store/sync.ts` (`source_id` in `auditSyncRows`, push rows gain `last_applied_sha`, new `countSourcePages`), `src/plugin/routes/admin-data-sources.ts`, `admin-sync-sources.astro`, `test/http/push.test.ts` (the exact-match test at `:216-223` learns the new key) | `test/store/sync-sources-admin.test.ts` — counts are the reader's own set; a revoked source still lists with `revoked: true`; two sources sharing one `repo` get their own error rows; a push row shows `resuming: false` and never the cursor's value; a source with no listed page carries no `glob` or `path_prefix` (D-7) |
 | **A3** Overview | Overview | `src/store/admin.ts` (aggregates), `src/plugin/routes/admin-data-overview.ts`, `admin-overview.astro`, component | `test/store/admin-overview.test.ts` — totals equal the listing's, shares sum to 100.0, the activity card returns only rows `listAudit` returns, the rail's state groups by `source_id`, and no payload carries a numeral above the reader's clearance |
