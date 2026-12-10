@@ -1,6 +1,6 @@
 # Strata Wiki — Design v0.5
 
-**Status:** v0.5 closes review R3 ([reviews/R3-design-v0.4.md](reviews/R3-design-v0.4.md)); see Appendix A. v0.4 replaced v0.3's custom renderer with Starlight and kept its classification rules.
+**Status:** v0.5 closes review R3 ([reviews/R3-design-v0.4.md](reviews/R3-design-v0.4.md)); see Appendix A. v0.4 replaced v0.3's custom renderer with Starlight and kept its classification rules. v0.6 adds §12, the admin panel, written from the code at `65024ec`.
 **Owner:** NevrLabs. **License:** FSL-1.1-ALv2. **Product home:** `strata.nevrlabs.com`.
 
 ## 1. What it is
@@ -179,6 +179,507 @@ Each phase is reviewed by an agent from a different model family before merge.
 ## 11. Later
 
 Export to git, push webhooks (the cron is enough until someone needs faster sync), FTS5 ranking, back-channel logout, MCP, compartments (`level ≤ clearance AND compartments ⊆ reader.compartments`; only `Reader` and `store/` change), approvals, comments, multiple locales for stored pages, a Node/Postgres runtime behind `store/`, and build-time Starlight pages for level 1 mixed with D1 pages.
+
+## 12. Admin panel
+
+**Status:** new in v0.6. Written from the code at `65024ec`, not from a promise: the
+mockup (`admin-mockup-v5`) supplies layout, states and the approved polish list
+([#24](https://github.com/NevrLabs/strata/issues/24)); every permission, level and
+visibility rule below comes from `src/`. A row that does not exist yet is marked
+`MISSING` in §12.9; nothing else is invented.
+
+### 12.1 The gate
+
+Seven screens: Overview, Pages, Page history, Audit log, People, Settings, Sync sources.
+Each is one HTML page route and one JSON data route, both under `/_strata/admin/`, both
+injected by the plugin the way every other Strata route is (`src/plugin/index.ts:43-62`).
+The HTML is server-rendered through `StarlightPage`, as pages and history already are
+(`src/plugin/routes/Page.astro:29`, `src/plugin/routes/history.astro:25`). One script,
+`/_strata/admin/client.js`, is served as a route like the editor's script
+(`src/plugin/index.ts:59`) so `script-src 'self'` covers it and the §8 hash list does not
+change; it draws the loading state and submits filters to the data route. Every response
+is `private, no-store` from the middleware (`src/middleware.ts:27`).
+
+Every admin route, page and data, checks in this order:
+
+1. **An agent is refused.** `reader.kind === 'agent'` gets the K2 404: an agent token that
+   carries `space:manage` must not read People or the full log (K7). Today it cannot even
+   arrive — a bearer is verified only under `/_strata/api/` (`src/auth/index.ts:145`), so an
+   agent reaches this route anonymous and fails the permission check as well — but the
+   explicit refusal keeps the rule true if that scope ever widens. The store has the
+   precedent (`src/store/write.ts:141`).
+2. **No `space:manage` gets no data.** The data route answers `jsonNotFound`
+   (`src/plugin/http.ts:13`): the same bytes as a missing route, so "denied" and "empty"
+   are indistinguishable (K2). The HTML page route draws the denied state instead, naming
+   only the key the reader lacks and the clearance they already hold, with no row, count,
+   level or link into the panel: the panel's own URL is documented here, so a bare 404
+   would be indistinguishable from a typo while telling the reader nothing they do not
+   already know from their session.
+3. **A bearer never authorises a panel route.** Bearers are verified only under
+   `/_strata/api/` (`src/auth/index.ts:145`); the operator routes keep their own token and
+   answer `/404` when it is unset or wrong (`src/store/import.ts:30-41`,
+   `src/plugin/routes/sync-sources.ts:21`). So a cookie never opens an operator route and a
+   token never opens a panel route (K8).
+4. **A cookie POST carries the Origin check.** Any panel action that writes checks
+   `isSameOrigin`, exactly as the editor's write route does
+   (`src/plugin/routes/edit-write.ts:33`). In v1 the only panel write is an audit-log
+   read's own audit row, which runs server-side after the response (§12.5).
+
+The panel opens on `space:manage`, the manage key §5 already defines for reading the audit
+log (`docs/design.md:118`). Whether it earns its own key is decision D-1.
+
+### 12.2 Overview
+
+**Purpose.** The landing screen: what the reader's slice of the wiki holds, what changed
+lately, and whether sync is healthy.
+
+**Permission.** `space:manage`. Without it: the data route's K2 404 and the denied page
+(§12.1). A reader with `space:manage` and a clearance below the top gets the same screen
+over their own set: every total, share and level row is theirs, and there is no "of N"
+denominator above them.
+
+**Page route.** `GET /_strata/admin` (and `/_strata/admin/`).
+
+**Data route.** `GET /_strata/admin/overview`
+
+```json
+{ "pages": { "total": 14, "by_status": { "published": 12, "draft": 1, "archived": 1 },
+             "by_level": [ { "level": 1, "label": "Public", "count": 9, "share": 64.3 } ] },
+  "audit": { "rows": [ { "id": 340, "at": "2026-12-09 05:47", "actor_sub": "sub_9f2c1a",
+                         "action": "operator_import", "page_id": 18, "revision_id": 224,
+                         "from_level": 1, "to_level": 1, "detail": { "path": "/partner/weekly-report" } } ],
+             "total": 30 },
+  "sync": { "sources": [ { "id": 1, "name": "noovoleum/ucollect-docs", "state": "healthy", "page_count": 2 } ],
+            "by_state": { "healthy": 1, "resuming": 1, "attention": 1 } } }
+```
+
+`by_level` lists only levels at or below the reader's clearance; the labels come from
+`LEVELS` (`src/levels.ts:7`). Shares are of the reader's own total and sum to 100.0.
+`state` follows the mockup's own rule (`admin-mockup-v5/generate.mjs:100-107`): a
+`sync_error` row in the window is `attention`, else a `cursor` is `resuming`, else
+`healthy` (columns: `migrations/0001_init.sql:92-93`, `migrations/0008_push_sync.sql:21-23`).
+
+**Limited reader.** The ladder stops at their clearance; sync counts are of their own
+pages (§12.8); "Above your clearance" never appears here, because no session is named.
+
+**States.** Loading: skeleton cards while the script refetches. Empty: no pages at all —
+"No pages yet", plus a link to the wiki. Error: D1 failure (§9) — the screen says the
+database did not answer and shows no partial number. Limited and denied as above.
+
+**Actions.** Links only: to Pages, Audit log, Sync sources, each carrying the reader's own
+state. No write.
+
+### 12.3 Pages
+
+**Purpose.** Every page this manager can act on, with the inspector that opens the page, its
+history, the editor and the archive.
+
+**Permission.** `space:manage`. Without it: the 404 on the data route and the denied page.
+A limited manager sees rows at or below their clearance; an archived row is visible only
+at or below it.
+
+**Page route.** `GET /_strata/admin/pages`
+
+**Data route.** `GET /_strata/admin/pages?level=&status=&source=&q=&order=&before=&limit=`
+
+```json
+{ "rows": [ { "id": 20, "path": "/engineering/simlock-migration", "title": "SIM lock migration plan",
+              "order": 19, "status": "published", "source": "web", "level": 1,
+              "revision_id": 206, "published_revision_id": 206, "updated_at": "2026-11-27 09:01",
+              "description": "Operator key rotation plan for the field fleet.", "sync_source_id": null,
+              "editable": false, "classifiable": false, "archivable": true } ],
+  "total": 14, "next": null }
+```
+
+`q` is a `LIKE` over path and title with `%` and `_` escaped as search does it
+(`src/store/search.ts:8`); `limit` defaults to 15 and caps at 100; `before` is the last id
+of the previous page. `level` is the level of the revision the reader is shown — the
+published revision for a published page, the head for a draft, exactly §2
+(`src/store/pages.ts:15-24`). The response carries **no level above the reader's
+clearance** and no id of a revision they cannot see; the action booleans are
+computed server-side with the same predicate the actions use
+(`src/store/write.ts:74-78`), which is how a visible page with a hidden head becomes
+`editable: false` without disclosing its head level. `updated_at` is the shown revision's
+`created_at`, never `pages.updated_at` (`migrations/0001_init.sql:14`): the owner's rule
+is the date of the version the reader sees.
+
+**Limited reader.** Own rows, own count, own order sequence 1…N with no gaps and no hidden
+rows. An archived page at or below clearance is listed as archived. A row above their
+clearance is absent, not dimmed (K2).
+
+**States.** Empty has two shapes and they are different sentences: no pages at all for this
+reader, versus no row matching the filters — the second keeps the reader's totals in the
+header. Loading, error (§9, no partial table), limited, denied.
+
+**Actions, and the guard on each.** All four are links into existing routes; the panel adds
+no write path of its own.
+
+- **Open page** — `/docs<path>` (`src/store/sidebar.ts:16`); visible by §2, or the page's
+  own 404.
+- **History** — `/_strata/admin/pages/<path>/history` (§12.4).
+- **Edit** — `/_strata/edit<path>`; needs `page:write`, a visible head and `source = web`
+  (`src/plugin/routes/edit.astro:13`, `src/store/write.ts:142,171-172`). A `repo` page is
+  read-only and editing it is a 409 (`src/store/write.ts:172`).
+- **Change level** — the editor's save with a different level: `page:classify`, clearance
+  for both levels, and the IdP re-check before a drop
+  (`src/store/write.ts:188-205`).
+- **Archive** — `space:manage` only, head visible, `source = web`
+  (`src/store/write.ts:359-368`). A synced page is a 409 (K14).
+
+### 12.4 Page history
+
+**Purpose.** One page's revisions, the reader's own, and the diff between two of them.
+
+**Permission.** `space:manage`. Without it: 404 on the data route, denied page on the HTML.
+A limited manager sees the revisions §2 allows: `level ≤ clearance`, page not archived
+(`src/store/revisions.ts:13-15`).
+
+**Page route.** `GET /_strata/admin/pages/<path>/history`
+
+**Data route.** `GET /_strata/admin/pages/<path>/history`
+
+```json
+{ "page": { "id": 5, "path": "/operations/collection-run", "title": "Running a collection round",
+            "status": "published", "revision_id": 222, "published_revision_id": 222,
+            "archived": false },
+  "revisions": [ { "id": 222, "title": "Running a collection round", "level": 2,
+                   "author_name": "Dewi Kartika", "created_at": "2026-12-08 11:33",
+                   "description": "Fix stop order after route change", "published": true } ] }
+```
+
+Revision ids are real and gaps stay: `listRevisions` drops hidden rows and never counts
+them (`src/store/revisions.ts:24-32`, `docs/design.md:57`). `published` is
+`id === published_revision_id`. The page row is the one §2 gives the reader, so a page
+whose head is hidden shows the published revision they know, without the head id. The
+head id is `MISSING` for this screen today (§12.9 row 16); the mockup's second line
+("head 223") needs it.
+
+**Limited reader.** The revisions list is theirs; no "N hidden" counter; the level pill on
+each row is at or below their clearance, and the page's own title is the visible one.
+Navigation marks Pages active at both widths (issue #24).
+
+**States.** Empty: "No revisions you can see". Loading, error, limited, denied.
+
+**Actions.** Pick two revisions → the existing diff page `/_strata/diff/<a>/<b>`
+(`src/plugin/routes/diff.astro:14`); both sides must be visible or it is the K2 404
+(`src/store/revisions.ts:35-42`). Edit, only when the Pages row says `editable`. No new
+route.
+
+### 12.5 Audit log
+
+**Purpose.** The trail the reader may see, filterable, and exportable as the window shown.
+
+**Permission.** `space:manage`. The store's read already returns `[]` without it
+(`src/store/audit.ts:86`) and filters by clearance in SQL (`src/store/audit.ts:88-117`);
+the panel does not re-filter in JS. Without the key: 404 on the data route, denied page.
+
+**Page route.** `GET /_strata/admin/audit`
+
+**Data route.** `GET /_strata/admin/audit?action=&actor=&path=&from=&to=&before=&limit=&format=`
+
+```json
+{ "rows": [ { "id": 340, "at": "2026-12-09 05:47", "actor_sub": "sub_9f2c1a",
+              "actor_name": "Raisal Wardana", "action": "operator_import", "page_id": 18,
+              "revision_id": 224, "from_level": 1, "to_level": 1,
+              "detail": { "path": "/partner/weekly-report" } } ],
+  "total": 30, "next": null,
+  "by_action": [ { "action": "save", "count": 14, "share": 46.7 } ],
+  "window": { "from": "2026-11-09", "to": "2026-12-09" } }
+```
+
+The filter and the count are the same `WHERE` clause, so a filter cannot widen the
+clearance set and `total` is the number of rows the reader may see. `actor_name` comes from
+the live `sessions.name` (`migrations/0007_session_name.sql:1-4`) and falls back to
+`actor_sub`; a session older than 30 days idle has no row, so an old row may show a sub
+(decision D-4).
+
+**Reading the log is audited (owner's rule, K12).** After the response, one
+`admin_audit_read` row is written through `ctx.waitUntil`, carrying the filters and the
+row count, not one row per row read. The code has no audit read today: `auditRead` only
+covers top-level page views (`src/store/audit.ts:40-55`), and `listAudit` writes nothing.
+
+**Limited reader.** Only rows whose page is at or below clearance with both ends of a level
+change at or below it; a page-less row is hidden when its detail points at a page above the
+clearance (`src/store/audit.ts:72-83,108-116`). The summary counts are of those rows and
+their shares sum to 100.0.
+
+**States.** Empty: no row in the window. Loading, error — the trail stays empty rather than
+partial (§9), limited, denied.
+
+**Actions.** Filter, page, and **Export CSV** — the same filtered query with
+`format=csv`, so the export cannot contain a row the screen would not show; the read is
+audited as above. Retention is decision D-6; the screen shows one 30-day window and does
+not invent one.
+
+### 12.6 People
+
+**Purpose.** The sessions the install holds, read-only: who is signed in, at what
+clearance, with which permissions, until when.
+
+**Permission.** `space:manage`. Without it: 404 on the data route, denied page.
+
+**Page route.** `GET /_strata/admin/people`
+
+**Data route.** `GET /_strata/admin/people`
+
+```json
+{ "sessions": [ { "sub": "sub_88e2b1", "name": "Yusuf Rahman", "clearance": 2,
+                  "perms": ["space:manage"], "expires_at": 1798761600 } ],
+  "total": 7, "by_level": [ { "level": 1, "label": "Public", "count": 1, "share": 14.3 } ] }
+```
+
+The query names its columns and never selects `id_hash`, `refresh_enc` or `id_token_enc`:
+the tokens must not be read, not merely not rendered (`src/auth/sessions.ts:62` selects
+them for the session lookup; a panel query must not). Expired rows are excluded.
+
+**A session is not a page.** §2 governs pages, and a page above the clearance must not
+exist for the reader. A person does: the row appears, its clearance reads "Above your
+clearance" and no level, numeral or label is drawn, and the reader's own counts include it
+(the owner's decision, and the approved screen). That asymmetry is deliberate and is the
+one place this section reads §2 as not applying.
+
+**Limited reader.** Rows at or below their clearance are drawn in full; a row above it
+still appears — a person is not a page — and its clearance reads "Above your clearance",
+never a level, numeral or label. Kind is `MISSING` today: `sessions` has no `kind` column
+(`migrations/0001_init.sql:49-59`) and only browsers ever create sessions
+(`src/auth/index.ts:145-162` verifies bearers solely under `/_strata/api/`), so the
+mockup's agent row has no source (decision D-3).
+
+**States.** Empty: "No sessions". Loading, error, limited, denied.
+
+**Actions.** None. The mirror is read-only: a session ends by expiry (`30 days idle`,
+`90 days` from sign-in — `src/auth/sessions.ts:41-45`) or when a refresh fails
+(`src/auth/index.ts:101-107`); revocation is the IdP's, and the panel adds no
+`DELETE /sessions` route.
+
+### 12.7 Settings
+
+**Purpose.** What this install is configured to do, read-only: the ladder, the sign-in
+mapping, the limits, and whether the operator token exists.
+
+**Permission.** `space:manage`. Without it: 404 on the data route, denied page.
+
+**Page route.** `GET /_strata/admin/settings`
+
+**Data route.** `GET /_strata/admin/settings`
+
+```json
+{ "levels": [ { "level": 1, "label": "Public" }, { "level": 2, "label": "Internal" } ],
+  "limits": [ { "key": "revision_body", "value": "1 MB" }, { "key": "import_batch", "value": "50 revisions" } ],
+  "operator": { "configured": false },
+  "idp": { "issuer": "https://idp.example", "claim": "groups",
+           "levels": { "docs-internal": 2 }, "perms": { "docs-writers": ["page:write"] } },
+  "agents": { "audience": "project-id", "cap": 3 } }
+```
+
+`levels` is `LEVELS` sliced to the reader's clearance, so the payload itself carries no
+label above them (`src/levels.ts:7`). `operator.configured` is a boolean, never the token:
+the store's only accessor returns the secret (`src/store/import.ts:16`), so a boolean is
+`MISSING`. `idp` is read from `authConfig(env)` (`src/auth/config.ts:33-54`) and must not
+include `clientSecret` or `sessionSecret`. `agents.cap` is `TOP_LEVEL - 1`
+(`src/auth/claims.ts:66-68`). The limits are the constants the code enforces:
+`src/store/write.ts:10`, `src/store/import.ts:9`, `src/store/sync.ts:25`,
+`src/store/search.ts:5`, `src/auth/claims.ts:66`. The backup block is the §9 posture as
+text (`docs/design.md:164`), not a probe: no code measures a backup (`MISSING`).
+
+**Limited reader.** The ladder stops at their clearance; the mapping is filtered to the
+roles that grant a level at or below it, and an agent row above the clearance reads
+"Above your clearance" — with the wording fixed so it does not read as a contradiction of
+the cap (issue #24, decision D-3).
+
+**States.** Empty: `authConfig` returns null (sign-in not configured —
+`src/auth/config.ts:37`) — "Sign-in is not configured", and no mapping block. Loading,
+error, limited, denied.
+
+**Actions.** None. Read-only by design: editing the ladder or the mapping is an install
+change, and §5 puts it in the IdP, not in the wiki.
+
+### 12.8 Sync sources
+
+**Purpose.** Which sources feed the wiki, what state each is in, and how many pages each
+owns — the reader's own pages.
+
+**Permission.** `space:manage`. Without it: 404 on the data route, denied page. Writes stay
+on the operator routes and are not reachable from the panel in v1 (decision D-5).
+
+**Page route.** `GET /_strata/admin/sync-sources`
+
+**Data route.** `GET /_strata/admin/sync-sources`
+
+```json
+{ "sources": [ { "id": 1, "name": "noovoleum/ucollect-docs", "branch": "main", "pull": true,
+                 "glob": "**/*.md", "path_prefix": "", "revoked": false, "allow_empty": false,
+                 "last_applied_sha": "e7f2a90c41d9", "cursor": null, "page_count": 2 } ],
+  "errors": [ { "id": 324, "action": "sync_error", "origin_path": "engineering/dumps/legacy.md",
+                "reason": "blob over 1 MB" } ] }
+```
+
+`pull` distinguishes the cron sources (`branch` set) from the push sources
+(`branch IS NULL`, `migrations/0008_push_sync.sql:15-30`). `page_count` is counted inside
+the reader's visible set, so a limited manager's counts do not describe pages they cannot
+see and do not sum to a hidden total. `errors` is the audit read filtered to `sync_error`
+and `sync_conflict` (the audit route, §12.5), which is why it inherits that route's
+clearance filter: a refusal naming a page above the reader is absent
+(`src/store/audit.ts:112-116`).
+
+**Limited reader.** Own counts and own error rows. A source with no page at or below the
+reader's clearance still lists, with `page_count: 0`: a source is configuration, not a
+page, and the owner's rule is about pages.
+
+**States.** Empty: "No sync sources". Loading, error, limited, denied.
+
+**Actions.** None in v1. Create, rotate and revoke exist only under the operator token
+(`src/plugin/routes/sync-sources.ts:20,60,65`) and each is audited
+(`src/store/sync.ts:295-400`); the screen prints the route and the token's one-return rule
+as documentation, with no button.
+
+### 12.9 Endpoint and query inventory
+
+One row per piece of data a screen shows. "Today" is the store function or route that
+provides it at `65024ec`; `MISSING` means no code returns it. "Partial" names what is
+there and what is not.
+
+| # | Screen | Data | Today |
+|---|---|---|---|
+| 1 | Overview | the reader's clearance and the ladder labels | `src/middleware.ts:19` (Reader), `src/levels.ts:7` |
+| 2 | Overview | page totals by status | `MISSING` |
+| 3 | Overview | pages per level, with share | `MISSING` |
+| 4 | Overview | the ten most recent audit rows | `src/store/audit.ts:85` — partial: newest 50, no filters, no total, no route |
+| 5 | Overview | sync sources for the rail | `src/store/sync.ts:85` (pull), `:361` (push) — partial: no route, no page count |
+| 6 | Overview | per-source health (`healthy` / `resuming` / `attention`) | `MISSING` |
+| 7 | Pages | the managed listing (path, title, order, status, source, level, shown revision ids, description, sync source) | `MISSING` — `listPages` hides archived pages and has none of the columns (`src/store/pages.ts:44-53`) |
+| 8 | Pages | `updated_at` of the version the reader sees | `MISSING` — `pages.updated_at` exists (`migrations/0001_init.sql:14`) but is the wrong date; the shown revision's `created_at` is not selected (`src/store/pages.ts:34`) |
+| 9 | Pages | whether the row may be edited, reclassified, archived | `MISSING` — the predicate exists (`src/store/write.ts:74-78`) but is only reachable behind `page:write` (`:85-89`) |
+| 10 | Pages | description | `MISSING` for the listing — the column is on the revision (`migrations/0003_revision_description.sql:4`) and only the editor reads it (`src/store/write.ts:56`) |
+| 11 | Pages | filters, sort, paging | `MISSING` |
+| 12 | Pages | inspector detail | `MISSING` |
+| 13 | Pages | the wiki URL of a row | `src/store/sidebar.ts:16`, served by `src/plugin/routes/Page.astro:13-16` |
+| 14 | Page history | the page row (status, shown revision) | `src/store/pages.ts:32` |
+| 15 | Page history | the revisions the reader may see | `src/store/revisions.ts:25-32` |
+| 16 | Page history | the head revision id | `MISSING` — `EditTarget` has it but is gated on `page:write` (`src/store/write.ts:85-89`); `getPage` returns only the shown revision (`src/store/pages.ts:34`) |
+| 17 | Page history | the diff of two revisions | `src/store/revisions.ts:35-42`, `src/plugin/routes/diff.astro:14` |
+| 18 | Audit log | rows, newest first | `src/store/audit.ts:85-121` |
+| 19 | Audit log | the total for the window | `MISSING` |
+| 20 | Audit log | filters and cursor paging | `MISSING` — the function takes only a limit (`src/store/audit.ts:85`) |
+| 21 | Audit log | the actor's name | `MISSING` — the row holds `actor_sub` (`src/store/audit.ts:22`); the name is in `sessions` (`src/auth/sessions.ts:62`) |
+| 22 | Audit log | the read itself, audited | `MISSING` — `auditRead` covers top-level page views only (`src/store/audit.ts:40-55`) |
+| 23 | People | session rows (sub, name, clearance, perms, expiry) | `MISSING` — `readSession` looks up one hash (`src/auth/sessions.ts:95`); no listing selects a column subset |
+| 24 | People | user versus agent | `MISSING` — no `kind` column (`migrations/0001_init.sql:49-59`) |
+| 25 | Settings | the ladder labels and the top | `src/levels.ts:7`, built by `src/plugin/config.ts:27` |
+| 26 | Settings | whether the operator token is set | `MISSING` — the only accessor returns the secret (`src/store/import.ts:16`) |
+| 27 | Settings | issuer, claim, level and permission mapping | `src/auth/config.ts:33-54` (`mapping` from `src/auth/claims.ts:71-91`) — partial: server-side only, no route |
+| 28 | Settings | the enforced limits | `src/store/write.ts:10`, `src/store/import.ts:9`, `src/store/sync.ts:25`, `src/store/search.ts:5`, `src/auth/claims.ts:66` — partial: constants, no route |
+| 29 | Settings | backup posture | `MISSING` — §9 states it (`docs/design.md:164`); no code reads a backup |
+| 30 | Sync sources | push sources with glob, prefix, `allow_empty`, `revoked` | `src/plugin/routes/sync-sources.ts:60` via `src/store/sync.ts:361` — partial: operator bearer only, no page count, no `last_applied_sha` |
+| 31 | Sync sources | cron (pull) sources | `src/store/sync.ts:85-91` — partial: cron-only, no route |
+| 32 | Sync sources | pages per source, counted in the reader's set | `MISSING` |
+| 33 | Sync sources | `last_applied_sha` and `cursor` of a push source | `MISSING` — the columns exist (`migrations/0008_push_sync.sql:21-22`) and the list omits them (`src/store/sync.ts:363`) |
+| 34 | Sync sources | `sync_error` / `sync_conflict` rows per source | `MISSING` — stored (`src/store/sync.ts:249-258`) but `listAudit` has no action filter |
+| 35 | Sync sources | create, rotate, revoke | `src/plugin/routes/sync-sources.ts:20,65` — operator bearer only |
+
+**35 rows, 21 `MISSING`.** The missing ones in build order, first screen first:
+
+1. **7** the managed listing — blocks every screen; nothing else can be drawn without it.
+2. **8, 9, 10, 11, 12** — Pages' date, action booleans, description, filters and
+   inspector; each is a field on the listing, so they land with it or the screen lies.
+3. **2, 3, 6** — Overview's three aggregates, computed over the listing.
+4. **16** — the head id on history.
+5. **19, 20, 21, 22** — the audit total, filters, actor name and the audited read.
+6. **23, 24** — People's listing and kind.
+7. **26, 29** — Settings' operator boolean and backup block.
+8. **32, 33, 34** — Sync's page counts, push bookkeeping and error rows.
+
+Where this document and the code disagree, in one sentence each:
+
+- §4's `pages` table has no `description` column; the editor stores it on the revision, as
+  the migration says (`docs/design.md:93-94` vs `migrations/0003_revision_description.sql:1-4`).
+- §6 says the operator import route "also accepts `space:manage`"; the route accepts only
+  the operator token (`docs/design.md:128` vs `src/plugin/routes/import.ts:18`).
+- §3 lists `/_strata/admin/*` among the routes Strata adds, but only the import and
+  sync-source routes exist; no admin screen is routed today (`docs/design.md:79` vs
+  `src/plugin/index.ts:49-51`).
+- §10's delivery table ends at P5 and has no admin phase, so the panel's phases are the
+  build order below (`docs/design.md:168-175`).
+
+### 12.10 Rule map
+
+Every rule the owner fixed, and the one place each screen enforces it. "Panel route" means
+the code this section specifies; nothing in this column exists at `65024ec`.
+
+| Rule | Where the panel enforces it | Screens |
+|---|---|---|
+| **K2** hidden page, revision, diff, attachment | Listings select only rows §2 allows (`src/store/pages.ts:15-24`, `src/store/revisions.ts:13-15`); a row's links are already-visible objects; a 404 comes from the one renderer (`src/plugin/routes/NotFound.astro:7-16`) | all |
+| **K2** in a listing | A page above the clearance is absent — not a dimmed row, not a "hidden" count, and its title, path, level, numeral and id appear in no field, attribute or payload | Pages, Overview, Audit, History, Sync |
+| **K2** denied equals empty | The data route answers `jsonNotFound` (`src/plugin/http.ts:13`); the denied page names only the key the reader already lacks, and renders no row | all |
+| **K3** nav and search | The Pages `q` runs over the managed listing's own `WHERE` with `%`/`_` escaped (`src/store/search.ts:8`); no panel result is fed into the wiki sidebar, and a panel link opens a page the listing returned | Pages, all links |
+| **K8** CSRF | Every cookie POST checks `isSameOrigin` (`src/plugin/routes/edit-write.ts:33`); a bearer authorises only `/_strata/api/*` (`src/auth/index.ts:145`) and the operator routes, never a panel route | all, Sync writes |
+| **K12** writes audited | The panel writes nothing but the audit-read row; every existing write path already audits in its batch (`src/store/write.ts:240-247`, `src/store/import.ts:95-100`, `src/store/sync.ts:169-193`) | all |
+| **K12** reads of the log audited | After the response, one `admin_audit_read` row per request (filters plus row count), through `ctx.waitUntil`, as top-level page views already do (`src/plugin/http.ts:24-34`) | Audit, Sync errors, Overview activity |
+| **K12** top-level page reads | The panel renders no page body, so `auditRead` (`src/store/audit.ts:40-55`) fires only where a body is rendered — the wiki page, the diff and the editor's 409 — not here | all |
+| **K14** sync versus web | Sync sources is read-only in the panel; the archive action refuses a `repo` page (`src/store/write.ts:368`) and the sync write guards ownership (`src/store/sync.ts:150-203`); no panel route can overwrite a `web` page | Pages, Sync |
+| Owner: a hidden page and a missing page look the same | Every listing's `WHERE`; the Pages empty state distinguishes "nothing for you" from "no filter match", never "some hidden" | all listings |
+| Owner: a session above the clearance reads "Above your clearance" | People and the Settings agent row: the row shows, the level does not; no numeral, no label | People, Settings |
+| Owner: the `Updated` date of the version the reader sees | Pages `updated_at` is the shown revision's `created_at`, never `pages.updated_at` (`migrations/0001_init.sql:14`) | Pages, Overview |
+| Owner: real revision numbers, gaps included | `listRevisions` and `listAudit` return ids as stored, with no renumbering and no counter (`src/store/revisions.ts:24-32`) | History, Audit |
+| Owner: archiving needs `space:manage` | The `archivable` boolean and the action itself (`src/store/write.ts:361`), plus a visible head (`:365`) | Pages |
+| Owner: a web page is never overwritten by a sync and is not archived from the web | No panel write path; the archive and save both refuse a repo page (`src/store/write.ts:172,368`); K14 lives inside the sync write | Pages, Sync |
+| Owner: dense, colour-coded, two to three columns, explicit percentages | Layout; each share is a plain `count/total` of the reader's own set, one decimal, summing to 100.0 | all |
+
+### 12.11 Build order
+
+Eight pull requests, each one review. Every one passes CI as it stands — typecheck, the K1
+lint and guards, `vitest`, build and smoke (`.github/workflows/ci.yml:29-60`) — and none
+changes an existing page's response.
+
+| PR | Serves | Files | Test that proves it |
+|---|---|---|---|
+| **A1** gate and the managed listing | every screen's gate; Pages' data | `src/store/admin.ts` (new: `canManage`, `listManagedPages`), `src/plugin/routes/admin-pages.ts` (new, JSON), `src/plugin/index.ts` | `test/store/admin.test.ts` — archived at or below clearance is listed, a page above it is absent, the id is not in the payload; `test/http/admin.test.ts` — no `space:manage` gets the same bytes as a missing route, an agent gets 404, a bearer gets 404 |
+| **A2** Pages screen and inspector | Pages | `src/plugin/routes/admin-pages.astro`, `src/components/AdminPages.astro`, `src/plugin/routes/admin-client.ts`, `admin-pages.ts` (filters), `src/plugin/index.ts` | `test/http/admin-pages.test.ts` — filters and paging agree with `total`; a visible page with a hidden head is `editable: false` and the JSON carries no level above the reader's |
+| **A3** Overview | Overview | `src/store/admin.ts` (aggregates), `src/plugin/routes/admin-overview.ts`, `admin-overview.astro`, component | `test/store/admin-overview.test.ts` — totals equal the listing's, shares sum to 100.0, the activity card returns only rows `listAudit` returns |
+| **A4** Page history | Page history | `src/plugin/routes/admin-history.astro`, `admin-history.ts`, component | `test/http/admin-history.test.ts` — a limited reader gets real ids with gaps, no hidden revision, and no head id |
+| **A5** Audit log | Audit log; Sync errors | `src/store/audit.ts` (filter, count, `admin_audit_read`), `src/plugin/routes/admin-audit.ts`, `admin-audit.astro`, component | `test/store/audit-query.test.ts` — a filter cannot widen the clearance set, `total` equals the rows, one read row is written and appears on the next read |
+| **A6** People | People | `src/store/people.ts` (new), `admin-people.ts`, `admin-people.astro` | `test/store/people.test.ts` — the returned keys exclude `id_hash`/`refresh_enc`/`id_token_enc`, an expired session is absent, a row above the clearance carries no level |
+| **A7** Settings | Settings | `src/store/import.ts` (`operatorConfigured`), `src/auth/config.ts` (a view that cannot return secrets), `admin-settings.ts`, `admin-settings.astro` | `test/http/admin-settings.test.ts` — the payload carries no secret and no level above the reader's |
+| **A8** Sync sources | Sync sources | `src/store/sync.ts` (push rows gain `last_applied_sha`/`cursor`, new `countSourcePages`), `admin-sync-sources.ts`, `admin-sync-sources.astro` | `test/store/sync-sources-admin.test.ts` — counts are the reader's own set, a revoked source still lists with `revoked: true` |
+
+A1 blocks the rest; A2 gives the first screen. The audit read (A5) comes before People
+because People's empty and error states reuse its shape, not its data.
+
+### 12.12 Decisions needed
+
+Each cannot be defaulted by this section. The recommendation is the one the code prefers.
+
+| # | Fork | Recommendation |
+|---|---|---|
+| **D-1** | The panel's permission key: reuse `space:manage`, or add a fourth key (e.g. `panel:read`) | Reuse `space:manage`. §5 defines three keys and every install maps them in its IdP (`docs/design.md:118`); a fourth changes every install's mapping for a screen that reads what `space:manage` already gates. |
+| **D-2** | What the managed listing adds to §2: archived pages, and drafts | Include archived pages at or below clearance — §2 makes them invisible to everyone (`docs/design.md:51`, `src/store/pages.ts:15-21`) and a manager cannot manage what they cannot list; §2 gains one sentence. Include drafts at or below clearance too: `archivePage` acts on a draft the manager cannot list (`src/store/write.ts:365`), so excluding them would hide a page from the screen that can archive it. |
+| **D-3** | People's user/agent split | Add no column. `sessions` holds browsers only (`src/auth/index.ts:145-162`), so the agent row is dropped and Settings carries the cap (`src/auth/claims.ts:66-68`). A `kind` column plus an agent sign-in path is a product decision, not a panel one. |
+| **D-4** | Audit actor names | Read `sessions.name` from a store function (legal under K1, which confines D1 to `store/`), fall back to `actor_sub`. The ceiling: a session older than 30 days idle is gone (`src/auth/sessions.ts:41-45`), so historic rows show a sub. A migration adding `actor_name` to `audit` is the alternative and cannot be backfilled. |
+| **D-5** | Widening the operator sync-source routes to sessions | No in v1: the Sync screen is read-only and the routes stay bearer-only. Widening adds a second authorisation path and the K8 Origin check to a route that deliberately has none (`src/plugin/routes/sync-sources.ts:8-15`). |
+| **D-6** | Audit retention and the export window | The screen shows one 30-day window and exports exactly it; retention is not in the code at all, and the compliance window is the owner's call. |
+
+### 12.13 Carried from issue #24
+
+The approved polish list is not deferred: each item lands in a named PR, except the three
+that describe the mockup itself.
+
+| Item (issue #24) | Lands in |
+|---|---|
+| Page history has no active navigation item | A4 — Pages is the active item at both widths |
+| The limited Settings agent chip reads as a contradiction | A7, with D-3's wording ("Above your clearance" on a session, not a level) |
+| The history diff fixture's step numbers and stray text | Not carried: the build's diff is `lineDiff` over stored bodies (`src/plugin/diff.ts:17`), with no fixture |
+| A number split from its label at a plain space | A2, A3, A5 — each count and its share is one no-break pair |
+| The Confidential ladder bar sits 4 px right | A3 — one grid row per level, so the bars align |
+| Paths break at hyphens | A2 — `<wbr>` after each `/`, `overflow-wrap: anywhere` in the cell |
+| The inspector's `Updated` uses a larger face | A2 — one value style |
+| The phone Settings ladder zig-zags | A7 — one alignment for label and number |
+| Colour reuse (save/read, the two imports) | A3, A5 — distinct action tones, labels still carry the meaning |
+| Sparse space at 1440 | A3, A7 — the owner's dense two-to-three-column layout with explicit percentages |
+| The level ban is narrow (five planted edits passed) | A1, A2 — a sweep over every panel payload and page for a numeral above the clearance outside Level cells, with one case per planted edit: a numeral in the People Clearance chip, one in a `title`, the level tone with a stray space, and prose such as "level 2 of 4" |
+| The probe misses icons, dots, bars and `overflow: hidden` | A2 — the screen's render check, extended as the issue describes |
+| A limited reader sees the `Updated` date of the version they see | A2 — the shown revision's `created_at` (§12.3), never `pages.updated_at` |
+| Readers below the top clearance see real revision numbers, gaps included | A4, A5 — ids as stored, no renumbering (§12.4, §12.5) |
+| 55 captures nobody viewed | Not carried: the build has no captures; the owner judges the screens in the browser |
 
 ## Appendix A. R3 closure map
 
