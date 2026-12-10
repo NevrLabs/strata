@@ -260,28 +260,29 @@ the built Worker. They prove different things.
    stops when the checkout has a `.dev.vars` that does not carry the marker, because that file is a
    developer's own: it names the file and neither overwrites nor removes it. Otherwise it writes the
    throwaway `.dev.vars` holding the three values, whose first line is the marker `#
-   strata-smoke-throwaway`, whether there is no file or a marked one left by an earlier run whose
-   build failed before `run` could start. The check and the write live in that step and not in the
-   script's present body, because that body starts after the build
-   (`.github/workflows/ci.yml:50-53`), too late to write a file the build reads. That body is `run`,
-   and it is what the script does when no step is named. Its existing exit trap
-   (`scripts/smoke.sh:27`) is extended to remove the throwaway as well as stop the server, because a
-   second `trap … EXIT` replaces the first, and it removes the file only when its first line is the
-   marker. The file is git-ignored (`.gitignore:7`). Nothing else is exported and no
-   process-environment switch is set, because that switch copies the runner's whole environment into
-   the build output. The copy the build leaves under `dist/` holds the three values and the Wrangler
-   config's own variables, nothing more; it is git-ignored (`.gitignore:2`) and is not deployed.
-   `.github/workflows/ci.yml` is therefore A1's file too, and nothing is committed either way. The
-   values are throwaway. The issuer is an unresolvable host, `https://issuer.invalid`, so the one
-   smoke line whose answer changes, the sign-in check (`src/auth/routes/login.ts:24-26`), is a fast
-   503 and CI never depends on the real IdP. The seeded row's fields are as the reader code reads
-   them (`src/auth/index.ts:164-185`, `src/auth/sessions.ts:64-76`): `id_hash` is the lowercase hex
-   SHA-256 of a fixed cookie value that is not the literal `smoke` (the push check sends that one),
-   `perms_json` a JSON array holding `"space:manage"`, `expires_at` and `access_exp` Unix seconds in
-   the future, `sub` and `clearance` non-null. A1 then re-reads the smoke lines that assumed sign-in
-   was unconfigured (`scripts/smoke.sh:229-240`). With that cookie, `GET /_strata/admin/data/pages`
-   must answer 200 and a body holding `"rows"`. Only the static child can answer that: were it
-   missing, the catch-all would answer the miss for that path too.
+   strata-smoke-throwaway`, whether there is no file or a marked one left by an earlier run that
+   stopped before `run` installed its trap: a failed build, or a failed seed (`scripts/smoke.sh:23`
+   runs before the trap at `:27`). The check and the write live in that step and not in the script's
+   present body, because that body starts after the build (`.github/workflows/ci.yml:50-53`), too
+   late to write a file the build reads. That body is `run`, and it is what the script does when no
+   step is named. Its existing exit trap (`scripts/smoke.sh:27`) is extended to remove the throwaway
+   as well as stop the server, because a second `trap … EXIT` replaces the first, and it removes the
+   file only when its first line is the marker. The file is git-ignored (`.gitignore:7`). Nothing
+   else is exported and no process-environment switch is set, because that switch copies the
+   runner's whole environment into the build output. The copy the build leaves under `dist/` holds
+   the three values and the Wrangler config's own variables, nothing more; it is git-ignored
+   (`.gitignore:2`) and is not deployed. `.github/workflows/ci.yml` is therefore A1's file too, and
+   nothing is committed either way. The values are throwaway. The issuer is an unresolvable host,
+   `https://issuer.invalid`, so the one smoke line whose answer changes, the sign-in check
+   (`src/auth/routes/login.ts:24-26`), is a fast 503 and CI never depends on the real IdP. The
+   seeded row's fields are as the reader code reads them (`src/auth/index.ts:164-185`,
+   `src/auth/sessions.ts:64-76`): `id_hash` is the lowercase hex SHA-256 of a fixed cookie value
+   that is not the literal `smoke` (the push check sends that one), `perms_json` a JSON array
+   holding `"space:manage"`, `expires_at` and `access_exp` Unix seconds in the future, `sub` and
+   `clearance` non-null. A1 then re-reads the smoke lines that assumed sign-in was unconfigured
+   (`scripts/smoke.sh:229-240`). With that cookie, `GET /_strata/admin/data/pages` must answer 200
+   and a body holding `"rows"`. Only the static child can answer that: were it missing, the
+   catch-all would answer the miss for that path too.
 2. **A refused read is a miss.** Without a session, the K2 line stays as it was:
    `identical "admin data" "/_strata/admin/data/pages" "/_strata/admin/data/nothing"`.
    On its own it proved nothing about routing. A missing static child sends both requests
@@ -735,8 +736,7 @@ hard-deleted while the log names one of its revisions: deleting a page cascades 
 
 ```json
 { "page": { "path": "/operations/collection-run", "title": "Running a collection round",
-            "status": "published", "revision_id": 222, "published_revision_id": 222,
-            "head_revision_id": 222, "archived": false },
+            "status": "published", "revision_id": 222, "published_revision_id": 222, "archived": false },
   "revisions": [ { "id": 222, "title": "Running a collection round", "level": 2,
                    "author_name": "Dewi Kartika", "created_at": "2026-12-08 11:33",
                    "description": "Fix stop order after route change", "published": true } ] }
@@ -745,16 +745,17 @@ hard-deleted while the log names one of its revisions: deleting a page cascades 
 Revision ids are real and gaps stay: `listPanelRevisions` drops hidden rows and never counts them
 (`src/store/revisions.ts:24-32`, `docs/design.md:58`). `published` is `id ===
 published_revision_id`. The page block carries no page id (§12.9 row 40), and it names nothing
-outside the list under it. `title`, `revision_id` and `head_revision_id` come from that list's first
-row, the newest revision the reader may read, for every reader alike. So `head_revision_id` is never
-the id of a revision the reader may not read. For a reader without `page:write` the first row is the
-published revision, so a newer draft's id is never given. For a `page:write` holder it is not the
-page's head when the head sits above their clearance: the wiki gives that writer History
-(`src/store/revisions.ts:13-15`), and the editor's target row would name that head, since its
-`title` is the head revision's (`src/store/write.ts:55-56`). `path` and `status` come from the page
-row: for a reader without `page:write` through §2's listing rule; for a `page:write` holder through
-a read of those two columns alone, which A4 adds beside `listPanelRevisions`, because the listing
-rule may leave the page out. `readTarget` stays unexported and is not read here
+outside the list under it. The block names no head revision id at all. `title` and `revision_id`
+come from that list's first row, the newest revision the reader may read, for every reader alike, so
+no id of a revision the reader may not read is ever given. For a reader without `page:write` the
+first row is the published revision, so a newer draft's id is never given. For a `page:write` holder
+it is not the page's head when the head sits above their clearance: the wiki gives that writer
+History (`src/store/revisions.ts:13-15`), and the editor's target row would name that head, since
+its `title` is the head revision's (`src/store/write.ts:55-56`). `path` and `status` come from the
+page row: for a reader without `page:write` through §2's listing rule; for a `page:write` holder
+through a read of those two columns alone that lives inside `listPanelRevisions` and is exported
+nowhere, so no route can test through it whether a hidden or an archived path exists. A4 adds it
+because the listing rule may leave the page out. `readTarget` stays unexported and is not read here
 (`src/store/write.ts:58-62`). `published_revision_id` is given only when that revision is in the
 reader's list. A reader whose list would be empty gets the 404, as a reader without `page:write`
 already does. An archived page has no History here, as in the wiki (`src/store/revisions.ts:15`).
@@ -1132,7 +1133,7 @@ there and what is not.
 | 13 | Pages | the wiki URL of a row | `src/store/sidebar.ts:16`, served by `src/plugin/routes/Page.astro:13-16` |
 | 14 | Page history | the page row (status, shown revision) | `src/store/pages.ts:32` |
 | 15 | Page history | the revisions the reader may see | `src/store/revisions.ts:25-32` |
-| 16 | Page history | the head revision id | `MISSING` — `EditTarget` has it but is gated on `page:write` (`src/store/write.ts:85-89`); `getPage` returns only the shown revision (`src/store/pages.ts:34`) |
+| 16 | Page history | the newest revision the reader may read, its id and title | `MISSING` — `EditTarget` has it but is gated on `page:write` (`src/store/write.ts:85-89`); `getPage` returns only the shown revision (`src/store/pages.ts:34`) |
 | 17 | Page history | the diff of two revisions | `MISSING` for the panel — `getDiff` (`src/store/revisions.ts:35-42`) and `/_strata/diff/<a>/<b>` (`src/plugin/routes/diff.astro:14`) apply the wiki's rule, which denies a non-writer every pair (M1); A4's `getPanelDiff` is the panel's |
 | 18 | Audit log | rows, newest first | `src/store/audit.ts:85-121` |
 | 19 | Audit log | the total for the window | `MISSING` |
@@ -1234,7 +1235,7 @@ unaudited, which breaks K12 (M4).
 | **A5** Audit log, the read row, the remaining audit sites | Audit log; Sync errors | `src/store/audit.ts` (action filter, count, `adminAuditRead`, the sealed cursor, the page-less level test), `src/store/write.ts`, `src/store/import.ts`, `src/store/sync.ts` (the nine existing call sites move to the helper A2 added), `src/plugin/routes/admin-data-audit.ts`, `admin-audit.astro`, component, `scripts/guards.mjs` (the new rule, matched on whole file text) | `test/store/audit-query.test.ts` — a filter cannot widen the clearance set, the `path=` filter matches `$.path` alone and returns no row for a hidden prefix, the CSV and the Overview card come from the one row builder and carry no stripped key, `total` equals the rows, one read row is written with `to_level = clearance` and appears on the next read of the same reader; a level-2 manager never sees a level-4 manager's read row; its detail holds filter names and no typed value; `actor_name` is stored, a row written before the migration shows its sub, an altered, malformed or foreign-key cursor is a 400, and a decoded token shows neither the time nor the row id as text. The guards script fails if `INSERT INTO audit` occurs outside `src/store/audit.ts` |
 | **A8** Sync sources | Sync sources | `src/store/sync.ts` (`source_id` in `auditSyncRows`, push rows gain `last_applied_sha`, new `countSourcePages`), `src/plugin/routes/admin-data-sources.ts`, `admin-sync-sources.astro`, `test/http/push.test.ts` (the exact-match test at `:216-223` learns the new key) | `test/store/sync-sources-admin.test.ts` — counts are the reader's own set; a revoked source still lists with `revoked: true`; two sources sharing one `repo` get their own error rows; a push row shows `resuming: false` and never the cursor's value; a source with no listed page carries no `glob` or `path_prefix`, in its error rows' `origin_path` too (D-7) |
 | **A3** Overview | Overview | `src/store/admin.ts` (aggregates), `src/plugin/routes/admin-data-overview.ts`, `admin-overview.astro`, component | `test/store/admin-overview.test.ts` — totals equal the listing's, shares sum to 100.0, the activity card returns only rows `listAudit` returns, through the audit read's one row builder, the rail's state groups by `source_id`, and no payload carries a numeral above the reader's clearance |
-| **A4** Page history | Page history | `src/store/revisions.ts` (`PANEL_VISIBLE`, `listPanelRevisions`, `getPanelDiff`, and for a writer the page row's `path` and `status`), `src/store/write.ts:233` (`reader.name`), `src/plugin/routes/admin-data-history.ts`, `src/plugin/routes/admin-data-diff.ts` (new), `admin-history.astro`, component | `test/store/revisions-visible.test.ts` (begun in A2, extended here) — a page that was never published lists nothing to a reader without `page:write`; after a publish it lists the published revision; a revision saved after it is off the line; a revision saved between two publishes and never published is off the line after the second publish. `test/http/admin-history.test.ts` — a limited manager gets real ids with gaps, no revision above the clearance, `head_revision_id`, `revision_id` and `title` equal to the first listed row's for every reader, so a manager gets the published revision's id where the head is a newer draft and never the draft's, the one 404 for a draft page and for an archived page, and a new revision carrying the signer's name; a `page:write` holder still lists a draft page's revisions and gets the 404 for an archived page; a writer whose clearance is below the page's published level still lists its draft revisions at or below their clearance, as the wiki does; a writer whose head is above their clearance gets the title and the ids of the newest revision at or below it and never the head's; a reader whose list would be empty gets the 404. `test/http/admin-diff.test.ts` — a `space:manage` manager without `page:write` gets a diff of two of a page's revisions, a pair with a side above the clearance is the one 404, so are an archived page's pair, a draft page's pair and a pair with a side the publication log does not name for a reader without `page:write`, a cross-page pair and a pair with equal ids are the 404, the reply carries no `page_id`, and a top-level side writes its read row |
+| **A4** Page history | Page history | `src/store/revisions.ts` (`PANEL_VISIBLE`, `listPanelRevisions`, `getPanelDiff`, and, unexported, for a writer the page row's `path` and `status`), `src/store/write.ts:233` (`reader.name`), `src/plugin/routes/admin-data-history.ts`, `src/plugin/routes/admin-data-diff.ts` (new), `admin-history.astro`, component | `test/store/revisions-visible.test.ts` (begun in A2, extended here) — a page that was never published lists nothing to a reader without `page:write`; after a publish it lists the published revision; a revision saved after it is off the line; a revision saved between two publishes and never published is off the line after the second publish. `test/http/admin-history.test.ts` — a limited manager gets real ids with gaps, no revision above the clearance, `revision_id` and `title` equal to the first listed row's for every reader and the block carries no head revision id, so a manager gets the published revision's id where the head is a newer draft and never the draft's, the one 404 for a draft page and for an archived page, and a new revision carrying the signer's name; a `page:write` holder still lists a draft page's revisions and gets the 404 for an archived page; a writer whose clearance is below the page's published level still lists its draft revisions at or below their clearance, as the wiki does; a writer whose head is above their clearance gets the title and the id of the newest revision at or below it and never the head's; a reader whose list would be empty gets the 404; a writer whose published revision is above their clearance gets no `published_revision_id` and no row marked `published`. `test/http/admin-diff.test.ts` — a `space:manage` manager without `page:write` gets a diff of two of a page's revisions, a pair with a side above the clearance is the one 404, so are an archived page's pair, a draft page's pair and a pair with a side the publication log does not name for a reader without `page:write`, a cross-page pair and a pair with equal ids are the 404, the reply carries no `page_id`, and a top-level side writes its read row |
 | **A6** People | People | `src/store/people.ts` (new), `src/plugin/routes/admin-data-people.ts`, `admin-people.astro` | `test/store/people.test.ts` — the returned keys exclude `id_hash`/`refresh_enc`/`id_token_enc`, an expired session is absent, a row above the clearance carries `clearance: null` and no numeral, `by_level` sums to 100.0 |
 | **A7** Settings | Settings | `src/store/import.ts` (`operatorConfigured`), `src/auth/config.ts` (a `Reader`-taking view that cannot return secrets), `src/middleware.ts` (`locals.adminConfig`), `src/env.d.ts` (`App.Locals.adminConfig`, next to `refreshNow` at `:5-16`), `src/plugin/routes/admin-data-settings.ts`, `admin-settings.astro` | `test/http/admin-settings.test.ts` — the payload carries no secret, no `cap` or agent-cap limit below the top clearance, and `idp.levels`/`idp.perms` are filtered on the server |
 
