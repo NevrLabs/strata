@@ -262,10 +262,12 @@ the built Worker. They prove different things.
    script first unsets the other names the Worker reads, `OPERATOR_TOKEN` among them: a
    developer shell that exports them would otherwise turn the operator lines red. If the
    preview's runtime does not honour the switch, A1 writes a throwaway `.dev.vars` before
-   the preview starts (`scripts/smoke.sh:25`) instead. `.dev.vars` is git-ignored
-   (`.gitignore:7`), and the script's existing exit trap (`scripts/smoke.sh:27`) is
-   extended to remove that file as well as stop the server, because a second
-   `trap … EXIT` replaces the first. Nothing is committed either way. The seeded row's
+   the preview starts (`scripts/smoke.sh:25`) instead, and only when the checkout has none: a
+   `.dev.vars` that is already there is a developer's own file, so the script stops with a message
+   that names it and neither overwrites it nor removes it. The throwaway file is git-ignored
+   (`.gitignore:7`), and the script's existing exit trap (`scripts/smoke.sh:27`) is extended to
+   remove it as well as stop the server, because a second `trap … EXIT` replaces the first. Nothing
+   is committed either way. The seeded row's
    fields are as the reader code reads them (`src/auth/index.ts:164-185`,
    `src/auth/sessions.ts:64-76`): `id_hash` is the lowercase hex SHA-256 of a fixed cookie
    value that is not the literal `smoke` (the push check sends that one), `perms_json` a
@@ -638,10 +640,10 @@ History for them, and both data routes answer the K2 404: `getPage` serves a dra
 of those revisions would hand over the same bodies. The wiki's own history route is
 unchanged. `listPanelRevisions(reader, path)` and `getPanelDiff(reader, before, after)`
 implement both halves in `src/store/revisions.ts` (A4) over one shared `PANEL_VISIBLE`
-predicate — the page passes §12.1's **Page listed** test, the revision's own level is ≤
-the reader's clearance, and for a reader without `page:write` the page is published and
-the publication log names the revision — and neither calls `getRevision` or `getDiff`,
-whose `? = 1` clause and `status <> 'archived'` test are the wiki's rule
+predicate — the page passes §12.1's **Page listed** test and is not archived, for every reader
+alike, the revision's own level is ≤ the reader's clearance, and for a reader without `page:write`
+the page is published and the publication log names the revision — and neither calls `getRevision`
+or `getDiff`, whose `? = 1` clause and `status <> 'archived'` test are the wiki's rule
 (`src/store/revisions.ts:13-15,35-42`). Without the second half, the approved screen's
 "7 revisions you can see · head 223" would draw one revision (M1): `listRevisions`
 admits a non-published revision only to `page:write`, and a `space:manage` manager
@@ -667,11 +669,20 @@ END;
 ```
 
 The table gets the same two `RAISE(ABORT)` triggers the audit table has
-(`migrations/0001_init.sql:78-84`), so it can be added to and never rewritten, and the
-K12 scan learns its name (`scripts/guards.mjs:38`). The migration ends with one
-backfill: `INSERT INTO revision_publications SELECT published_revision_id FROM pages
-WHERE published_revision_id IS NOT NULL`, so every page's current published revision is
-named from the migration on. Every publish moves `pages.published_revision_id`. That column
+(`migrations/0001_init.sql:78-84`), so it can be added to and never rewritten, and the K12 scan
+learns its name (`scripts/guards.mjs:38`). The migration backfills in two steps. First, every
+revision that an audit row of action `publish`, `sync_import` or `sync_level_change` names. Those
+three paths always publish the revision they name, in the same batch and under the same guard
+(`src/store/write.ts:324-327`, `:339-341`; `src/store/sync.ts:170-173`, `:195-199`), so each such
+revision was published, whatever the page's current revision is now. Second, each page's current
+published revision: `INSERT OR IGNORE INTO revision_publications SELECT published_revision_id FROM
+pages WHERE published_revision_id IS NOT NULL`. What those two steps cannot recover stays off the
+line: a revision the operator import published, because its `operator_import` row does not say
+whether the entry was a draft (`src/store/import.ts:96-100`), and a revision published before its
+path wrote an audit row at all. Such a revision is hidden from a reader without `page:write` and
+still read by a `page:write` holder. That is the one place where the line is shorter than the truth;
+it never runs the other way, and it ends at the migration, because from A4 on the trigger names
+every publish. Every publish moves `pages.published_revision_id`. That column
 has three writes today, all `UPDATE` statements: the web (`src/store/write.ts:339`), the
 operator import (`src/store/import.ts:110`) and the sync (`src/store/sync.ts:197`); the
 panel's Change level adds a fourth of the same shape (§12.3), and no statement inserts a
@@ -1175,7 +1186,7 @@ unaudited, which breaks K12 (M4).
 | **A5** Audit log, the read row, the remaining audit sites | Audit log; Sync errors | `src/store/audit.ts` (action filter, count, `adminAuditRead`, the sealed cursor, the page-less level test), `src/store/write.ts`, `src/store/import.ts`, `src/store/sync.ts` (the nine existing call sites move to the helper A2 added), `src/plugin/routes/admin-data-audit.ts`, `admin-audit.astro`, component, `scripts/guards.mjs` (the new rule, matched on whole file text) | `test/store/audit-query.test.ts` — a filter cannot widen the clearance set, the `path=` filter matches `$.path` alone and returns no row for a hidden prefix, the CSV and the Overview card come from the one row builder and carry no stripped key, `total` equals the rows, one read row is written with `to_level = clearance` and appears on the next read of the same reader; a level-2 manager never sees a level-4 manager's read row; its detail holds filter names and no typed value; `actor_name` is stored, a row written before the migration shows its sub, an altered, malformed or foreign-key cursor is a 400, and a decoded token shows neither the time nor the row id as text. The guards script fails if `INSERT INTO audit` occurs outside `src/store/audit.ts` |
 | **A8** Sync sources | Sync sources | `src/store/sync.ts` (`source_id` in `auditSyncRows`, push rows gain `last_applied_sha`, new `countSourcePages`), `src/plugin/routes/admin-data-sources.ts`, `admin-sync-sources.astro`, `test/http/push.test.ts` (the exact-match test at `:216-223` learns the new key) | `test/store/sync-sources-admin.test.ts` — counts are the reader's own set; a revoked source still lists with `revoked: true`; two sources sharing one `repo` get their own error rows; a push row shows `resuming: false` and never the cursor's value; a source with no listed page carries no `glob` or `path_prefix`, in its error rows' `origin_path` too (D-7) |
 | **A3** Overview | Overview | `src/store/admin.ts` (aggregates), `src/plugin/routes/admin-data-overview.ts`, `admin-overview.astro`, component | `test/store/admin-overview.test.ts` — totals equal the listing's, shares sum to 100.0, the activity card returns only rows `listAudit` returns, through the audit read's one row builder, the rail's state groups by `source_id`, and no payload carries a numeral above the reader's clearance |
-| **A4** Page history | Page history | `src/store/revisions.ts` (`PANEL_VISIBLE`, `listPanelRevisions`, `getPanelDiff`), `src/store/write.ts:233` (`reader.name`), `src/plugin/routes/admin-data-history.ts`, `src/plugin/routes/admin-data-diff.ts` (new), `admin-history.astro`, component, `migrations/0010_revision_publications.sql` (new), `scripts/guards.mjs` (the K12 scan learns the table) | `test/store/revisions-visible.test.ts` — a page that was never published lists nothing to a reader without `page:write`; after a publish it lists the published revision; a revision saved after it is off the line; a revision saved between two publishes and never published is off the line after the second publish; the migration's backfill names every page's current published revision; the table refuses `UPDATE` and `DELETE`. `test/http/admin-history.test.ts` — a limited manager gets real ids with gaps, no revision above the clearance, no head id when the head is not the published revision, the one 404 for a draft page and for an archived page, and a new revision carrying the signer's name; a `page:write` holder still lists a draft page's revisions and gets the 404 for an archived page. `test/http/admin-diff.test.ts` — a `space:manage` manager without `page:write` gets a diff of two of a page's revisions, a pair with a side above the clearance is the one 404, so are an archived page's pair, a draft page's pair and a pair with a side the publication log does not name for a reader without `page:write`, a cross-page pair and a pair with equal ids are the 404, the reply carries no `page_id`, and a top-level side writes its read row |
+| **A4** Page history | Page history | `src/store/revisions.ts` (`PANEL_VISIBLE`, `listPanelRevisions`, `getPanelDiff`), `src/store/write.ts:233` (`reader.name`), `src/plugin/routes/admin-data-history.ts`, `src/plugin/routes/admin-data-diff.ts` (new), `admin-history.astro`, component, `migrations/0010_revision_publications.sql` (new), `scripts/guards.mjs` (the K12 scan learns the table) | `test/store/revisions-visible.test.ts` — a page that was never published lists nothing to a reader without `page:write`; after a publish it lists the published revision; a revision saved after it is off the line; a revision saved between two publishes and never published is off the line after the second publish; the migration's backfill names every page's current published revision, a revision an older `publish` audit row names and one a `sync_import` row names, and none that only an `operator_import` row names; the table refuses `UPDATE` and `DELETE`. `test/http/admin-history.test.ts` — a limited manager gets real ids with gaps, no revision above the clearance, no head id when the head is not the published revision, the one 404 for a draft page and for an archived page, and a new revision carrying the signer's name; a `page:write` holder still lists a draft page's revisions and gets the 404 for an archived page. `test/http/admin-diff.test.ts` — a `space:manage` manager without `page:write` gets a diff of two of a page's revisions, a pair with a side above the clearance is the one 404, so are an archived page's pair, a draft page's pair and a pair with a side the publication log does not name for a reader without `page:write`, a cross-page pair and a pair with equal ids are the 404, the reply carries no `page_id`, and a top-level side writes its read row |
 | **A6** People | People | `src/store/people.ts` (new), `src/plugin/routes/admin-data-people.ts`, `admin-people.astro` | `test/store/people.test.ts` — the returned keys exclude `id_hash`/`refresh_enc`/`id_token_enc`, an expired session is absent, a row above the clearance carries `clearance: null` and no numeral, `by_level` sums to 100.0 |
 | **A7** Settings | Settings | `src/store/import.ts` (`operatorConfigured`), `src/auth/config.ts` (a `Reader`-taking view that cannot return secrets), `src/middleware.ts` (`locals.adminConfig`), `src/env.d.ts` (`App.Locals.adminConfig`, next to `refreshNow` at `:5-16`), `src/plugin/routes/admin-data-settings.ts`, `admin-settings.astro` | `test/http/admin-settings.test.ts` — the payload carries no secret, no `cap` or agent-cap limit below the top clearance, and `idp.levels`/`idp.perms` are filtered on the server |
 
