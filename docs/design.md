@@ -269,31 +269,32 @@ the built Worker. They prove different things.
    fails never reaches `run`, so the throwaway would stay for a later build to read; two things
    prevent that. CI runs `clean` in a step with `if: always()` after its smoke step, and that step
    fails if a marked file is still there. By hand the sequence is one command, `scripts/smoke.sh
-   all`: `prepare`, then `pnpm build`, then `run`, under one exit trap that calls `clean`, so a
-   failed build leaves nothing behind. A second run must seed the same state, and today it cannot:
-   the seed inserts fixed ids (`test/fixtures/seed.sql:3-36`), which a local database that already
-   holds them refuses, by hand as in CI on a reused runner. So A1 makes the seed delete its own
-   fixed rows first, and the job applies it twice before the smoke and expects the second
-   application to succeed. A developer who runs `pnpm build` on its own after a failed `prepare`
-   still reads the throwaway, so `prepare` prints that the file is there and which step removes it.
-   `run`'s existing exit trap (`scripts/smoke.sh:27`) is extended to remove the throwaway as well as
-   stop the server, because a second `trap … EXIT` replaces the first, and it removes the file only
-   when its first line is the marker. The file is git-ignored (`.gitignore:7`). Nothing else is
-   exported and no process-environment switch is set, because that switch copies the runner's whole
-   environment into the build output. The copy the build leaves under `dist/` holds the three values
-   and the Wrangler config's own variables, nothing more; it is git-ignored (`.gitignore:2`) and is
-   not deployed. `.github/workflows/ci.yml` is therefore A1's file too, and nothing is committed
-   either way. The values are throwaway. The issuer is an unresolvable host,
-   `https://issuer.invalid`, so the one smoke line whose answer changes, the sign-in check
-   (`src/auth/routes/login.ts:24-26`), is a fast 503 and CI never depends on the real IdP. The
-   seeded row's fields are as the reader code reads them (`src/auth/index.ts:164-185`,
-   `src/auth/sessions.ts:64-76`): `id_hash` is the lowercase hex SHA-256 of a fixed cookie value
-   that is not the literal `smoke` (the push check sends that one), `perms_json` a JSON array
-   holding `"space:manage"`, `expires_at` and `access_exp` Unix seconds in the future, `sub` and
-   `clearance` non-null. A1 then re-reads the smoke lines that assumed sign-in was unconfigured
-   (`scripts/smoke.sh:229-240`). With that cookie, `GET /_strata/admin/data/pages` must answer 200
-   and a body holding `"rows"`. Only the static child can answer that: were it missing, the
-   catch-all would answer the miss for that path too.
+   all`: `prepare`, then `pnpm build`, then the local migrations the job applies before its smoke
+   (`.github/workflows/ci.yml:47-48`), because a fresh local database has no tables for the seed to
+   fill, then `run`, under one exit trap that calls `clean`, so a failed build leaves nothing
+   behind. A second run must seed the same state, and today it cannot: the seed inserts fixed ids
+   (`test/fixtures/seed.sql:3-36`), which a local database that already holds them refuses, by hand
+   as in CI on a reused runner. So A1 makes the seed delete its own fixed rows first, and the job
+   applies it twice before the smoke and expects the second application to succeed. A developer who
+   runs `pnpm build` on its own after a failed `prepare` still reads the throwaway, so `prepare`
+   prints that the file is there and which step removes it. `run`'s existing exit trap
+   (`scripts/smoke.sh:27`) is extended to remove the throwaway as well as stop the server, because a
+   second `trap … EXIT` replaces the first, and it removes the file only when its first line is the
+   marker. The file is git-ignored (`.gitignore:7`). Nothing else is exported and no
+   process-environment switch is set, because that switch copies the runner's whole environment into
+   the build output. The copy the build leaves under `dist/` holds the three values and the Wrangler
+   config's own variables, nothing more; it is git-ignored (`.gitignore:2`) and is not deployed.
+   `.github/workflows/ci.yml` is therefore A1's file too, and nothing is committed either way. The
+   values are throwaway. The issuer is an unresolvable host, `https://issuer.invalid`, so the one
+   smoke line whose answer changes, the sign-in check (`src/auth/routes/login.ts:24-26`), is a fast
+   503 and CI never depends on the real IdP. The seeded row's fields are as the reader code reads
+   them (`src/auth/index.ts:164-185`, `src/auth/sessions.ts:64-76`): `id_hash` is the lowercase hex
+   SHA-256 of a fixed cookie value that is not the literal `smoke` (the push check sends that one),
+   `perms_json` a JSON array holding `"space:manage"`, `expires_at` and `access_exp` Unix seconds in
+   the future, `sub` and `clearance` non-null. A1 then re-reads the smoke lines that assumed sign-in
+   was unconfigured (`scripts/smoke.sh:229-240`). With that cookie, `GET /_strata/admin/data/pages`
+   must answer 200 and a body holding `"rows"`. Only the static child can answer that: were it
+   missing, the catch-all would answer the miss for that path too.
 2. **A refused read is a miss.** Without a session, the K2 line stays as it was:
    `identical "admin data" "/_strata/admin/data/pages" "/_strata/admin/data/nothing"`.
    On its own it proved nothing about routing. A missing static child sends both requests
