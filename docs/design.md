@@ -519,22 +519,21 @@ always a web page (drafts are written only by a save or the import, `src/store/w
 `src/store/import.ts:85`) and a listed draft has every level at or below the reader, so on a draft
 row each boolean says only what the reader holds: `editable` that they hold `page:write`,
 `archivable` `space:manage`, and `classifiable` `page:classify` where the row has no published
-    pointer, because a draft page is offered Change level (next section) and the button is drawn
-    from that boolean. Two draft rows are the exceptions. An operator import of a `draft: true`
-    entry at the path of a `repo` page makes a draft whose source is `repo`
-    (`src/store/import.ts:103-107`, which sets the status without a source test); on it `editable`,
-    `archivable` and `classifiable` are `false` whatever the reader holds, so the row shows that it
-    is not a web page; its `readable` is the reader's alone, as on any draft row. It needs an
-    operator action to exist, and its level is at or below the reader's. And the same import at the
-    path of a published web page leaves a draft that still carries its published pointer, the third
-    state of §12.3: Change level answers it the 409, so there `classifiable` is `false` as well and
-    the button is not drawn. The row says what that 409 would have said, that the page has a
-    published revision, and no more. The pointer is read inside the row builder; the row still
-    carries no revision id. An archived row carries
-`archivable` only, and it is `false`. The links are drawn from the path and these booleans alone. It
-carries no `level`, `order`, `source`, `updated_at`, `sync_source_id` or revision id, whatever is
-true of them, and the filters and sorts give none of them back (above). The fields described above
-belong to a published page's row.
+pointer, because a draft page is offered Change level (next section) and the button is drawn from
+that boolean. Two draft rows are the exceptions. An operator import of a `draft: true` entry at the
+path of a `repo` page makes a draft whose source is `repo` (`src/store/import.ts:103-107`, which
+sets the status without a source test); on it `editable`, `archivable` and `classifiable` are
+`false` whatever the reader holds, so the row shows that it is not a web page; its `readable` is the
+reader's alone, as on any draft row. It needs an operator action to exist, and its level is at or
+below the reader's. And the same import at the path of a published web page leaves a draft that
+still carries its published pointer, the third state of §12.3: Change level answers it the 409, so
+there `classifiable` is `false` as well and the button is not drawn. The row says what that 409
+would have said, that the page has a published revision, and no more. The pointer is read inside the
+row builder; the row still carries no revision id. An archived row carries `archivable` only, and it
+is `false`. The links are drawn from the path and these booleans alone. It carries no `level`,
+`order`, `source`, `updated_at`, `sync_source_id` or revision id, whatever is true of them, and the
+filters and sorts give none of them back (above). The fields described above belong to a published
+page's row.
 
 The action booleans are computed server-side with the predicate each action actually
 uses (`src/store/write.ts:74-78`), which is how a visible page with a hidden head becomes
@@ -542,10 +541,10 @@ uses (`src/store/write.ts:74-78`), which is how a visible page with a hidden hea
 
 - `editable` = `page:write`, `source = 'web'`, and the head visible at or below clearance
   (`src/store/write.ts:74-78,172`);
-- `classifiable` = `page:classify` **and the level route's whole guard** — not `editable`,
-  which is the `page:write` test the route exists to avoid (M2, N1): `space:manage`,
-  `source = 'web'`, and a page this reader may list whose head is its published revision or that has
-    no published revision (§12.3's Change level);
+- `classifiable` = `page:classify` **and the level route's whole guard** — not `editable`, which is
+  the `page:write` test the route exists to avoid (M2, N1): `space:manage`, `source = 'web'`, and a
+  page this reader may list whose head is its published revision or that has no published revision
+  (§12.3's Change level);
 - `archivable` = `space:manage`, `source = 'web'`, `status <> 'archived'`, and
   max(head, published) ≤ clearance, a missing published level read as 0 (`src/store/write.ts:361-368`, as amended in A1 — the
   status test is new, because `archivePage` answers an archived row with the 404,
@@ -685,23 +684,20 @@ these rules
     accepted with §6's residuals.
   - **Audit.** One row through the audit helper (§12.5): action `classify`, `from_level`,
     `to_level` and `actor_name`, in the same batch.
-  A2's tests: a `space:manage` + `page:classify` holder without `page:write` raises a
-  level; a reader below then sees the new level at once; a level above the clearance is
-  refused; a non-classifier's drop is refused; a published page with a newer draft is a
-  409 that writes nothing, including a published level-2 page whose draft head is level 4
-  for a clearance-2 classifier, after which the level-4 body is still unpublished, and
-  that 409 carries no `head` and no `diff`; a draft row that still carries a published pointer, as
-    the operator import leaves one, is the same 409 and writes nothing; a POST whose `head` is not
-    the page's head is that conflict and writes nothing, a publish landing between the manager's
-    read and the request included; a lost race writes nothing and answers `{error: 'conflict'}` and
-    nothing else; an archive landing first answers the guard's 404 and writes nothing; a request
-    with no `head` on a draft row that is published by now is that conflict and not a 400; a reader
-    without the keys gets the 404 for
-    `{level: 9}` as for any other body, and for a missing `head`; a drop whose re-check fails is a
-    403, and so is a drop whose refreshed clearance no longer reaches max(old, new); a
-  refreshed reader who has lost
-  `page:write` still cannot save; the audit row carries `from_level`, `to_level` and
-  `actor_name`.
+A2's tests: a `space:manage` + `page:classify` holder without `page:write` raises a level; a reader
+  below then sees the new level at once; a level above the clearance is refused; a non-classifier's
+  drop is refused; a published page with a newer draft is a 409 that writes nothing, including a
+  published level-2 page whose draft head is level 4 for a clearance-2 classifier, after which the
+  level-4 body is still unpublished, and that 409 carries no `head` and no `diff`; a draft row that
+  still carries a published pointer, as the operator import leaves one, is the same 409 and writes
+  nothing; a POST whose `head` is not the page's head is that conflict and writes nothing, a publish
+  landing between the manager's read and the request included; a lost race writes nothing and
+  answers `{error: 'conflict'}` and nothing else; an archive landing first answers the guard's 404
+  and writes nothing; a request with no `head` on a draft row that is published by now is that
+  conflict and not a 400; a reader without the keys gets the 404 for `{level: 9}` as for any other
+  body, and for a missing `head`; a drop whose re-check fails is a 403, and so is a drop whose
+  refreshed clearance no longer reaches max(old, new); a refreshed reader who has lost `page:write`
+  still cannot save; the audit row carries `from_level`, `to_level` and `actor_name`.
 - **Archive** — `POST /_strata/edit/write/<path>` with `{action: 'archive'}`: the panel
   posts to the editor's own route, which checks the Origin (`src/plugin/routes/edit-write.ts:33`)
   and archives in one audited batch (`src/store/write.ts:359-394`). `space:manage` only,
@@ -949,14 +945,13 @@ NULL OR to_level <= ?)`: today that test sits inside the `page_id IS NOT NULL` b
 so `to_level` alone would hide nothing.
 
 The code has no audit read today: `auditRead` covers top-level page views only
-(`src/store/audit.ts:40-55`), and `listAudit` writes nothing. The screen's own HTML never
-reads rows, so a view writes one row, not two (m3); the data route is the only request that audits.
-    The row is written after the response and is not waited for. That is the owner's own K12 rule
-    for reads of the top level (`src/plugin/http.ts:24-34`) applied to this read, and its
-    consequence is stated rather than implied: the record is best-effort. A response whose row
-    failed to write cannot be told apart afterwards from a request that was never made, and nothing
-    here claims that it can. An export that must be on record before it leaves needs a different
-    rule, and that is the owner's to change.
+(`src/store/audit.ts:40-55`), and `listAudit` writes nothing. The screen's own HTML never reads
+rows, so a view writes one row, not two (m3); the data route is the only request that audits. The
+row is written after the response and is not waited for. That is the owner's own K12 rule for reads
+of the top level (`src/plugin/http.ts:24-34`) applied to this read, and its consequence is stated
+rather than implied: the record is best-effort. A response whose row failed to write cannot be told
+apart afterwards from a request that was never made, and nothing here claims that it can. An export
+that must be on record before it leaves needs a different rule, and that is the owner's to change.
 
 **Limited reader.** Only rows whose page is at or below clearance with both ends of a level
 change at or below it; a page-less row is hidden when its detail points at a page above the
@@ -1168,22 +1163,21 @@ of two tests, because a refused file need not be a page at all: a file with a no
 duplicate path, or one over 1 MB, is refused before any page row is written for it
 (`src/sync/reconcile.ts:203-224,330,349`), so the page probe has nothing to authorize its name
 against. The row is shown with its source, its `reason` and its time. D-7 accepts a source's
-    configuration on the strength of one visible page; it does not accept every file name the source
-    ever refused. So `origin_path` has one rule on every row the builder serves: it is shown only
-    when it is the origin path of a page the reader may list, and is `null` otherwise. That covers
-    `sync_error`, and it covers `sync_conflict` too. Its row keeps its `path`, the page's own
-    address at the collision, which the limited reader's page probe hides above the clearance
-    (§12.5). Its `origin_path` is another name: the rejected file's, recorded beside the address
-    when a file collides with a page owned by the web or by another source
-    (`src/sync/reconcile.ts:321,363`). The page the reader may list at that address does not make
-    the other file's name visible. The Sync screen's error list (A8) takes its rows through the same
-    builder, so it inherits this. A5's test: a create row that carries `path_prefix` reaches
-a reader who may list none of that source's pages without `path_prefix`, `glob` or any
-`origin_path`, a `sync_error` row whose path is no page the reader may list reaches every reader
-    with `origin_path` `null` and its `reason`, a `sync_conflict` row reaches the reader with its
-    `path` when they may list that page and with `origin_path` `null` unless that name is a listable
-    page's own, and a pre-A5 create row, or a row of a revoked source,
-loses the keys.
+configuration on the strength of one visible page; it does not accept every file name the source
+ever refused. So `origin_path` has one rule on every row the builder serves: it is shown only when
+it is the origin path of a page the reader may list, and is `null` otherwise. That covers
+`sync_error`, and it covers `sync_conflict` too. Its row keeps its `path`, the page's own address at
+the collision, which the limited reader's page probe hides above the clearance (§12.5). Its
+`origin_path` is another name: the rejected file's, recorded beside the address when a file collides
+with a page owned by the web or by another source (`src/sync/reconcile.ts:321,363`). The page the
+reader may list at that address does not make the other file's name visible. The Sync screen's error
+list (A8) takes its rows through the same builder, so it inherits this. A5's test: a create row that
+carries `path_prefix` reaches a reader who may list none of that source's pages without
+`path_prefix`, `glob` or any `origin_path`, a `sync_error` row whose path is no page the reader may
+list reaches every reader with `origin_path` `null` and its `reason`, a `sync_conflict` row reaches
+the reader with its `path` when they may list that page and with `origin_path` `null` unless that
+name is a listable page's own, and a pre-A5 create row, or a row of a revoked source, loses the
+keys.
 
 **States.** Empty: "No sync sources". Loading, error (503, §9), limited, denied.
 
