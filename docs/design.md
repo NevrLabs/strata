@@ -144,7 +144,7 @@ What the Strata plugin adds to the Starlight project (through `addIntegration`, 
 | K9 | Lost update | `IS ?` compare-and-swap plus UNIQUE | Concurrent saves, including a first save and a first publish → one 200, one 409 (P3) |
 | K10 | Attachment XSS | Type sniffed at upload. png, jpeg, gif and webp are served inline; everything else, pdf included, is `attachment` (F14: Chromium refuses its PDF viewer under `CSP: sandbox`, so an inline pdf is a blank frame). All get `Content-Security-Policy: sandbox; default-src 'none'` and `nosniff`. | An html or svg upload never renders inline, and a pdf is a download (P1) |
 | K11 | Forged or malformed token | §5 bearer checks and strict parsing | Table: bad `typ`; `alg` not allowed; `alg` ≠ JWK `alg`; unknown `kid`; bad signature; wrong `iss`; `aud` miss; `exp`/`nbf` at ±30 s; `act`; `cnf`; any `nv_crit`; duplicate JSON member; `01` / `1.0` / `1e3` integers; null or wrong-type claim (P2) |
-| K12 | Audit gaps or tampering | Level changes, publish, archive, sync conflicts and operator calls are audited. Reads of the top level are audited after the response (`ctx.waitUntil`). A panel read of the log writes one `admin_audit_read` row carrying the filters' **names** and the row count, at the reader's own level, so a lower reader never sees it (§12.5). The code has no update or delete path on `audit`. | Static test; one row per top-level view, none per lower view; one `admin_audit_read` per panel read, hidden from a lower clearance (P1/P3, A5) |
+| K12 | Audit gaps or tampering | Level changes, publish, archive, sync conflicts and operator calls are audited. Reads of the top level are audited after the response (`ctx.waitUntil`). A panel read of the log attempts one `admin_audit_read` row after the response, as a read of the top level does, and the attempt is best-effort (§12.5); the row carries the filters' **names** and the row count, at the reader's own level, so a lower reader never sees it. The code has no update or delete path on `audit`. | Static test; one row per top-level view, none per lower view; one `admin_audit_read` attempted per panel read, hidden from a lower clearance (P1/P3, A5) |
 | K13 | Attachment outlives its page | The attachment rule in §2 | Level-2 attachment on a page raised to level 4 or archived → K2 404 for a level-2 reader (P1) |
 | K14 | Sync clobbers web content | Reconcile skips `source=web` paths and audits `sync_conflict` | Test (P4) |
 | K15 | Unauthenticated operator write | `OPERATOR_TOKEN` compared in constant time; 404 when unset or wrong | Unset → 404; wrong → 404; nothing written (P1) |
@@ -922,9 +922,9 @@ vitest
 file cannot do this: the test pool runs inside workerd and reads no source file, and a
 literal scan would match the test itself. The column makes the trail immutable, which is what K12 is for.
 
-**Reading the log is audited (owner's rule, K12).** After the response, one
-`admin_audit_read` row is written through `ctx.waitUntil` — one per request, not one per row
-read. It is a page-less row, so it writes:
+**Reading the log is audited (owner's rule, K12).** After the response, one `admin_audit_read` row
+is attempted through `ctx.waitUntil`, best-effort — one per request, not one per row read. It is a
+page-less row, so it writes:
 
 - `to_level = reader.clearance`, never the level of anything it read;
 - `detail = { kind: reader.kind, filters: ["action", "path"], count: 30 }` — the **names** of
@@ -952,6 +952,10 @@ of the top level (`src/plugin/http.ts:24-34`) applied to this read, and its cons
 rather than implied: the record is best-effort. A response whose row failed to write cannot be told
 apart afterwards from a request that was never made, and nothing here claims that it can. An export
 that must be on record before it leaves needs a different rule, and that is the owner's to change.
+What an operator can detect is defined, and it is nothing in the product: a failed attempt writes
+one line to the Worker's own log through `console.error`, naming the action and the error and never
+a typed value. K12's row in the table of rules and its row in the rule map (§12.10) say "attempted",
+not "written", for that reason.
 
 **Limited reader.** Only rows whose page is at or below clearance with both ends of a level
 change at or below it; a page-less row is hidden when its detail points at a page above the
@@ -1295,7 +1299,7 @@ the code this section specifies; nothing in this column exists at `65024ec`.
 | **K3** nav and search | The Pages `q` runs over the managed listing's own `WHERE` with `%`/`_` escaped (`src/store/search.ts:8`); no panel result is fed into the wiki sidebar, and a panel link opens a page the listing returned | Pages, all links |
 | **K8** CSRF | Every **cookie** POST checks `isSameOrigin`: `/_strata/edit/write/*` (`src/plugin/routes/edit-write.ts:33`, the Archive action) and `/_strata/admin/level/*`. A bearer authorises only `/_strata/api/*` (`src/auth/index.ts:145`) and the operator routes, never a panel route. The one panel `GET` with a side effect writes the reader's own read row and nothing else (§12.5) | all, Pages' two writes |
 | **K12** writes audited | The panel writes three things: an archive (through `archivePage`, `src/store/write.ts:359-394`), a level change (`relevelPage`, one batch with its audit row, §12.3) and the audit-read row. Every write path in the code audits in its own batch (`src/store/write.ts:240-247`, `src/store/import.ts:95-100`, `src/store/sync.ts:169-193`), and A5 routes all ten audit statements through one helper that fills `actor_name` (§12.5) | all |
-| **K12** reads of the log audited | After the response, one `admin_audit_read` row per request, through `ctx.waitUntil` (`src/plugin/http.ts:24-34`), carrying the filters' **names** and the row count and `to_level = reader.clearance`, never a typed value | Audit, Sync errors, Overview activity |
+| **K12** reads of the log audited | After the response, one `admin_audit_read` row is attempted per request, through `ctx.waitUntil`, best-effort as §12.5 states (`src/plugin/http.ts:24-34`), carrying the filters' **names** and the row count and `to_level = reader.clearance`, never a typed value | Audit, Sync errors, Overview activity |
 | **K12** top-level page reads | The panel renders no page body, so `auditRead` (`src/store/audit.ts:40-55`) fires only where a body is rendered — the wiki page, the panel's diff route (which audits each side, §12.4) and the editor's 409 — not for a listing | all |
 | **K14** sync versus web | Sync sources is read-only in the panel; the archive action refuses a `repo` page (`src/store/write.ts:368`), the level route refuses one in its guard (§12.3) and the sync write guards ownership (`src/store/sync.ts:150-203`); no panel route can overwrite a `web` page | Pages, Sync |
 | Owner: a hidden page and a missing page look the same | Every listing's `WHERE`; the Pages empty state distinguishes "nothing for you" from "no filter match", never "some hidden" | all listings |
