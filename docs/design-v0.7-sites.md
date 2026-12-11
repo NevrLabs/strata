@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8o, answer the automated reviewer's passes on `8ca8f6f`
-through `f5bb28d`.
+TypeScript. The fix rounds after it, 8b to 8p, answer the automated reviewer's passes on `8ca8f6f`
+through `202f4e7`.
 
 ## 0. Where each decision comes from
 
@@ -111,7 +111,7 @@ The ranges copy base's ranges (`package.json:15-30`); the committed lockfile, no
 decides what they resolve to, and the exact set a past deploy ran is recorded in that run, not
 produced by step 4: a release summary that cites resolved versions must write them out.
 
-`astro.config.mjs` (the shape of `astro.config.mjs:1-29`, importing the package instead of `./src/plugin/index.ts`):
+`astro.config.mjs` (the shape of `astro.config.mjs:1-29`, importing the package instead of `./src/plugin/index.ts`, and A1's `persistState` line):
 
 ```js
 // @ts-check
@@ -120,9 +120,12 @@ import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
 import { strata } from '@nevrlabs/strata';
 
+// A local smoke points the adapter at its own state (§5.1); a deploy build sets nothing.
+const LOCAL_STATE = process.env.STRATA_LOCAL_STATE;
+
 export default defineConfig({
   output: 'server',
-  adapter: cloudflare(),
+  adapter: cloudflare({ persistState: LOCAL_STATE ? { path: LOCAL_STATE } : undefined }),
   prefetch: false,
   session: false,
   integrations: [
@@ -145,7 +148,7 @@ export default defineConfig({
 
 A bare specifier in `components` works: Starlight turns each entry into `export { default } from <id>` and only resolves ids starting with `.` against the root (`@astrojs/starlight@0.43.2` `dist/integrations/vite-virtual-modules.js:21,38`). `StrataOptions` accepts `levels` today (`src/plugin/index.ts:6-9`); `home` (S2) and `signIn` (Q3) are the only options this document adds. The sample above is Q3's public-only branch, which this document recommends; the signed-in branch omits `signIn` (its default is `true`) and adds the four `OIDC_*` vars to `wrangler.jsonc` below. Until Q3 is answered, nothing is provisioned (§5). The `idp: {...}` in `docs/design.md:21` is not an accepted option; S1 corrects that snippet with the one of §2.7.
 
-The sample passes the adapter no `persistState`: the local smoke of §5.1 and of the admin panel's A1 row (`docs/design.md:285,295-297` at the pin) sets it from `STRATA_LOCAL_STATE` in the site's own config, and the deploy path never does.
+The sample passes the adapter `persistState` from `STRATA_LOCAL_STATE` when it is set and nothing when it is not, as A1's row has the root config do (`docs/design.md:295-297` at the pin): the local smoke of §5.1 seeds that path and its `astro preview` must read it. A deploy build sets the variable nowhere, so it changes nothing there.
 
 `wrangler.jsonc` (the shape of `wrangler.jsonc:1-23`; push-only, so no `triggers`):
 
@@ -736,8 +739,13 @@ Steps, in order:
    - compares Worker `name`, every `d1_databases` entry's `binding`, `database_name` and
      `database_id`, every `r2_buckets` entry's `binding` and `bucket_name`, the resolved deploy
      account for each file (the file's `account_id` when it sets one, otherwise the supplied
-     account, in that order at `user/user.ts:325-355`), and the exact `secrets.required` set in
-     both. A difference fails the job with both values named.
+     account, in that order at `user/user.ts:325-355`), the exact `secrets.required` set in
+     both, and `migrations_table`: in both files it must be `d1_migrations`, the one table step
+     9 reads by name. Wrangler lists and applies against the table the config names
+     (`wrangler/src/d1/migrations/helpers.ts:109-110`) and creates it when it is missing
+     (`:146-153`), so a config that named another table would create that one on an existing
+     database before the pending-file check refused the release. A difference fails the job with
+     both values named.
    - requires the independently derived effective `signIn` mode of the built configuration to match
      that set: `[OPERATOR_TOKEN]`, or exactly
      `[OIDC_CLIENT_SECRET, SESSION_SECRET, OPERATOR_TOKEN]`. `signIn` is never inferred from which
@@ -800,53 +808,53 @@ Steps, in order:
      message. Which run may resume an authorized first install that stopped after applying some or
      all of its files is decided by one record the gate can read, `main`'s own history. After `git
      fetch --unshallow origin main` — step 1's clone is one commit deep, and a private repository
-     authenticates the fetch with the run token — `git log --first-parent --diff-filter=A
+     authenticates the fetch with the run token — `git log --first-parent --diff-filter=AM
      --format=%H origin/main -- <the site's path to it>` lists, oldest last, every commit that added
-     `deploy/first-install` to the `main` it landed on, and the oldest of them is the release that
-     owns the install. That record is kept for as long as the repository is, where a workflow's run
-     records are deleted after their retention, and no merge method distorts it: the first-parent
-     line is what landed on `main`. Such a run is a retry of that release only when `github.sha` is
-     that commit — a re-run, or a second dispatch of it: `deploy/first-install` present and no
-     serving version, the live ledger must be an ordered prefix of the package's `migrations/` at
-     `strata-commit` and hold nothing else — the empty baseline then admits exactly that ledger, not
-     only an empty one — and the release applies what is left. A ledger holding any other name is
-     not this install's database and stops it. Any other commit that carries the file is a
-     successor, and a successor that finds a ledger that is not empty stops unless the file carries
-     a reviewed handoff. A revert that removed the file and a later pull request that added it again
-     change nothing: both are younger than the commit that left the ledger. If `main` moved before
-     that release served — the freshness check below stops it, and a stopped release can no longer
-     retry — that handoff is the only way on, written where the authorization is: its
-     `deploy/first-install` — three `Key: value` lines, `Worker: <name>`, `Account: <account id>`
-     and `D1: <database id>`, to which a handoff adds two — also holds `Resumes: <full SHA of the
-     interrupted release> at <its Strata commit>` — one SHA twice on the wiki — and `Ledger: <the
-     applied names, comma-separated, in Wrangler's order>`, the observed ledger. The run requires
-     that list to equal the live ledger's names in order, and every run of the named release's
-     commit to have ended (`gh run list -R ${GITHUB_REPOSITORY} --commit <SHA> --json status`
-     answers `completed` for each), so that nothing applies after the snapshot was taken. The named
-     release's own file, read at its SHA (`gh api "repos/${GITHUB_REPOSITORY}/contents/<the site's
-     path to it>?ref=<SHA>"`), must declare the same `Worker:`, `Account:` and `D1:` as this
-     release's, so that a handoff cannot move the install to another Worker or database. Its Strata
-     commit is not the successor's to choose: on the wiki it is the named SHA itself, and on an
-     installed site it is the commit the named release's `pnpm-lock.yaml` records for
-     `@nevrlabs/strata` (`contents/pnpm-lock.yaml?ref=<SHA>`), which the `Resumes:` line must
-     repeat. The named release must be the last one authorized for the install: the newest commit on
-     `main`'s first-parent line, older than this release, that carries `deploy/first-install` and
-     whose own migration list holds the live ledger as an ordered prefix — read from the listing
-     above, newest first — so that a new handoff cannot name an earlier release and pass over the
-     one that last touched the ledger; any other name stops the gate. That list is read at the named
-     Strata commit, as every list is, and the live ledger must be an ordered prefix of the package's
-     `migrations/` at that commit and at this release's: a ledger the named release's own list
-     cannot contain was not left by it. The named Strata commit must be contained in this release's
-     (`gh api repos/NevrLabs/strata/compare/<named>...<this release's>` answering `ahead` or
-     `identical`), so that by rule 1 the interrupted release's files are an ordered prefix of the
-     target's; then the empty baseline admits the live ledger as above and the release applies what
-     is left. A handoff is adopted once, on that exact ledger; one that itself stopped after
-     applying files is not retried, because nothing can tell its progress from another release's —
-     it is named by a new handoff, with the ledger it left, and the gate checks that it is named.
-     The file is deleted in the first release after a receipt shows a serving version: a release
-     that carries it afterwards finds a Worker with deployments and is an ordinary one. On the empty
-     baseline `added` is every file in the package's `migrations/` at this release's commit, and the
-     upgrade-edge check does not apply.
+     or modified `deploy/first-install` on the `main` it landed on; the oldest added it, and that
+     commit is the release that owns the install. That record is kept for as long as the repository
+     is, where a workflow's run records are deleted after their retention, and no merge method
+     distorts it: the first-parent line is what landed on `main`. Such a run is a retry of that
+     release only when `github.sha` is that commit — a re-run, or a second dispatch of it:
+     `deploy/first-install` present and no serving version, the live ledger must be an ordered
+     prefix of the package's `migrations/` at `strata-commit` and hold nothing else — the empty
+     baseline then admits exactly that ledger, not only an empty one — and the release applies what
+     is left. A ledger holding any other name is not this install's database and stops it. Any other
+     commit that carries the file is a successor, and a successor that finds a ledger that is not
+     empty stops unless the file carries a reviewed handoff. A revert that removed the file and a
+     later pull request that added it again change nothing: both are younger than the commit that
+     left the ledger. If `main` moved before that release served — the freshness check below stops
+     it, and a stopped release can no longer retry — that handoff is the only way on, written where
+     the authorization is: its `deploy/first-install` — three `Key: value` lines, `Worker: <name>`,
+     `Account: <account id>` and `D1: <database id>`, to which a handoff adds two — also holds
+     `Resumes: <full SHA of the interrupted release> at <its Strata commit>` — one SHA twice on the
+     wiki — and `Ledger: <the applied names, comma-separated, in Wrangler's order>`, the observed
+     ledger. The run requires that list to equal the live ledger's names in order, and every run of
+     the named release's commit to have ended (`gh run list -R ${GITHUB_REPOSITORY} --commit <SHA>
+     --json status` answers `completed` for each), so that nothing applies after the snapshot was
+     taken. The named release's own file, read at its SHA (`gh api
+     "repos/${GITHUB_REPOSITORY}/contents/<the site's path to it>?ref=<SHA>"`), must declare the
+     same `Worker:`, `Account:` and `D1:` as this release's, so that a handoff cannot move the
+     install to another Worker or database. Its Strata commit is not the successor's to choose: on
+     the wiki it is the named SHA itself, and on an installed site it is the commit the named
+     release's `pnpm-lock.yaml` records for `@nevrlabs/strata`
+     (`contents/pnpm-lock.yaml?ref=<SHA>`), which the `Resumes:` line must repeat. The named release
+     must be the last one authorized for the install: the newest entry of that listing older than
+     this release — a handoff that modified the file is one such entry — whose own migration list
+     holds the live ledger as an ordered prefix, so that a new handoff cannot name an earlier
+     release and pass over the one that last touched the ledger; any other name stops the gate. That
+     list is read at the named Strata commit, as every list is, and the live ledger must be an
+     ordered prefix of the package's `migrations/` at that commit and at this release's: a ledger
+     the named release's own list cannot contain was not left by it. The named Strata commit must be
+     contained in this release's (`gh api repos/NevrLabs/strata/compare/<named>...<this release's>`
+     answering `ahead` or `identical`), so that by rule 1 the interrupted release's files are an
+     ordered prefix of the target's; then the empty baseline admits the live ledger as above and the
+     release applies what is left. A handoff is adopted once, on that exact ledger; one that itself
+     stopped after applying files is not retried, because nothing can tell its progress from another
+     release's — it is named by a new handoff, with the ledger it left, and the gate checks that it
+     is named. The file is deleted in the first release after a receipt shows a serving version: a
+     release that carries it afterwards finds a Worker with deployments and is an ordinary one. On
+     the empty baseline `added` is every file in the package's `migrations/` at this release's
+     commit, and the upgrade-edge check does not apply.
    - **Two comparisons, named.** *Live ledger ahead of the serving release* is an interrupted
      upgrade. *Live ledger containing a file outside the target* is a revert or a deployment on
      an older pin. They are checked differently, and neither is a set comparison.
