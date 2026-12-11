@@ -1025,14 +1025,17 @@ The first chunk is the plain request, `format=csv` with the window: it answers 2
 in the `Strata-Next-Cursor` response header: the same sealed token the JSON route returns as `next`
 over `(at, id)`, passed back as `before=`. The last chunk carries no such header. A CSV body has no
 place for a cursor, which is why it travels in a header. The panel's script reads the header and
-follows it, so its export is complete; a plain link downloads the first 10 000 rows alone. This
-route answers no 413. `from` and `to` are not used to split a window: they are dates, and one day
-can hold more than 10 000 rows. Each chunk is its own request and attempts its own read row.
-Retention is decided (D-6, the owner): **rows are kept for the life of the install and nothing is
-purged**. The screen shows one window and does not invent a longer one. A purge would be a migration
-that drops a control, since the append-only trigger (`migrations/0001_init.sql:82-84`) and the K12
-guard (`scripts/guards.mjs:38`) forbid it today, and it would need a new decision and a security
-sign-off.
+follows it, so its export runs to the last chunk; a plain link downloads the first 10 000 rows
+alone. An export is not a snapshot: each chunk is filtered as it is requested, under the clearance
+and the page levels of that moment, so a row that becomes hidden between chunks is absent from the
+later ones and a row that becomes visible is present. It is complete for the visibility of its last
+chunk, not of its first. This route answers no 413. `from` and `to` are not used to split a window:
+they are dates, and one day can hold more than 10 000 rows. Each chunk is its own request and
+attempts its own read row. Retention is decided (D-6, the owner): **rows are kept for the life of
+the install and nothing is purged**. The screen shows one window and does not invent a longer one. A
+purge would be a migration that drops a control, since the append-only trigger
+(`migrations/0001_init.sql:82-84`) and the K12 guard (`scripts/guards.mjs:38`) forbid it today, and
+it would need a new decision and a security sign-off.
 
 ### 12.6 People
 
@@ -1478,7 +1481,7 @@ Nothing here is a question again.
 | **D-3** | People's user/agent split | People lists people only. No `kind` column and no agent row: a session row exists only where the sign-in callback made one (`src/auth/routes/callback.ts:74`). The approved screen's "6 users, 1 agent" split is withdrawn. | taken |
 | **D-4** | Audit actor names | A nullable `audit.actor_name` column, filled from `reader.name` when the row is created — one migration (`0009`) and the one audit helper every write path is routed through, `relevelPage` in A2 and the nine existing sites in A5; ten statements at `65024ec` (§12.5). Never looked up from live `sessions`: a rename would rewrite history, and a name would vanish 30 idle days later. Rows written before it, and rows whose actor has no name, show their sub. | taken |
 | **D-5** | Widening the operator sync-source routes to sessions | No: the Sync screen is read-only and the routes stay bearer-only. Widening adds a second authorisation path and an Origin check to a route that deliberately has none (`src/plugin/routes/sync-sources.ts:8-15`). | taken |
-| **D-6** | Audit retention and the export window | The screen shows one 30-day window on `at` (UTC text) and exports exactly it, capped at 10 000 rows. **Rows are kept for the life of the install; nothing is purged** (the owner's decision). The append-only trigger (`migrations/0001_init.sql:82-84`) and the K12 guard (`scripts/guards.mjs:38`) already forbid a purge, so there is nothing to build and nothing to sign off; undoing it would be a migration that drops a control and needs both again. | taken |
+| **D-6** | Audit retention and the export window | The screen shows one 30-day window on `at` (UTC text) and exports exactly it, at most 10 000 rows per response and in chunks beyond that (§12.5). **Rows are kept for the life of the install; nothing is purged** (the owner's decision). The append-only trigger (`migrations/0001_init.sql:82-84`) and the K12 guard (`scripts/guards.mjs:38`) already forbid a purge, so there is nothing to build and nothing to sign off; undoing it would be a migration that drops a control and needs both again. | taken |
 | **D-7** | A sync source with no page at or below the reader's clearance: list it with its name, glob and `path_prefix`, or hide its configuration | The source lists, always, with its name and its counts; its `glob` and `path_prefix` are shown only to a reader who may list at least one of its pages, because a prefix or a glob that names a folder is a path above them in effect (§12.8). The Audit log strips the same keys from every row's `detail`, and the create and rotate rows stop storing the prefix (§12.5, A5). Closed after the closure check; the owner is told. | **closed** |
 | **D-8** | History and the diff for a reader without `page:write`: every revision at or below their clearance of any page they may list, or less | **The published line only** (the owner's decision): a reader without `page:write` reads the revisions of a published page that have ever been its published revision, each at or below their clearance, and a draft or an archived page draws no History for them, so nothing unpublished is shown. The owner's wording for those rows was "path, title and description only" (D-2), and the wiki serves a draft to a `page:write` holder alone and never an archived page (`src/store/pages.ts:15-24`). A `page:write` holder keeps §2's rule. It takes one append-only table and one trigger (§12.4). | taken |
 
