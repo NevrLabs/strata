@@ -8,7 +8,9 @@
 review (A–K, its citation tables and the two architecture notes it carries as D and J); round 2
 answered R2-01–R2-11, round 1 F01–F14 of R1. Fix round 4 answers the automated reviewer's pass on
 `658080a` — the merged-pull-request identity is a deploy-arm check, and a retry of a release needs
-no ledger file — and moves §7's pin to pull request #25's merge commit.
+no ledger file — and moves §7's pin to pull request #25's merge commit. Fix round 5 carries
+closure review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to
+`fdac91f`.
 
 ## 0. Where each decision comes from
 
@@ -135,6 +137,8 @@ export default defineConfig({
 ```
 
 A bare specifier in `components` works: Starlight turns each entry into `export { default } from <id>` and only resolves ids starting with `.` against the root (`@astrojs/starlight@0.43.2` `dist/integrations/vite-virtual-modules.js:21,38`). `StrataOptions` accepts `levels` today (`src/plugin/index.ts:6-9`); `home` (S2) and `signIn` (Q3) are the only options this document adds. The sample above is Q3's public-only branch, which this document recommends; the signed-in branch omits `signIn` (its default is `true`) and adds the four `OIDC_*` vars to `wrangler.jsonc` below. Until Q3 is answered, nothing is provisioned (§5). The `idp: {...}` in `docs/design.md:21` is not an accepted option; S1 corrects that snippet with the one of §2.7.
+
+The sample passes the adapter no `persistState`: the local smoke of §5.1 and of the admin panel's A1 row (`docs/design.md:258-282` at the pin) sets it from `STRATA_LOCAL_STATE` in the site's own config, and the deploy path never does.
 
 `wrangler.jsonc` (the shape of `wrangler.jsonc:1-23`; push-only, so no `triggers`):
 
@@ -339,7 +343,7 @@ Everything else stays `.ts`/`.astro` and is compiled by Vite inside the site's b
   "private": true,
   "packageManager": "pnpm@10.34.10",
   "exports": {
-    ".": "./src/plugin/index.js",
+    ".": { "types": "./src/plugin/index.d.ts", "default": "./src/plugin/index.js" },
     "./worker": "./src/push-worker.ts",
     "./worker/pull": "./src/worker.ts",
     "./components/*": "./src/components/*",
@@ -380,8 +384,9 @@ there (`wrangler@4.172.1 workers-utils/src/d1-migrations.ts:38-53`), so
 `node_modules/@nevrlabs/strata/migrations` is an ordinary directory to Wrangler, through pnpm's
 symlink (U4). **Decision: `"migrations_dir": "node_modules/@nevrlabs/strata/migrations"`**, no copy
 step. Applied migrations are tracked by file name in the database's `d1_migrations` table
-(`wrangler@4.172.1 packages/wrangler/src/d1/migrations/helpers.ts:238-250`; the table name is
-configurable at `:109-117`), so a moved folder re-runs nothing while the names stay the same. Name
+(`wrangler@4.172.1 packages/wrangler/src/d1/migrations/helpers.ts:238-250` compares names; the
+table is created at `:146-153`, its name taken at `:109-117`), so a moved folder re-runs nothing
+while the names stay the same. Name
 tracking is all it is: it assumes the same set and order of immutable files after resolving the
 effective directory/pattern (`workers-utils/src/d1-migrations.ts:38-53,178-218`), the same ledger
 table and the same database, so every release reads the ledger of the exact database it deploys to
@@ -389,7 +394,8 @@ and `list` can initialize it (§4 step 9, F).
 
 **The rules for the package from v0.7.**
 
-1. The migration history is immutable and named: an applied file is never edited, renamed or removed.
+1. The migration history is immutable and named: a migration file is never edited, renamed or
+   removed once the release that adds it has merged, applied or not, so one name is one SQL.
 2. **A migration-bearing release is compatible with the actual running release**, not merely with
    N−1, and that is proved on one database migrated to the running release's schema: the old
    release reads and writes through every remaining prefix, the new release reads the rows the old
@@ -426,7 +432,7 @@ package-only check (§2.4): with the root install gone, its includes, virtual de
 generated-type inputs must name what the root test and source graph import, not what the wiki
 happened to install.
 - **A site project** is what `astro sync` generates in that site: `.astro/types.d.ts` for its routes and content, included by the site's own `tsconfig.json` (§1) with the site's `src`. It does not include the package's sources or tests; the site checks its own code against the types the package exports, which is what a consumer actually experiences.
-- **What a consumer sees** of the package is its declarations, not its sources: `./env` resolves to `src/env.d.ts` for `App.Locals` and `Cloudflare.Env`, and that file references `src/virtual.d.ts` for `virtual:strata/config` (§2.4). The package's runtime files ship as JavaScript with JSDoc (§2.2) plus the `.ts`/`.astro` sources Vite compiles (§2.3); their own type-correctness is the root project's business, not a site's.
+- **What a consumer sees** of the package is its declarations, not its sources: `./env` resolves to `src/env.d.ts` for `App.Locals` and `Cloudflare.Env`, and that file references `src/virtual.d.ts` for `virtual:strata/config` (§2.4). The package's runtime files ship as JavaScript with JSDoc (§2.2) plus the `.ts`/`.astro` sources Vite compiles (§2.3); their own type-correctness is the root project's business, not a site's. The public entry is JavaScript, and a strict TypeScript consumer resolves a package's types from a declaration file, not from JSDoc in a JavaScript file it does not include, so importing `strata` is TS7016 there: `"."` therefore maps to a `types` condition, `./src/plugin/index.d.ts`, beside the `default`, and S1 writes that declaration by hand next to the file, describing the exports the file has.
 
 Two gates, named separately: **the package's sources pass the root check** (U7, S1), and **a clean
 consumer passes `astro check` and a rendered request** — the S1 tarball fixture and the S2 fixture
@@ -476,9 +482,10 @@ Paths: the repository root is `./`; the wiki site, if Q-W keeps it here, is `sit
 | `.github/workflows/deploy.yml` | the wiki's caller: `uses: ./.github/workflows/site-deploy.yml`, `site: sites/wiki`, `strata-commit: ${{ github.sha }}`, `deploy` from the named facts, `migrate: false` (§2.6 rule 5), the three required names — their values from the repository's `production` environment (§4.1) — and the three `STRATA_GH_*` by name; with `permissions: { contents: read, pull-requests: read }`, and a pull-request-only `site-checks` job running the wiki's full CI path under that name (B). A local reference runs "from the same commit as the caller" (https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows), which is not a reason to deploy: the caller passes `deploy: true` explicitly and the called workflow still gates it (§4.1) | guard 5 (`scripts/guards.mjs:85-91`) reads `deploy.yml` and requires the three `STRATA_GH_*` mappings now; S3 extends it to verify both the caller mappings and the callee's named translation, and Q-P retires the expectation with the feature |
 | new `.github/workflows/site-deploy.yml` | §4 | — |
 | `.github/workflows/ci.yml` | below | — |
-| `scripts/smoke.sh` | addresses its inputs from its own location: `ROOT=$(cd "$(dirname "$0")/.." && pwd)`, then `$ROOT/test/fixtures/seed.sql` and `$ROOT/scripts/csp-hashes.mjs` (`scripts/smoke.sh:15,213` are relative paths today); A1's `--persist-to` isolation stays; its Wrangler commands name the D1 database `strata-wiki` and the R2 bucket `strata-wiki-files` (`:15,19,194`), which are the names behind the Worker's `DB` and `FILES` bindings (`wrangler.jsonc`), so the move keeps both names in one place; every Wrangler command keeps A1's `--persist-to` | every existing assertion is kept; CI calls `bash ../../scripts/smoke.sh` from `sites/wiki` |
+| `scripts/smoke.sh` | addresses its inputs from its own location: `ROOT=$(cd "$(dirname "$0")/.." && pwd)`, then `$ROOT/test/fixtures/seed.sql` and `$ROOT/scripts/csp-hashes.mjs` (`scripts/smoke.sh:15,213` are relative paths today); A1's `--persist-to` isolation stays; its Wrangler commands name the D1 database `strata-wiki` and the R2 bucket `strata-wiki-files` (`:15,19,194`), which are the names behind the Worker's `DB` and `FILES` bindings (`wrangler.jsonc`), so the move keeps both names in one place; every Wrangler command keeps A1's `--persist-to` | every existing assertion is kept; CI calls `bash ../../scripts/smoke.sh` from `sites/wiki`; and A1's two later checks, a port taken from `STRATA_SMOKE_PORT` and a who-answers probe before any check (`docs/design.md:311-322` at the pin), which S3 carries as the script stands on `main` |
 | `scripts/guards.mjs` | `sources` (`:24`) adds every file under `sites/*/src` and `sites/*/astro.config.mjs`; the K1 scan's path predicate (`:73`, `path.startsWith('src/')`) becomes `/^(src\|sites\/[^/]+\/src)\//`, with the exceptions of `:72` kept for `src/` only; the K12 scan's extension filter (`:39`, `ts\|mjs\|astro`) becomes every script extension of `eslint.config.mjs:16` plus `astro`; a new self-check runs both predicates over two fixtures read as site paths (`test/fixtures/site-k1.astro` as `sites/wiki/src/pages/k1.astro`, `test/fixtures/site-k12.js` as `sites/wiki/src/k12.js`) and fails unless both are reported | the K1 fixture proof (`:47-69`) unchanged; the new self-check is the negative fixture for site code |
 | `eslint.config.mjs` | `files` (`:52`) adds `sites/*/src/**/*.${EXT}` and `sites/*/*.${EXT}`; ignores (`:25-34`) add `sites/*/dist/**`, `sites/*/.astro/**`, `sites/*/.wrangler/**`, `sites/*/.worker-snapshot/**`, `sites/*/worker-configuration.d.ts` | K1's lint rules then apply to site code |
+| new `scripts/check-site.mjs`, `scripts/deploy-preflight.mjs` | both packed (`files`, §2.4): the site's runner (§5.1) and the deploy's preflight (§4.1 step 7) | the S5 canary runs both end to end on a fresh install; neither runs in the root's `test` |
 | `AGENTS.md` | layout block (`AGENTS.md:15-27`) updated; `src/pages/_strata/` (`:24`) was already wrong (routes live in `src/plugin/routes/`) | — |
 | `README.md` | adds "Make a site" pointing at `NevrLabs/strata-site` | — |
 
@@ -544,9 +551,22 @@ Worker secrets as environment secrets. GitHub resolves an environment secret onl
 references the environment, and the caller's own job cannot set one, so the caller maps the secret
 names into `workflow_call` and the callee's job supplies the environment the values resolve from
 (https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows, environment secrets
-in a reusable workflow). `pull-request` holds none. This is §11 Q-B's default; if the owner instead
+in a reusable workflow). `pull-request` holds none, and no repository or organisation secret of a
+mapped name may exist: on the pull-request arm the called job's environment has none, so a
+same-named repository or organisation secret is what the caller's `${{ secrets.NAME }}` resolves
+and the job receives (same page: precedence belongs to the job that sets the environment). This
+is §11 Q-B's default; if the owner instead
 designates every workflow author a production operator, the security claim changes with the storage,
 not only the storage. Cloudflare bootstrap credentials stay separate (§5 step 2).
+
+**One job, and what that does not buy.** The build (steps 3–6) and the steps that hold the
+production credentials (7–11) run on one runner. Step-local secret scope keeps a value out of a
+build step's environment; it is not a build-to-deploy boundary, because a dependency that runs
+code during `pnpm install` or `astro build` shares the filesystem and the later steps with it.
+What narrows it here: a frozen lockfile, dependency builds only for packages pnpm's allowlist
+admits and that need one (U1), and a preflight that re-reads the release's own config. What would
+close it — a second job that deploys an uploaded artifact on a fresh runner — is not in v0.7; it
+is Q-B's third decision (§11).
 
 Steps, in order:
 
@@ -563,8 +583,10 @@ Steps, in order:
    - `site` is `.` or `sites/<one literal directory name>`: no `..`, no leading `/`, no glob
      character; the selected directory and its `wrangler.jsonc` must resolve inside the
      checkout. `git ls-files --error-unmatch "${SITE%/}/wrangler.jsonc"` must succeed and
-     `test -f "${SITE%/}/wrangler.jsonc"` must hold, so only a tracked regular file — not a
-     symlink, not an untracked one — is a site config.
+     `git ls-files --stage -- "${SITE%/}/wrangler.jsonc"` must show mode `100644` or `100755`: a
+     tracked symlink is `120000`, and `test -f` follows a symlink, so it is not the test. The
+     file's resolved path must be inside the checkout, so only a tracked regular file is a site
+     config.
    - `strata-commit` matches `^[0-9a-f]{40}$`.
    - Under `deploy: true` (the rule read is quoted under that condition, not by bullet proximity):
      the event is `push` or `workflow_dispatch`; `github.ref` is `refs/heads/main`;
@@ -617,8 +639,10 @@ Steps, in order:
      mutation. `github.repository` is the site's repository: for the wiki that is this
      repository, for `strata-site` it is that one.
 
-3. **Toolchain.** `pnpm/action-setup` with no `version` (it reads the site's `packageManager`),
-   `actions/setup-node` with `node-version: 22.23.5`, then `pnpm install --frozen-lockfile` with
+3. **Toolchain.** `pnpm/action-setup` with no `version` and
+   `package_json_file: ${{ inputs.site }}/package.json` (it reads that manifest's
+   `packageManager`), `actions/setup-node` with `node-version: 22.23.5`, then
+   `pnpm install --frozen-lockfile` with
    `working-directory: ${{ inputs.site }}`.
 
 4. **Pin check and the importer.** If `job.workflow_repository` is not `github.repository` (another
@@ -720,7 +744,17 @@ Steps, in order:
      response is not proven by that branch, so the empty baseline is accepted only from that
      documented outcome on a disposable first install; any other status or authentication error
      stops the release before any migration is applied, and stays fail-closed until the S5 canary
-     verifies a documented, scoped no-Worker result on a fresh install. On the empty baseline
+     verifies a documented, scoped no-Worker result on a fresh install. **A production first
+     deploy is authorized in the release itself:** its pull request adds `deploy/first-install`,
+     read from this release's commit like the two files below and naming the Worker, the account
+     and the D1 id step 7 resolves, which must equal it; without that file no release is a first
+     deploy. With it the baseline is accepted from the `deployments status` read only, and only
+     as the documented no-deployments message after a successful query or the not-found result
+     the canary recorded verbatim, code and text. An authentication or permission error, a
+     timeout or any other status stops the release and is never read as an empty baseline;
+     provisioned D1 and R2 then wait, as they are, for the cause to be fixed. The operator may
+     create the Worker beforehand with a version and no deployment, so that the first read is the
+     documented message. On the empty baseline
      `added` is every file in the package's `migrations/` at this release's commit, and the
      upgrade-edge check does not apply.
    - **Two comparisons, named.** *Live ledger ahead of the serving release* is an interrupted
@@ -757,13 +791,17 @@ Steps, in order:
      was proved for its configuration, not for this one.
    - **A retry is not such a release.** When the live ledger holds every file of the serving
      release's list and, after them in Wrangler's order, only files this release adds — part of
-     `added` or all of it — the difference is what an interrupted run of this release leaves: its
-     files, some or all, applied before activation. Each such state is a prefix this release's
-     pull request tested, the new release reading what the old one wrote at it (§2.6 rule 2), so
-     the release needs neither `deploy/ledger.expected` nor new evidence: it keeps the upgrade
-     edge and the evidence it was reviewed with, computes `to-apply` as above, and applies only
-     what is left. A ledger that lacks a file of the serving release, or holds a name this release
-     does not carry, is not a retry and stops as above.
+     `added` or all of it, and each of them a file this release's own pull request added, not one
+     a merged predecessor introduced and this release merely carries — the difference is what an
+     interrupted run of this release leaves: its files, some or all, applied before activation.
+     The ledger records names, not bytes: a file another release introduced under a name this
+     release also carries was applied by that release's SQL, which nothing here can tell from
+     this release's, so it is not a retry. Each such state is a prefix this release's pull request
+     tested, the new release reading what the old one wrote at it (§2.6 rule 2), so the release
+     needs neither `deploy/ledger.expected` nor new evidence: it keeps the upgrade edge and the
+     evidence it was reviewed with, computes `to-apply` as above, and applies only what is left.
+     A ledger that lacks a file of the serving release, or holds a name this release does not
+     carry, is not a retry and stops as above.
    - **The upgrade edge.** Two files in the site carry what a release's review established, and both
      are read from this release's commit, because both are in its pull request's diff; nothing
      repository-wide is consulted. `deploy/upgrade-from` holds the space-separated tags of the
@@ -918,7 +956,9 @@ deploy again over it.
   in `CLOUDFLARE_ACCOUNT_ID`, run from the site's directory by a person, outside the workflow, using
   the version id the run receipt records (§4 step 11) and only after the ledger and data check of
   step 9 (F): a rollback restores code, and the older code must be able to read and write the ledger
-  as it stands. The receipt's separate operator record is then annotated with the rollback and its
+  as it stands. The target must also be of the site's current mode: a version from before a
+  completed public-only transition signs in with bindings that no longer exist, so it is not one
+  (§5). The receipt's separate operator record is then annotated with the rollback and its
   own readback. Never the form without an id: Wrangler then skips the current deployment and takes
   the newest older deployment with a version at 100 percent
   (`wrangler@4.172.1 wrangler/src/versions/rollback/index.ts:170-196`), which can be a secret-only
@@ -928,8 +968,9 @@ deploy again over it.
   other path: the called workflow has no input that selects a commit, a dispatch takes the tip of
   the ref it selects, a re-run keeps its original commit and inputs, and a re-run is therefore
   never a recovery. The revert merges while the deployment hold stays in force; once it is the
-  exact verified head of `main`, the operator lifts the hold and uses a fresh dispatch. A rerun
-  does not observe a changed variable, so it is never that dispatch.
+  exact verified head of `main`, the operator lifts the hold and uses a fresh dispatch. A re-run
+  keeps its original commit and ref; whether it re-reads a changed variable is not stated by the
+  documentation, so the procedure never relies on one: use a fresh dispatch.
 - A rollback creates a new deployment at 100 percent of the chosen version and keeps the bindings:
   "Rolling back to a previous deployment will not rollback any of the bound resources (Durable
   Object, D1, R2, KV, etc)" (`rollback/index.ts:90`;
@@ -1015,14 +1056,21 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     manager's 200 against a non-manager's 404 on the settings data route.
   - **Signed-in to public-only is a transition, not a switch.** The new code must be proven to serve
     public mode on the site before the operator revokes or removes the OIDC client and the
-    session bindings and their deployment mappings; then the operator reads back the actual
-    binding-name set and re-runs this acceptance before calling the site public-only complete.
-    From the public-mode check to the end of the cleanup the deployment hold stays in force:
-    `STRATA_DEPLOY_FREEZE` is set and no rollback is run, because a reviewed release or an
-    authorized rollback can put a signed-in version back at 100 percent, and the cleanup would
-    then revoke the client or remove bindings that version needs. Before each destructive step
-    the operator reads what serves and continues only while it is the public-only version; a
-    different version ends the cleanup, and the removal is planned again.
+    session bindings and their deployment mappings. The order is fixed, because a deploy that
+    already passed the gate can activate after any single read: deploy the public-only version
+    first; then set `STRATA_DEPLOY_FREEZE`; then drain the site's `deploy.yml` runs by the five
+    nonterminal statuses of §4.4; and only then run the public-mode check. From that check to the
+    end of the cleanup the hold stays in force: the freeze is set and no rollback is run, because
+    a reviewed release or an authorized rollback can put a signed-in version back at 100 percent,
+    and the cleanup would then revoke the client or remove bindings that version needs. Before
+    each destructive step the operator reads what serves and continues only while it is the
+    public-only version; a different version ends the cleanup, and the removal is planned again.
+    The operator then reads back the actual binding-name set and re-runs this acceptance before
+    calling the site public-only complete. From then on a version older than the public-only
+    release is not a rollback target (§4.4 path (a)): it signs in with the client and session
+    bindings just removed. The receipt marks those versions signed-in-retired; rolling back to
+    one is a new transition that first restores the client and those bindings and reads them
+    back, and after any rollback the readback of §4.3 tests the mode the target serves.
     Omitting a name from `--secrets-file` is not deletion (§4 step 10), and removal first would
     break code that is still serving signed-in. If the removal and its readback cannot be done
     under the approved transition, the site is not claimed "only `OPERATOR_TOKEN`" and the
@@ -1039,8 +1087,10 @@ In order (👤 = a person in a browser or a console):
    recurring token that passes on the minimum scope means stop; the broader bootstrap credential
    stays operator-only and is never a fallback deploy credential.
 3. 👤 **Sign-in (signed-in branch only).** The application and project above; client id and project id go into `wrangler.jsonc` vars.
-4. **Repository.** The owner creates `NevrLabs/strata-site` and turns on branch protection for
-   `main` (Q-B); this lane creates nothing. Before the deploy arm is turned on, the operator
+4. **Repository.** The owner creates `NevrLabs/strata-site`, public as `NevrLabs/strata` is — the
+   anonymous `ls-remote` of §4.1 step 2 and its contents reads depend on that; a private one needs
+   the read-only token Q-B decides — and turns on branch protection for `main` (Q-B); this lane
+   creates nothing. Before the deploy arm is turned on, the operator
    reads back for both repositories — `NevrLabs/strata` and `NevrLabs/strata-site` — and records
    in the site's first pull request: the caller's own Actions policy
    (`repos/{owner}/{repo}/actions/permissions`, not the producer's `/access` endpoint), the
@@ -1055,9 +1105,13 @@ In order (👤 = a person in a browser or a console):
    branch, `OIDC_CLIENT_SECRET` and `SESSION_SECRET` (`openssl rand -base64 32`; at least 32
    characters, `src/auth/config.ts:30,37`). Each value is piped from where it is made, never
    printed. The `production` environment is restricted to `main`, requires an independent
-   approval and has no admin bypass; `pull-request` holds no secret (§4.1, Q-B).
-8. **Deploy.** A second commit adds the `push` and `workflow_dispatch` triggers to `deploy.yml`; its
-   merge runs the first deploy. The log shows every package migration with ✅ (0002 seeds one
+   approval and has no admin bypass; `pull-request` holds no secret (§4.1, Q-B). Then read back
+   that none of the mapped names exists at repository or organisation level (`gh secret list -R
+   NevrLabs/strata-site`, and the organisation's list under an administrator); one that does
+   reaches the pull-request arm.
+8. **Deploy.** A second commit adds the `push` and `workflow_dispatch` triggers to `deploy.yml`,
+   `deploy/first-install` (§4.1 step 9) among them; its merge runs the first deploy. The log shows
+   every package migration with ✅ (0002 seeds one
    public page at `/`, `migrations/0002_seed.sql:1-25`), the custom domain — custom domains
    "create DNS records and issue necessary certificates"
    (https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) — and the
@@ -1086,7 +1140,7 @@ the list.
 
     Then each page is fetched at the path the sync derives, not at the file's name: `strata/index.md` → `/docs/strata`, `strata/guide/intro.md` → `/docs/strata/guide/intro`, with the file's case (`src/sync/reconcile.ts:72-78`: the extension drops and `index.md` maps to its directory). Status and body are checked at each clearance the page is meant for — anonymous for level 1, a signed-in reader per level on the signed-in branch.
 
-**Content.** The first `docs/` is written for the site and approved for public reading at `level: 1` explicitly, against the inventory above. Warden is excluded from the content inventory and from this acceptance. The product's own `docs/` tree is not pushed as public content until it is cleaned: at `65024ec`, `docs/design.md:129` still carries a Warden example.
+**Content.** The first `docs/` is written for the site and approved for public reading at `level: 1` explicitly, against the inventory above. Warden is excluded from the content inventory and from this acceptance. The product's own `docs/` tree is not pushed as public content until it is cleaned: at `65024ec`, `docs/design.md:129` still carries a Warden example. The inventory is not re-checked by the sync: `level: 1` is read from frontmatter on every later push, and the push endpoint takes it. What stands behind it is the docs repository's own rule: the sync runs from a push to its `main`, and Q-B's branch protection is asked for that repository too, so every later file and every replacement body arrives through a reviewed pull request whose diff is the re-approval. A repository without that rule gets no sync source.
 
 Browser or console steps: 1, 2, 3 and 4.
 
@@ -1110,7 +1164,7 @@ negatives and require them to fail.
 `scripts/check-site.mjs <site-dir>`, its contract:
 
 - **Resolution.** Reads `<site-dir>`'s installed `@nevrlabs/strata` and refuses anything but the checked-out commit — a `link:` into this checkout or a git resolution naming `strata-commit`; a registry tarball or another commit fails, so the checks cannot silently run against a different package.
-- **Guards.** Runs `scripts/guards.mjs` with `<site-dir>/src` as a source root, so K1's `.astro` scan and K12's audit-write scan apply to the site's own code exactly as they apply here (§3, §9).
+- **Guards.** Runs `scripts/guards.mjs` with `<site-dir>/src` as a source root, so K1's `.astro` scan and K12's audit-write scan apply to the site's own code exactly as they apply here (§3, §9). The scanners are line predicates and miss an alias — `import { env as runtime } from 'cloudflare:workers'`, then `runtime.DB` — so the runner also lints the site's own scripts with the package's two K1 ESLint rules (`eslint.config.mjs:5-21`, applied at `:54-55`: `no-restricted-syntax` and `no-restricted-imports`, which see the imported name, alias or not). The site job therefore installs ESLint with the package's config at its pinned version, and a negative carrying that alias must fail.
 - **CSP.** Runs `scripts/csp-hashes.mjs` on the rendered pages against the header the built Worker sends. The script gains one explicit allowance: a page declared scriptless on the command line passes with no inline script, because a landing page may legitimately have none. Every page expected to carry a script keeps the non-vacuity failure it has today (`scripts/csp-hashes.mjs:21-27`), which is what Starlight's own pages need.
 - **Database and request smoke.** Applies the package's migrations to a local D1, boots the built
   Worker through `astro preview` against it, and makes one request per critical path: `/` (200 on
@@ -1131,7 +1185,10 @@ and the operator prove a fresh, disposable, git-installed site end to end: the s
 preflight configuration, the token boundary and environment, the approved merge and check reads, an
 authenticated first-deploy detection (the no-deployments outcome of §4 step 9), the initial
 migrations and secret upload, the actual serving status, headers and auth mode, and a subsequent
-no-op migration. No successful canary receipt means production is not armed, and the first
+no-op migration. `d1 migrations list` has no `--json` at the pin
+(`wrangler@4.172.1 packages/wrangler/src/d1/migrations/list.ts:24-50`, its options), so the
+workflow parses what it prints, and the canary exercises that parse. No successful canary
+receipt means production is not armed, and the first
 deployment stays the separately authorised step of §5 step 8, behind Q-T's confirmation (§10). The
 canary is not the production rollout.
 
@@ -1307,29 +1364,42 @@ caller passes `migrate: false`, and step 9 reads the exact frozen ordered ledger
 pending, failing instead of applying, which is what makes S3 schema-neutral; and the serving
 deployment and version recorded with `deployments status --json --name <worker> --config <config>`
 together with that config path, the account, the D1 ID and the two full SHAs, with deploys frozen
-(§4.4).
+(§4.4). The wiki's production values are set in its `production` environment and the
+repository-level secrets of those names are deleted (`gh secret delete`), both read back, before
+the caller that maps them is on `main`: today's workflow reads its Cloudflare credentials and
+the App trio as repository secrets (`.github/workflows/deploy.yml:20-21`,
+`scripts/guards.mjs:86-87`), and until those copies are gone the pull-request arm receives them
+and the boundary of §4.1 does not hold for the wiki.
 
 The window is controlled as one merge:
 
 1. **Rehearse both transitions first.** The S3 author and the operator run them on disposable pull
-   requests, including producing both checks while the legacy production authority is off.
-   Exposing the two jobs separately is simpler than a second hidden exception.
+   requests, including producing both checks before the legacy workflow is disabled and recording
+   what it produces for a pull request once it is disabled. Exposing the two jobs separately is
+   simpler than a second hidden exception.
 2. **Enter the window.** Obtain both successful PR checks on the exact S3 test merge and record the
    protected base. Hold all other `main` merges and disable auto-merge and queue admission for
    the window. The freeze does not reach the legacy workflow, which knows no gate, so disable it
    at the repository level, `gh workflow disable deploy.yml -R NevrLabs/strata`, and confirm the
    disabled state; then drain outstanding runs by `requested`, `queued`, `in_progress`, `waiting`
-   and `pending` status, failing closed on API errors, because disabling a workflow neither
-   cancels a run nor stops a new one from a file change. Verify the disabled state survives the
-   workflow edit at the operator gate.
+   and `pending` status, failing closed on API errors, because disabling a workflow does not
+   cancel a run already started, and the merge edits that very file: read the workflow back as
+   `disabled_manually` after the disable and again after the merge, before the dispatch.
+   The disabled workflow is treated as producing no pull-request check unless the rehearsal of
+   step 1 showed otherwise and recorded it: both checks for the S3 merge are the ones obtained
+   before the disable, on this exact merge commit, and for no other. If the head changes and
+   they must be refreshed, the window is left and entered again: re-enable the workflow while
+   every other `main` merge is still held, obtain both checks on the new test merge commit,
+   disable it again and re-read the baseline at step 3. There is no producer independent of
+   that file for `site / site`, which is why the window closes on any other merge.
 3. **Record and freeze.** Capture the serving baseline and set `STRATA_DEPLOY_FREEZE`.
 4. **One merge.** Merge only the authorized S3 PR. Read back its exact merge SHA and verify it is
    still `main` and carries the caller; authorize no different SHA. If the head changes, stop; do
    not deploy a successor against the S3 baseline.
 5. **Lift and dispatch.** Lift the freeze, verify the disabled legacy state, enable and dispatch
    that exact current head. Keep the merge hold until the serving receipt and the cron, route and
-   auth checks pass. Use a fresh dispatch after the lift; a rerun does not observe a changed
-   variable.
+   auth checks pass. Use a fresh dispatch after the lift, never a re-run: whether it re-reads a
+   changed variable is not documented.
 
 After the merge: the deploy log shows "No migrations to apply", the custom domain
 `wiki.entelechia.cloud` and the run summary; the receipt shows that version at 100 percent and its
@@ -1344,12 +1414,14 @@ the target. The database needs nothing, because S3 ships no migration and applie
 and keep production Deploy disabled and the other `main` merges held. If and only if the owner
 authorizes the named revert and this two-check exception, record and read back the temporary change
 — the two contexts come off `required_status_checks`, required review stays — and merge only the
-named revert. Close the exception in the same window: the forward-fix PR gets both required contexts
-from an enabled PR-only producer that does not depend on the disabled legacy deploy, and those
-checks are required again **before** the forward-fix merge. If no such producer is available,
-deployment stays frozen and the operator asks for a new decision; a second unchecked merge is not
-made silently. Re-enable the production path only after the exact forward-fix head and the release
-guard are read back. §11 carries this question with its default.
+named revert. Close the exception in the same window. A pull request runs the workflow file of its
+own merge commit, and the forward-fix pull request is the one that puts the gated workflow back on
+`main`: the operator re-enables `deploy.yml` with the freeze set and every other merge still held,
+that pull request then gets both contexts from its own tree, and both are required again **before**
+it merges. Its merge is a push of the gated workflow, whose deploy arm the freeze refuses; the
+freeze is lifted only after the exact forward-fix head and the release guard are read back. No
+merge is made without both checks; a second unchecked merge is not made silently. §11 carries
+this question with its default.
 
 ## 11. Open questions for the owner
 
@@ -1370,11 +1442,14 @@ guard are read back. §11 carries this question with its default.
 6. **Q-P.** Keep the wiki's legacy pull sync (cron and GitHub App secrets) or retire it? Default: keep it until you retire it; §10 says how.
 7. **Q-B.** Approve enforcing pull requests, a required review with no bypass actor, and the two
    checks the gate reads, `site / site` and `site-checks`, on the branch that deploys, `main`, in
-   both `NevrLabs/strata` and `NevrLabs/strata-site`? Recommend yes, and holding deployments
+   both `NevrLabs/strata` and `NevrLabs/strata-site`, and on `main` of each site's docs
+   repository, which the sync runs from (§5)? Recommend yes, and holding deployments
    until each context's actual name, source and a successful run are recorded on a test merge
    commit in each repository and each applicable ruleset's bypass list is read back by an
    administrator — the rules read is Metadata, `contents: read` and `pull-requests: read` are the
-   two grants both callers need, and no run token can read a bypass list. **Second, separate
+   two grants both callers need, and no run token can read a bypass list. A required independent
+   approval has a cost: every production deploy waits for a named person who did not trigger it,
+   so agents that merge to `main` on their own cannot deploy unattended. **Second, separate
    decision:** should all workflow authors be treated as production operators? Recommend no: a
    caller-repository protected `production` environment, restricted to `main`, with a required
    independent approval and no admin bypass, holds the deploy credentials and Worker secrets, and
@@ -1382,7 +1457,11 @@ guard are read back. §11 carries this question with its default.
    credentials and no deploy until this policy and that boundary are proven. If your account or
    workflow arrangement cannot enforce the environment boundary, either hold the rollout or
    explicitly designate every workflow author production-trusted; choosing that changes the
-   security claim, not just where the secret is stored.
+   security claim, not just where the secret is stored. **Third, separate decision:** must a
+   build-to-deploy boundary exist before the first production deploy — a second job that deploys
+   an uploaded artifact on a fresh runner (§4.1)? Recommend no for the wiki in v0.7, whose
+   lockfile is reviewed and admits no dependency build (U1), and yes, before any site whose
+   lockfile admits one deploys through this caller.
 8. **Q4.** Analytics (§7): is per-page traffic counting acceptable on a classified wiki, and at what granularity? Default: no per-page or per-reader counting in v0.7.
 9. **S3's emergency exception.** After restoring and verifying the compatible Worker, may the
    operator temporarily remove **both** required check contexts for **one named, reviewed S3
@@ -1401,10 +1480,10 @@ The editor (§8) and the landing mockup (§1, S5) are the owner's too; each has 
   when the package needs no build (https://unpkg.com/pnpm@10.34.10/dist/pnpm.cjs, lines
   104751–104818; 105822–105846, read by review R1). Bounds: the Strata package only, because it is
   the one whose `scripts` this document controls. A dependency that does need a build is
-  separately subject to pnpm's policy — its `prepare` or prepublish scripts, or a missing `main`
-  file, are what make it need one (`:104808-104818`) — which is why a site's `pnpm-workspace.yaml`
-  is not needed for Strata but is not a claim that no dependency anywhere has a build step. Hence
-  no `pnpm-workspace.yaml` in a site (§1).
+  separately subject to pnpm's policy — a `prepare` script, or a prepublish script with a
+  missing `main` file, is what makes it need one (`:104808-104818`) — which is why a site's
+  `pnpm-workspace.yaml` is not needed for Strata but is not a claim that no dependency anywhere
+  has a build step. Hence no `pnpm-workspace.yaml` in a site (§1).
 - **U2 — `"private": true` does not block a git install.** The same file resolves, prepares and
   packs a GitHub dependency with no `private` check (lines 51067–51107, 104756–104770,
   105822–105846); npm documents `private` as a publication guard
