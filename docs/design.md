@@ -1224,15 +1224,17 @@ that an address is occupied by a page above their clearance. It is existence, ne
 level; one address per run; and the same order of leak §6 already accepts for a writer who creates a
 page. Closing it would cost a blob fetch for every collision on every run, to validate a file that
 is not written either way; that is the owner's to choose, and until they do the residual is accepted
-with §6's.  A5's test: a create row that carries `path_prefix` reaches a reader who may list none of
+with §6's. A5's test: a create row that carries `path_prefix` reaches a reader who may list none of
 that source's pages without `path_prefix`, `glob` or any `origin_path`, a `sync_error` row whose
-file is no page the reader may list reaches every reader with `origin_path` `null` and its `reason`,
-even when a page above their clearance, in its own source or another, has that file name; a
-`sync_conflict` row reaches the reader with its `path` and with `origin_path` `null` unless that
-name is the origin path of a page of the row's own source that they may list; a conflict about a
-page the reader may list is still shown when a hidden page elsewhere has the rejected file's name,
-and a conflict about a page whose head is above the reader is not in their log; and a pre-A5 create
-row, or a row of a revoked source, loses the keys.
+file is no page the reader may list reaches every reader below the top level with `origin_path`
+`null` and its `reason`, even when a page above their clearance, in its own source or another, has
+that file name, and reaches a reader at the top level with the file's name; a `sync_conflict` row
+reaches a reader below the top level with its `path` and with `origin_path` `null` unless that name
+is the origin path of a page of the row's own source that they may list, and a reader at the top
+level with both, for a row of a source the reader may list a page of; a conflict about a page the
+reader may list is still shown when a hidden page elsewhere has the rejected file's name, and a
+conflict about a page whose head is above the reader is not in their log; and a pre-A5 create row,
+or a row of a revoked source, loses the keys.
 
 **States.** Empty: "No sync sources". Loading, error (503, §9), limited, denied.
 
