@@ -312,7 +312,14 @@ the built Worker. They prove different things.
     a time; two at once use two checkouts and two ports. `run` takes its port from
     `STRATA_SMOKE_PORT` (default 4321, `scripts/smoke.sh:8`), refuses to start its preview while
     that port already answers, and probes only that port, so a readiness check cannot reach another
-    checkout's Worker (`scripts/smoke.sh:25-30`). `run` exports `STRATA_LOCAL_STATE` for the
+    checkout's Worker (`scripts/smoke.sh:25-30`). The port alone does not prove who answers: a
+    process that takes it between that refusal and the preview's own bind, another checkout's
+    preview included, would answer the readiness request, and would accept the fixed-session checks
+    below as well. So `run` proves the responder's identity before any check runs: before the
+    preview starts it writes a nonce generated for this run into its own smoke database, in one
+    fixture row that the first request reads, and its readiness step is the first answer that
+    returns that nonce, not the first 200 on the port. A foreign responder holds no such row and
+    cannot answer it. `run` exports `STRATA_LOCAL_STATE` for the
     preview; no
     Worker
    sign-in values and no process-environment-copy switch are exported for the build, because that
