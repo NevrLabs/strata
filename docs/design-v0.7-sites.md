@@ -253,7 +253,8 @@ a directory, installs the site from its lockfile, builds the site, and only then
 that checkout carries, which needs both the installed package and the built Worker. The called
 workflow still refuses what its own gate rejects (§4.1). The deploy credentials are the caller
 repository's `production` environment secrets; no caller job can set an environment, so the called
-job names it and the caller only maps the names (§4.1).
+job names it and the caller only maps the names (§4.1). The sync token is the `sync` environment's
+on the same terms (§5 step 9).
 
 ```yaml
 # sync.yml (the README's caller, README.md:13-26)
@@ -262,7 +263,7 @@ permissions: { contents: read }
 jobs:
   sync:
     uses: NevrLabs/strata/.github/workflows/sync.yml@<S>
-    with: { docs-dir: docs/, path-prefix: strata/ }
+    with: { docs-dir: docs/, path-prefix: strata/, environment: sync }
     secrets:
       STRATA_URL: ${{ secrets.STRATA_URL }}
       STRATA_SYNC_TOKEN: ${{ secrets.STRATA_SYNC_TOKEN }}
@@ -490,6 +491,7 @@ Paths: the repository root is `./`; the wiki site, if Q-W keeps it here, is `sit
 | new `sites/wiki/package.json` | `"@nevrlabs/strata": "workspace:*"`, the three peers, `wrangler`, `@astrojs/check`, `typescript`; scripts `dev`, `build`, `check`, `types` | — |
 | `.github/workflows/deploy.yml` | the wiki's caller: `uses: ./.github/workflows/site-deploy.yml`, `site: sites/wiki`, `strata-commit: ${{ github.sha }}`, `deploy` from the named facts, `migrate: false` (§2.6 rule 5), the three required names — their values from the repository's `production` environment (§4.1) — and the three `STRATA_GH_*` by name; with `permissions: { contents: read, pull-requests: read }`, and a pull-request-only `site-checks` job running the wiki's full CI path under that name (B). A local reference runs "from the same commit as the caller" (https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows), which is not a reason to deploy: the caller passes `deploy: true` explicitly and the called workflow still gates it (§4.1) | guard 5 (`scripts/guards.mjs:85-91`) reads `deploy.yml` and requires the three `STRATA_GH_*` mappings now; S3 extends it to verify both the caller mappings and the callee's named translation, and Q-P retires the expectation with the feature |
 | new `.github/workflows/site-deploy.yml` | §4 | — |
+| `.github/workflows/sync.yml` | gains an optional `environment` input (string, default empty); its job sets `environment: ${{ inputs.environment }}`. A caller that passes nothing must be unaffected — U11, proved by the canary before S3 ships it | the example site's sync token sits behind a `main`-restricted environment (§5 step 9): a repository secret is readable by any same-repository pull-request run |
 | `.github/workflows/ci.yml` | below, and the rule 1 check (§2.6): a pull request whose diff against its merge base edits, renames or deletes a file under `migrations/` fails | — |
 | `scripts/smoke.sh` | addresses its inputs from its own location: `ROOT=$(cd "$(dirname "$0")/.." && pwd)`, then `$ROOT/test/fixtures/seed.sql` and `$ROOT/scripts/csp-hashes.mjs` (`scripts/smoke.sh:15,213` are relative paths today); A1's `--persist-to` isolation stays; its Wrangler commands name the D1 database `strata-wiki` and the R2 bucket `strata-wiki-files` (`:15,19,194`), which are the names behind the Worker's `DB` and `FILES` bindings (`wrangler.jsonc`), so the move keeps both names in one place; every Wrangler command keeps A1's `--persist-to` | every existing assertion is kept; CI calls `bash ../../scripts/smoke.sh` from `sites/wiki`; and A1's two later checks, a port taken from `STRATA_SMOKE_PORT` and a who-answers probe before any check (`docs/design.md:311-322` at the pin), which A1 adds to the script before S3 (§10's order) and S3 carries; the script at `65024ec` has neither (`scripts/smoke.sh:8`, `:29-32`) |
 | `scripts/guards.mjs` | `sources` (`:24`) adds every file under `sites/*/src` and `sites/*/astro.config.mjs`; the K1 scan's path predicate (`:73`, `path.startsWith('src/')`) becomes `/^(src\|sites\/[^/]+\/src)\//`, with the exceptions of `:72` kept for `src/` only; the K12 scan's extension filter (`:39`, `ts\|mjs\|astro`) becomes every script extension of `eslint.config.mjs:16` plus `astro`; a new self-check runs both predicates over two fixtures read as site paths (`test/fixtures/site-k1.astro` as `sites/wiki/src/pages/k1.astro`, `test/fixtures/site-k12.js` as `sites/wiki/src/k12.js`) and fails unless both are reported; the K1 frontmatter scan gains a predicate that fails any import from `cloudflare:workers`, with `test/fixtures/site-k1-alias.astro` as its negative | the K1 fixture proof (`:47-69`) unchanged; the new self-check is the negative fixture for site code |
@@ -784,17 +786,17 @@ Steps, in order:
      `Account: <account id>` and `D1: <database id>`, to which a handoff adds two — also holds
      `Resumes: <full SHA of the interrupted release> at <its Strata commit>` — one SHA twice on the
      wiki — and `Ledger: <the applied names, comma-separated, in Wrangler's order>`, the observed
-     ledger. The run requires that list to be the live ledger, or the live ledger's own ordered
-     prefix, and the live ledger to be an ordered prefix of the package's `migrations/` at this
-     release's `strata-commit`: the exact match is an adoption, the prefix a retry of the same
-     handoff after its own run applied files and stopped — progress of that release and target
-     alone, since the files beyond the list are the target's. The named Strata commit must be
-     contained in this release's (`gh api
-     repos/NevrLabs/strata/compare/<named>...<this release's>` answering `ahead` or `identical`), so
-     that by rule 1 the interrupted release's files are an ordered prefix of the target's; then the
-     empty baseline admits the live ledger as above and the release applies what is left. A handoff
-     names the release that last wrote the database — the first install, or a successor that
-     stopped the same way — so it repeats. A successor
+     ledger. The run requires that list to equal the live ledger's names in order, and every run
+     of the named release's commit to have ended (`gh run list -R ${GITHUB_REPOSITORY} --commit
+     <SHA> --json status` answers `completed` for each), so that nothing applies after the snapshot
+     was taken; and the live ledger to be an ordered prefix of the package's `migrations/` at this
+     release's `strata-commit`. The named Strata commit must be contained in this release's
+     (`gh api repos/NevrLabs/strata/compare/<named>...<this release's>` answering `ahead` or
+     `identical`), so that by rule 1 the interrupted release's files are an ordered prefix of the
+     target's; then the empty baseline admits the live ledger as above and the release applies what
+     is left. A handoff is adopted once, on that exact ledger; one that itself stopped after
+     applying files is not retried, because nothing can tell its progress from another release's —
+     it is named by a new handoff, with the ledger it left. A successor
      carrying the file without those two lines finds a ledger that is not empty and stops. The file
      is deleted in the first release after a receipt shows a serving version: a release that carries
      it afterwards finds a Worker with deployments and is an ordinary one. On the empty baseline
@@ -1178,7 +1180,7 @@ In order (👤 = a person in a browser or a console):
 exits normally whether or not files are pending (`:91-99` initialises the ledger, `:117-122` prints
 pending), so the operator reads the string, and the workflow parses it rather than trusting the exit
 status.
-9. **Sync source, then sync — the inventory is approved first.** With the operator token, `POST https://strata.nevrlabs.com/_strata/admin/sync-sources` with `{ "name": "strata-site", "path_prefix": "strata/" }` (`README.md:28`); the returned token goes straight into `gh secret set STRATA_SYNC_TOKEN`, and `STRATA_URL` = `https://strata.nevrlabs.com`. A third commit adds `sync.yml` (with `path-prefix: strata/`) and `docs/`. The prefix is not optional here: with an empty prefix `docs/index.md` is the page `/`, which the seeded Welcome page owns as a web page (`migrations/0002_seed.sql:2-3`), so the push would be a conflict. A dedicated prefix, or an explicit file list with no `index.md` at the top, avoids it.
+9. **Sync source, then sync — the inventory is approved first.** With the operator token, `POST https://strata.nevrlabs.com/_strata/admin/sync-sources` with `{ "name": "strata-site", "path_prefix": "strata/" }` (`README.md:28`); the returned token goes straight into `gh secret set STRATA_SYNC_TOKEN --env sync -R NevrLabs/strata-site`, and `STRATA_URL` = `https://strata.nevrlabs.com` the same way. The token is not a repository secret: any workflow that a same-repository pull request runs can read one of those before its merge, and the push endpoint authenticates the token, not the reviewed merge. It is the `sync` environment's, restricted to `main` by its deployment branches rule, which no pull-request run reaches; the product's `sync.yml` gains an `environment` input for it (§3), and the caller passes `environment: sync`. A third commit adds `sync.yml` (with `path-prefix: strata/`) and `docs/`. The prefix is not optional here: with an empty prefix `docs/index.md` is the page `/`, which the seeded Welcome page owns as a web page (`migrations/0002_seed.sql:2-3`), so the push would be a conflict. A dedicated prefix, or an explicit file list with no `index.md` at the top, avoids it.
 
     Before that commit is merged, the actual Markdown tree the caller will scan is compared with the
 owner-approved inventory exactly: any unlisted file, or any intended public file without an explicit
@@ -1507,24 +1509,26 @@ request produces neither context, deployment stays frozen and the operator asks 
 7. **Q-B.** Approve enforcing pull requests, a required review with no bypass actor, and the two
    checks the gate reads, `site / site` and `site-checks`, on the branch that deploys, `main`, in
    both `NevrLabs/strata` and `NevrLabs/strata-site`, and on `main` of each site's docs repository,
-   which the sync runs from (§5)? Recommend yes, and holding deployments until each context's actual
-   name, source and a successful run are recorded on a test merge commit in each repository and each
-   applicable ruleset's bypass list is read back by an administrator — the rules read is Metadata,
-   `contents: read` and `pull-requests: read` are the two grants both callers need, and no run token
-   can read a bypass list. A required approval with self-review prevented has a cost: every
-   production deploy waits for a named person who did not trigger it, so agents that merge to `main`
-   on their own cannot deploy unattended. **Second, separate decision:** should all workflow authors
-   be treated as production operators? Recommend no: a caller-repository protected `production`
-   environment, restricted to `main`, with a required approval, self-review prevented, and no admin
-   bypass, holds the deploy credentials and Worker secrets, and the called job references it only on
-   the validated deploy arm (§4.1). Default: no production credentials and no deploy until this
-   policy and that boundary are proven. If your account or workflow arrangement cannot enforce the
-   environment boundary, either hold the rollout or explicitly designate every workflow author
-   production-trusted; choosing that changes the security claim, not just where the secret is
-   stored. **Third, separate decision:** must a build-to-deploy boundary exist before the first
-   production deploy — a second job that deploys an uploaded artifact on a fresh runner (§4.1)?
-   Recommend no for the wiki in v0.7, whose allowlist is empty today (`package.json:1-31`, no
-   `pnpm-workspace.yaml`, at `65024ec`), so pnpm runs no dependency build, and whose lockfile is
+   which the sync runs from (§5)? And should each existing caller of `sync.yml` move its sync token
+   behind a `main`-restricted environment, as §5 step 9 does for the example site? Recommend yes to
+   both, the second once the canary has proved U11, and holding deployments until each context's
+   actual name, source and a successful run are recorded on a test merge commit in each repository
+   and each applicable ruleset's bypass list is read back by an administrator — the rules read is
+   Metadata, `contents: read` and `pull-requests: read` are the two grants both callers need, and no
+   run token can read a bypass list. A required approval with self-review prevented has a cost:
+   every production deploy waits for a named person who did not trigger it, so agents that merge to
+   `main` on their own cannot deploy unattended. **Second, separate decision:** should all workflow
+   authors be treated as production operators? Recommend no: a caller-repository protected
+   `production` environment, restricted to `main`, with a required approval, self-review prevented,
+   and no admin bypass, holds the deploy credentials and Worker secrets, and the called job
+   references it only on the validated deploy arm (§4.1). Default: no production credentials and no
+   deploy until this policy and that boundary are proven. If your account or workflow arrangement
+   cannot enforce the environment boundary, either hold the rollout or explicitly designate every
+   workflow author production-trusted; choosing that changes the security claim, not just where the
+   secret is stored. **Third, separate decision:** must a build-to-deploy boundary exist before the
+   first production deploy — a second job that deploys an uploaded artifact on a fresh runner
+   (§4.1)? Recommend no for the wiki in v0.7, whose allowlist is empty today (`package.json:1-31`,
+   no `pnpm-workspace.yaml`, at `65024ec`), so pnpm runs no dependency build, and whose lockfile is
    reviewed, and yes, before any site whose lockfile admits one deploys through this caller.
 8. **Q4.** Analytics (§7): is per-page traffic counting acceptable on a classified wiki, and at what granularity? Default: no per-page or per-reader counting in v0.7.
 9. **S3's emergency exception.** After restoring and verifying the compatible Worker, may the
@@ -1578,6 +1582,13 @@ which skips supplied names and recommends the file for a Worker that does not ex
 validation, not an account, a domain or the adapter's emitted config; required-secret validation
 establishes neither an actual account's scope nor a successful first install, and the canary of §5.1
 settles both.
+- **U11 — an empty `environment` input leaves a job without one.** `jobs.<job_id>.environment`
+  takes the `inputs` context
+  (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts, "Context
+  availability"), so `sync.yml` can pass its input through. Bounds: not verified — whether an
+  empty string is taken as "no environment" was read on no page; the S5 canary's disposable
+  caller passes nothing and must show its job running with no environment before S3 ships the
+  input (§3).
 
 ### 12.2 Named gates
 
