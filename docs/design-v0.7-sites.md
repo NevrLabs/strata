@@ -10,7 +10,7 @@ answered R2-01–R2-11, round 1 F01–F14 of R1. Fix round 4 answers the automat
 `658080a` — the merged-pull-request identity is a deploy-arm check, and a retry of a release needs
 no ledger file — and moves §7's pin to pull request #25's merge commit. Fix round 5 carries
 closure review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to
-`321141a`.
+`8349d19`.
 
 ## 0. Where each decision comes from
 
@@ -766,7 +766,18 @@ Steps, in order:
      version, the live ledger must be an ordered prefix of the package's `migrations/` at
      `strata-commit` and hold nothing else — the empty baseline then admits exactly that ledger,
      not only an empty one — and the release applies what is left. A ledger holding any other
-     name is not this install's database and stops it. On the empty baseline
+     name is not this install's database and stops it. If `main` moved before that release
+     served — the freshness check below stops it, and a stopped release can no longer retry — a
+     successor adopts the database only by a reviewed handoff, written where the authorization
+     is: its `deploy/first-install` also holds `Resumes: <full SHA of the interrupted release> at
+     <its Strata commit>` — one SHA twice on the wiki — and `Ledger: <the applied names,
+     comma-separated, in Wrangler's order>`, the observed ledger. The run requires that list to
+     equal the live ledger's names in order, and the named Strata commit to be contained in this
+     release's (`gh api repos/NevrLabs/strata/compare/<named>...<this release's>` answering
+     `ahead` or `identical`), so that by rule 1 the interrupted release's files are an ordered
+     prefix of the target's; then the empty baseline admits that ledger as above and the release
+     applies what is left. A successor carrying the file without those two lines finds a ledger
+     that is not empty and stops. On the empty baseline
      `added` is every file in the package's `migrations/` at this release's commit, and the
      upgrade-edge check does not apply.
    - **Two comparisons, named.** *Live ledger ahead of the serving release* is an interrupted
@@ -803,17 +814,22 @@ Steps, in order:
      was proved for its configuration, not for this one.
    - **A retry is not such a release.** When the live ledger holds every file of the serving
      release's list and, after them in Wrangler's order, only files this release adds — part of
-     `added` or all of it, and each of them a file this release's own pull request added, not one
-     a merged predecessor introduced and this release merely carries — the difference is what an
-     interrupted run of this release leaves: its files, some or all, applied before activation.
-     The ledger records names, not bytes: a file another release introduced under a name this
-     release also carries was applied by that release's SQL, which nothing here can tell from
-     this release's, so it is not a retry. Each such state is a prefix this release's pull request
-     tested, the new release reading what the old one wrote at it (§2.6 rule 2), so the release
-     needs neither `deploy/ledger.expected` nor new evidence: it keeps the upgrade edge and the
-     evidence it was reviewed with, computes `to-apply` as above, and applies only what is left.
-     A ledger that lacks a file of the serving release, or holds a name this release does not
-     carry, is not a retry and stops as above.
+     `added` or all of it, and each of them a file this release's review is answerable for — the
+     difference is what an interrupted run of this release leaves: its files, some or all, applied
+     before activation. What makes a file this release's differs by site. On the wiki it is a file
+     its own pull request added, not one a merged predecessor introduced and this release merely
+     carries: the ledger records names, not bytes, and a file another release introduced under a
+     name this release also carries was applied by that release's SQL, which nothing here can tell
+     from this release's. An installed site's pull request adds no migration file; there it is a
+     file its reviewed pin adds over the serving release's pin, every one of `added`: the pin is a
+     merged commit (step 4), so by §2.6 rule 1 each is one name with one SQL whoever's change
+     introduced it, and the release's rehearsal ran from the actual serving release to that pin,
+     each prefix included (the upgrade edge below). In both cases each such state is a prefix this
+     release's pull request tested, the new release reading what the old one wrote at it (§2.6
+     rule 2), so the release needs neither `deploy/ledger.expected` nor new evidence: it keeps the
+     upgrade edge and the evidence it was reviewed with, computes `to-apply` as above, and applies
+     only what is left. A ledger that lacks a file of the serving release, or holds a name this
+     release does not carry, is not a retry and stops as above.
    - **The upgrade edge.** Two files in the site carry what a release's review established, and both
      are read from this release's commit, because both are in its pull request's diff; nothing
      repository-wide is consulted. `deploy/upgrade-from` holds the space-separated tags of the
@@ -968,9 +984,14 @@ deploy again over it.
   in `CLOUDFLARE_ACCOUNT_ID`, run from the site's directory by a person, outside the workflow, using
   the version id the run receipt records (§4 step 11) and only after the ledger and data check of
   step 9 (F): a rollback restores code, and the older code must be able to read and write the ledger
-  as it stands. The target must also be of the site's current mode: a version from before a
-  completed public-only transition signs in with bindings that no longer exist, so it is not one
-  (§5). The receipt's separate operator record is then annotated with the rollback and its
+  as it stands. The target must also be of the site's current mode and path: a version from
+  before a completed public-only transition signs in with bindings that no longer exist, so it
+  is not one (§5); nor is a version from before a completed pull retirement (§10), even if
+  Cloudflare accepts the switch — it carries the scheduled pull, and a rollback neither restores
+  the removed trigger nor proves the App credentials work. Returning to pull is a reviewed
+  restoration, not a rollback: a change that re-establishes the trigger and the credentials,
+  merges through the gate, and whose first pull run is verified. The receipt's separate operator
+  record is then annotated with the rollback and its
   own readback. Never the form without an id: Wrangler then skips the current deployment and takes
   the newest older deployment with a version at 100 percent
   (`wrangler@4.172.1 wrangler/src/versions/rollback/index.ts:170-196`), which can be a secret-only
