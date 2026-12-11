@@ -10,7 +10,8 @@ answered R2-01–R2-11, round 1 F01–F14 of R1. Fix round 4 answers the automat
 `658080a` — the merged-pull-request identity is a deploy-arm check, and a retry of a release needs
 no ledger file — and moves §7's pin to pull request #25's merge commit. Fix round 5 carries
 closure review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to
-`3c37944`.
+`321141a`. Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and
+`8349d19`; fix round 8 carries closure review R5 — its six clauses and its notes.
 
 ## 0. Where each decision comes from
 
@@ -778,18 +779,20 @@ Steps, in order:
      is left. A ledger holding any other name is not this install's database and stops it. If `main`
      moved before that release served — the freshness check below stops it, and a stopped release
      can no longer retry — a successor adopts the database only by a reviewed handoff, written where
-     the authorization is: its `deploy/first-install` also holds `Resumes: <full SHA of the
-     interrupted release> at <its Strata commit>` — one SHA twice on the wiki — and `Ledger: <the
-     applied names, comma-separated, in Wrangler's order>`, the observed ledger. The run requires
-     that list to equal the live ledger's names in order, and the named Strata commit to be
-     contained in this release's (`gh api repos/NevrLabs/strata/compare/<named>...<this release's>`
-     answering `ahead` or `identical`), so that by rule 1 the interrupted release's files are an
-     ordered prefix of the target's; then the empty baseline admits that ledger as above and the
-     release applies what is left. A successor carrying the file without those two lines finds a
-     ledger that is not empty and stops. The file is deleted in the first release after a receipt
-     shows a serving version: a release that carries it afterwards finds a Worker with deployments
-     and is an ordinary one. On the empty baseline `added` is every file in the package's
-     `migrations/` at this release's commit, and the upgrade-edge check does not apply.
+     the authorization is: its `deploy/first-install` — three `Key: value` lines, `Worker: <name>`,
+     `Account: <account id>` and `D1: <database id>`, to which a handoff adds two — also holds
+     `Resumes: <full SHA of the interrupted release> at <its Strata commit>` — one SHA twice on the
+     wiki — and `Ledger: <the applied names, comma-separated, in Wrangler's order>`, the observed
+     ledger. The run requires that list to equal the live ledger's names in order, and the named
+     Strata commit to be contained in this release's (`gh api
+     repos/NevrLabs/strata/compare/<named>...<this release's>` answering `ahead` or `identical`), so
+     that by rule 1 the interrupted release's files are an ordered prefix of the target's; then the
+     empty baseline admits that ledger as above and the release applies what is left. A successor
+     carrying the file without those two lines finds a ledger that is not empty and stops. The file
+     is deleted in the first release after a receipt shows a serving version: a release that carries
+     it afterwards finds a Worker with deployments and is an ordinary one. On the empty baseline
+     `added` is every file in the package's `migrations/` at this release's commit, and the
+     upgrade-edge check does not apply.
    - **Two comparisons, named.** *Live ledger ahead of the serving release* is an interrupted
      upgrade. *Live ledger containing a file outside the target* is a revert or a deployment on
      an older pin. They are checked differently, and neither is a set comparison.
@@ -1209,12 +1212,12 @@ negatives and require them to fail.
 - **Guards.** Runs `scripts/guards.mjs` with `<site-dir>/src` as a source root, so K1's `.astro` scan and K12's audit-write scan apply to the site's own code exactly as they apply here (§3, §9). The scanners are line predicates and miss an alias — `import { env as runtime } from 'cloudflare:workers'`, then `runtime.DB` — so the runner also lints the site's own scripts with the package's two K1 ESLint rules (`eslint.config.mjs:5-21`, applied at `:54-55`: `no-restricted-syntax` and `no-restricted-imports`, which see the imported name, alias or not). The site's own manifest therefore carries `eslint` and `typescript-eslint` at the package's ranges (`package.json:25,27`), because the site's scripts are `.ts`, which the package's config reads with the latter's parser (`eslint.config.mjs:1,36`), its `eslint.config.mjs` applies the K1 block the package exports (`./eslint/k1`, §3), and the lint runs from the site's install — the one the `site-checks` job already makes (§1) — with the site as its working directory; a negative carrying that alias must fail. The `.astro` frontmatter scan gains a second predicate for the same rule: a frontmatter that imports from `cloudflare:workers` at all fails, alias or not — no `.astro` file of the package imports it at `65024ec` — and `test/fixtures/site-k1-alias.astro` (`import { env as runtime } from 'cloudflare:workers'`, `const db = runtime.DB`, `db[method](…)`) is its negative.
 - **CSP.** Runs `scripts/csp-hashes.mjs` on the rendered pages against the header the built Worker sends. The script gains one explicit allowance: a page declared scriptless on the command line passes with no inline script, because a landing page may legitimately have none. Every page expected to carry a script keeps the non-vacuity failure it has today (`scripts/csp-hashes.mjs:21-27`), which is what Starlight's own pages need.
 - **Database and request smoke.** Applies the package's migrations to a local D1, boots the built
-  Worker through `astro preview` against it, and makes one request per critical path: `/` (200 on
-  a landing site, 302 to `/docs/` on a docs site), `/docs/` (200 with the seeded page), an
-  unmatched path (the one 404), and `POST /_strata/sync/push` with no token (the same 404 bytes).
-Every HTML response is fetched with `GET` and checked for its HTML, its CSP and `private, no-store`;
-HEAD alone proves neither the body nor the hash list. Mode-dependent responses are checked too: the
-route list of the mode under test.
+  Worker through `astro preview` against it, and makes one request per critical path: `/` (200 on a
+  landing site, 302 to `/docs/` on a docs site), `/docs/` (200 with the seeded page), an unmatched
+  path (the one 404), and `POST /_strata/sync/push` with no token (the same 404 bytes). Every HTML
+  response is fetched with `GET` and checked for its HTML, its CSP and `private, no-store`; HEAD
+  alone proves neither the body nor the hash list. Mode-dependent responses are checked too: the
+  route list of the mode under test.
 - **State.** It writes only under the site's gitignored directories, and the adapter's
   `persistState` and every local Wrangler operation point at one unique state path taken from an
   environment variable, so two runs never share a database and neither falls back to a default
