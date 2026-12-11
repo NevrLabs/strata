@@ -554,8 +554,9 @@ Steps, in order:
    `inputs`, `github`, `vars` and the run's own `GITHUB_TOKEN` (never a Cloudflare value):
    - `site` is `.` or `sites/<one literal directory name>`: no `..`, no leading `/`, no glob
      character; the selected directory and its `wrangler.jsonc` must resolve inside the
-     checkout. `git ls-files --error-unmatch "${SITE%/}/wrangler.jsonc"` must succeed, so only
-     a tracked literal regular file — not a symlink, not an untracked one — is a site config.
+     checkout. `git ls-files --error-unmatch "${SITE%/}/wrangler.jsonc"` must succeed and
+     `test -f "${SITE%/}/wrangler.jsonc"` must hold, so only a tracked regular file — not a
+     symlink, not an untracked one — is a site config.
    - `strata-commit` matches `^[0-9a-f]{40}$`.
    - Under `deploy: true` (the rule read is quoted under that condition, not by bullet proximity):
      the event is `push` or `workflow_dispatch`; `github.ref` is `refs/heads/main`;
