@@ -415,21 +415,19 @@ numbers are real and gapped by the owner's rule (§12.10). `state` extends the m
 sync row (§12.8); `detail.repo` is not unique and cannot group rows. A source with a `sync_error` or
 `sync_conflict` row in the window is `attention`, a collision being as actionable as a refusal (the
 mockup counts errors alone); else a source with a `cursor` is `resuming`, which means that a capped
-run left a cursor: the next walk resumes from it only while the head has not moved, and starts over
-if it has (`src/sync/reconcile.ts:269-272`); else `healthy`. `healthy` means that no refusal the
+run left a cursor. It says that a cursor is saved and nothing more: a later run resumes from it only
+while the head has not moved (`src/sync/reconcile.ts:269-272`), and only on a tick that reaches the
+source with fetch budget left (`:410-411`); else `healthy`. `healthy` means that no refusal the
 reader may see was recorded in the window for that source; it is not a promise that the source has
-none. Three things keep a refusal out of that count. The reader's clearance withholds a conflict
-about a page above it. A row written before A5 carries no `source_id`, so it cannot be attributed to
-a source. And age does. A refusal row is written only when a run reaches the file and refuses it
-(`src/sync/reconcile.ts:320-324`), and whether a run reaches a file depends on the branch head, on a
-saved cursor and on the per-run cap (`:249-251`, `:269-272`, `:313-316`). A run happens on every
-tick that finds a new head, and, while a cursor is saved, on every tick until it completes. A new
-head discards the cursor, so the run starts at the first file, and every refusal counts against the
-cap; under a head that keeps changing, a run can stop at the same place each time, and a file beyond
-it is never reached. A standing refusal therefore leaves the window when no run has reached its file
-for longer than the window. The rail says so in a healthy source's tooltip, "No visible refusal of
-this source recorded in the window", which the mockup does not draw. A push source never shows
-`resuming`: only `saveCursor` writes that column and `completeSource` nulls it again
+none. It is a count of audit rows. A row is written only when a sync run reaches a file, refuses it
+and then completes its own audit write (`src/sync/reconcile.ts:320-324`, `:375`); what lets a run
+reach a file, and what can stop it before that write, is the sync's own behaviour, which this panel
+does not change. So a refusal can stand with no row in the window, and a source can read `healthy`
+while it stands. Two more things keep a refusal out of the count: the reader's clearance, which
+withholds a conflict about a page above it, and a row written before A5, which carries no
+`source_id` and cannot be attributed. The rail says so in a healthy source's tooltip, "No visible
+refusal of this source recorded in the window", which the mockup does not draw. A push source never
+shows `resuming`: only `saveCursor` writes that column and `completeSource` nulls it again
 (`src/store/sync.ts:229-236`), and a push run has no cursor to resume from. Columns:
 `migrations/0001_init.sql:92-93`, `migrations/0008_push_sync.sql:21-23`.
 
