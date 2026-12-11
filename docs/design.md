@@ -940,9 +940,13 @@ page-less row, so it writes:
 - `detail = { kind: reader.kind, filters: ["action", "path"], count: 30 }` — the **names** of
   the filters used and the row count, never the typed values.
 
-Written at the reader's own clearance, the row is in the log of every manager at or above
-that clearance and of no one below it, so a cross-site `GET` that starts one pads a log its
-own reader can already read in full (K8).
+Written at the reader's own clearance, the row is in the log of every manager at or above that
+clearance and of no one below it, so a cross-site `GET` that starts one pads a log its own reader
+can already read in full (K8). So the row is evidence that the log was sent to a browser holding
+that session, not that the manager asked for it: the session cookie is `SameSite=Lax`
+(`src/auth/cookies.ts:91`), which a top-level navigation from another site carries, and the panel's
+Origin rule for writes (`isSameOrigin`, `src/auth/http.ts:3-11`) reads a header that such a
+navigation does not send. An investigator reads the row as access by the session, never as intent.
 
 Both halves are needed (B2). Without the level, every manager sees a top manager's read row
 (the existing filter tests `from_level`/`to_level` only on rows that name a page,
