@@ -392,8 +392,10 @@ and `list` can initialize it (§4 step 9, F).
 1. The migration history is immutable and named: an applied file is never edited, renamed or removed.
 2. **A migration-bearing release is compatible with the actual running release**, not merely with
    N−1, and that is proved on one database migrated to the running release's schema: the old
-   release reads and writes through every remaining prefix, the new release writes, and the old
-   release reads and writes again where a version rollback is promised. Every prefix matters
+   release reads and writes through every remaining prefix, the new release reads the rows the old
+   release wrote there — the old release serves until activation and goes on writing — and writes,
+   and the old release reads and writes again where a version rollback is promised. Every prefix
+   matters
    because the deploy applies the files before the new Worker is live and Wrangler applies them
 one at a time, so a failure leaves the earlier ones applied
 (`wrangler@4.172.1 wrangler/src/d1/migrations/apply.ts:165-177`, `:222-241`).
@@ -756,11 +758,11 @@ Steps, in order:
      release's list and, after them in Wrangler's order, only files this release adds — part of
      `added` or all of it — the difference is what an interrupted run of this release leaves: its
      files, some or all, applied before activation. Each such state is a prefix this release's
-     pull request tested (§2.6 rule 2), so the release needs neither `deploy/ledger.expected`
-     nor new evidence: it keeps the upgrade edge and the evidence it was reviewed with, computes
-     `to-apply` as above, and applies only what is left. A ledger that lacks a file of the
-     serving release, or holds a name this release does not carry, is not a retry and stops as
-     above.
+     pull request tested, the new release reading what the old one wrote at it (§2.6 rule 2), so
+     the release needs neither `deploy/ledger.expected` nor new evidence: it keeps the upgrade
+     edge and the evidence it was reviewed with, computes `to-apply` as above, and applies only
+     what is left. A ledger that lacks a file of the serving release, or holds a name this release
+     does not carry, is not a retry and stops as above.
    - **The upgrade edge.** Two files in the site carry what a release's review established, and both
      are read from this release's commit, because both are in its pull request's diff; nothing
      repository-wide is consulted. `deploy/upgrade-from` holds the space-separated Strata
@@ -782,11 +784,12 @@ Steps, in order:
      file nor skips one it carries and the database lacks. `migrate` is a permission the caller
      grants a release, never a statement of what it contains.
    - **The compatibility evidence is review evidence.** The sequence of §2.6 rule 2 — old reads and
-     writes at each remaining prefix, new writes, old reads and writes again where a version
-     rollback is promised — is proved on one migrated fixture database in the release's pull
-     request; no command in this step proves it. If it is incompatible or the evidence is
-     missing, the release holds, forward-fixes, or uses a separately authorized and rehearsed
-     maintenance window with a restore; it never switches code blindly.
+     writes at each remaining prefix, new reads of what the old release wrote there and new
+     writes, old reads and writes again where a version rollback is promised — is proved on one
+     migrated fixture database in the release's pull request; no command in this step proves it.
+     If it is incompatible or the evidence is missing, the release holds, forward-fixes, or uses a
+     separately authorized and rehearsed maintenance window with a restore; it never switches code
+     blindly.
    - **Freshness at each first write.** After the intervening reads, recheck current `main` against
      `github.sha` before each first write boundary: before any authorized ledger
      initialization, before `apply` if it is used, and before the upload when no migration runs
