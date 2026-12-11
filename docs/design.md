@@ -1018,12 +1018,21 @@ partial (503, §9), limited, denied.
 the screen, with `format=csv`, so the export cannot contain a row or a field the screen would not
 show; the route attempts to audit that read as above. The window is 30 days on `at`, which is UTC
 text written by `datetime('now')` (`migrations/0001_init.sql:65`): `from` and `to` are UTC dates and
-the screen says so. An export stops at **10 000 rows** and answers 413 past that (`?before=` pages
-it), so one request cannot stream an unbounded file (m10). Retention is decided (D-6, the owner):
-**rows are kept for the life of the install and nothing is purged**. The screen shows one window and
-does not invent a longer one. A purge would be a migration that drops a control, since the
-append-only trigger (`migrations/0001_init.sql:82-84`) and the K12 guard (`scripts/guards.mjs:38`)
-forbid it today, and it would need a new decision and a security sign-off.
+the screen says so. An export returns at most **10 000 rows** in one response, so one request cannot
+stream an unbounded file (m10), and a window that holds more is fetched in chunks and never refused.
+The first chunk is the plain request, `format=csv` with the window: it answers 200 with the first 10
+000 rows. When rows remain, that response, and each later one, carries the cursor for the next chunk
+in the `Strata-Next-Cursor` response header: the same sealed token the JSON route returns as `next`
+over `(at, id)`, passed back as `before=`. The last chunk carries no such header. A CSV body has no
+place for a cursor, which is why it travels in a header. The panel's script reads the header and
+follows it, so its export is complete; a plain link downloads the first 10 000 rows alone. This
+route answers no 413. `from` and `to` are not used to split a window: they are dates, and one day
+can hold more than 10 000 rows. Each chunk is its own request and attempts its own read row.
+Retention is decided (D-6, the owner): **rows are kept for the life of the install and nothing is
+purged**. The screen shows one window and does not invent a longer one. A purge would be a migration
+that drops a control, since the append-only trigger (`migrations/0001_init.sql:82-84`) and the K12
+guard (`scripts/guards.mjs:38`) forbid it today, and it would need a new decision and a security
+sign-off.
 
 ### 12.6 People
 
