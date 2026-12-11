@@ -124,7 +124,7 @@ What the Strata plugin adds to the Starlight project (through `addIntegration`, 
 - **Save.** One D1 `batch()`: insert the revision with `base_revision_id` = the client's base, then `UPDATE pages SET head_revision_id=? WHERE id=? AND head_revision_id IS ?`. The store refuses unless the client's base *is* the head it authorised against, so the permission, level and visibility checks and the swap look at one row. If the update matches no row the batch rolls back and the client gets **409** with a diff. `IS` makes a page's first save safe too, and a save that carries a base for a path with no page writes no page row. `order` is stored on the revision, like `description`, and the editor shows the head revision's; **Publishing** copies the published revision's order to `pages."order"`, so a draft never reorders the live sidebar and a Save then Publish keeps the reorder. **Publishing** needs `page:write` (the panel's Change level is the one exception, see Classification below), publishes the head only (an older revision would change the page's effective level without `page:classify`), and the revision's level must be ≤ the publisher's clearance. It is the same compare-and-swap on `published_revision_id`, and it writes `pages.title` and `pages."order"` in the same batch.
 - **Classification.** A save needs the revision's level ≤ the writer's clearance. A level change needs `page:classify` and a clearance ≥ max(old, new). That second test is its own and is not implied by the new level lying within the clearance. The change is audited. The panel's **Change level** (§12.3) is the one write that moves `published_revision_id` without `page:write`: it needs `space:manage` and `page:classify`, on a web page the reader may list that is published or a draft, and on a published page it is offered only when the head is the published revision, so it copies published content and never a draft; an otherwise eligible draft with no published revision is re-levelled and publishes nothing, and a draft that still carries a published pointer is the 409; and it writes the `classify` row. **Lowering** a level forces a token refresh and a recheck first, against the same head row and before the write. If the IdP has a live decision endpoint, Strata asks it, and an outage means deny. Lowering to level 1 asks the user to confirm. A new page's level defaults to `min(top level, the writer's clearance)`; a writer without `page:classify` does not choose one on create (a client-supplied level is ignored).
 - **Archive.** Needs `space:manage` only (not `page:write`), and the page must have a head whose level and whose published level are both ≤ the manager's clearance (the audit log's rule, §5). It is audited, and the page becomes invisible to every reader. A page synced from git cannot be archived on the web (**409**), like every other web write to it.
-- **Accepted residual (writers, and the manager one row over).** Creating a page means editing a path that does not exist, so any `page:write` holder can tell a path they may create (200) from one that exists above their clearance or was archived (404). That is inherent to `UNIQUE (path)`; it leaks existence, never content. The editor itself answers a visible page with a hidden head with one neutral "You can't edit this page". An archived path is never reusable: it stays invisible to everyone, and saving it is the K2 404. A `space:manage` holder without `page:write` reads the same fact from the panel: a listed published **web** page whose `archivable` is false has a draft head above them. A listed published page has its published level at or below them, and `archivable` needs `source = 'web'` and every level at or below; a `repo` page is never archivable on the web, so its false says nothing about a head (§12.3). The panel's level route says it once more: for a published web page with a newer draft it answers 409, whatever the draft's level, which tells the reader that a draft exists and nothing about it (§12.3). A second panel residual is of the same kind and is accepted with it: a draft row carries no revision id (D-2), so a Change level sent from one names no revision; the route binds the request to the head in the snapshot its checks used, and a newer draft landed in between loses the guarded batch and is the 409, so no level is taken unreviewed (§12.3). A third is the Sync screen's, and is accepted only until the owner says otherwise: a `space:manage` holder who can also write to a source's repository can tell, through which row the sync leaves, that an address is occupied by a page above their clearance; existence, never content or level (§12.8).
+- **Accepted residual (writers, and the manager one row over).** Creating a page means editing a path that does not exist, so any `page:write` holder can tell a path they may create (200) from one that exists above their clearance or was archived (404). That is inherent to `UNIQUE (path)`; it leaks existence, never content. The editor itself answers a visible page with a hidden head with one neutral "You can't edit this page". An archived path is never reusable: it stays invisible to everyone, and saving it is the K2 404. A `space:manage` holder without `page:write` reads the same fact from the panel: a listed published **web** page whose `archivable` is false has a draft head above them. A listed published page has its published level at or below them, and `archivable` needs `source = 'web'` and every level at or below; a `repo` page is never archivable on the web, so its false says nothing about a head (§12.3). The panel's level route says it once more: for a published web page with a newer draft it answers 409, whatever the draft's level, which tells the reader that a draft exists and nothing about it (§12.3). A second panel residual is of the same kind and is accepted with it: a draft row carries no revision id (D-2), so a Change level sent from one names no revision; the route binds the request to the head in the snapshot its checks used: a change that lands after that snapshot loses the guarded batch and is the 409, while a draft saved between the manager's read and the request is the head the snapshot holds, so its level can be taken on content the manager did not review; nothing is published by it (§12.3). A third is the Sync screen's, and is accepted only until the owner says otherwise: a `space:manage` holder who can also write to a source's repository can tell, through which row the sync leaves, that an address is occupied by a page above their clearance; existence, never content or level (§12.8).
 - **Git sync in (cron only).** Every 10 minutes, for each `sync_source`: read the branch's current head and its tree (GitHub App installation token), compare blob SHAs with `origin_blob_sha`, do at most 50 units of work (a file written, a refusal audited, or a page archived; refusals and archives are collected and written in batches of at most 50 statements), then archive removed ones as the cap allows. A file at a path another source (or the web) owns is refused from the tree and the page row alone, with no blob fetch. Tree-level errors are audited once per head, not on every resumed tick. Sources run least-recently-run first (`last_run_seq`), so one that spends the budget cannot starve the rest, and a tree walk that runs out of budget is audited as `sync_error`. A run that hits the cap saves `cursor` (`<headSha>:<path>`, ignored under another head) and leaves `last_applied_sha` alone; the next tick resumes. Only a run that finishes the tree sets `last_applied_sha` and clears `cursor`; a tick that finds that head unchanged with no cursor reads no tree at all. One fetch budget of 45 subrequests covers the whole tick (a deliberate per-tick cost cap; Workers Paid allows far more), and a tree entry whose `size` is over 1 MB is refused before its blob is fetched. Reconcile never overwrites a `web` page (the file is skipped and audited, K14). `repo` pages are read-only on the web, a missing `level` in frontmatter means the top level, and a page belongs to the one `sync_source` that imported it. A run whose head is unchanged but whose cursor belongs to an older head starts the tree over.
 - **Operator route.** `/_strata/admin/import` (Markdown staged in R2, ≤ 50 revisions per batch). It takes a Bearer `OPERATOR_TOKEN`, compared in constant time, and answers 404 when the secret is unset or wrong (K15). From P2 on it also accepts `space:manage`. Every call is audited.
 - **Push sync (the default; P7).** The docs repo's GitHub Action sends its files, so the wiki holds no git credentials. An operator creates a source once — `POST /_strata/admin/sync-sources` under the operator token (K15, the one 404 when unset or wrong) — and gets a token of 32 random bytes, base64url, whose SHA-256 hex is the only thing stored (`sync_sources.push_token_hash`); it is returned once, and revocation (`DELETE …/[id]`) nulls the hash and leaves the pages. Creating, rotating and revoking a source are each audited (`sync_source_create`, `sync_source_rotate`, `sync_source_revoke`), in the same transaction as the write. One live source per name and prefix (a partial unique index): a second is a 409, and creating a revoked one again is a rotation on the same row, so its pages stay owned. The push route `POST /_strata/sync/push` authorises on `Authorization: Bearer`, looked up by hash; it never reads a cookie, so no Origin check is needed and a session can never authorise it, and an unknown token answers the same 404 as a missing route. A file request `{ head, files: [{ path, body }] }` carries at most 50 files and 8 MB of JSON — anything larger is a 413 before anything is parsed. `head` is written to `last_applied_sha` when the run finishes, so the operator can read which commit the wiki is at; each body's SHA-256 becomes `origin_blob_sha`, so no git host is required, and a file whose hash, origin path and archive state are unchanged writes nothing — replays and out-of-order pushes are idempotent, content deciding. Paths resolve as the pull does, minus the prefix: the glob, canonical page paths, `index.md` over `x.md`. The prefix only decides what the source accepts and is not removed, so the path the caller sends is the page's path (`warden/x.md` is `/warden/x`, P9); a file that breaks a rule is a per-file error, not a failed request; a missing `level` means the top level; every write goes through `upsertRepoPage`, so K14 holds in the write and a conflict is audited `sync_conflict`. The client then sends `{ head, done: true, paths }` — the file paths of every file it pushed, exactly as sent, so it derives no wiki path. The wiki derives each listed file's page with the push's own rule and archives this source's pages at any other path, and clears a page left where an earlier rule put it once the page its file derives now exists or once the listing no longer names that file; such a page counts towards that decision, so a listing that names none of the source is refused while one is live and nothing is archived; and emptying the source needs the operator's allowance however the listing gets there: a non-empty listing that would archive every page, because it names none of them (a caller that forgot the source's prefix had every file refused), is rejected like an empty one. Archive goes through `archiveRepoPage` and its chunking, at most `MAX_SYNC_BATCH` per request; the response is `{ archived, remaining }` and the client repeats until `remaining` is 0. An empty `paths` list is refused with a 400 unless the client sends `allowEmpty: true` and the operator set `allow_empty` on the source: an empty tree would otherwise archive everything, and the client's word alone is not permission, and a listing that is not a list of Markdown file paths is refused: the first real run of the workflow listed page paths instead, matched nothing, and archived every page it had just applied (P9), so a listing in another vocabulary must never archive. The cron pull (P4) stays as an optional path: a push source has no branch and is invisible to the cron's source list.
@@ -173,7 +173,7 @@ Sign-out answers a 200 page that hands off to the IdP's `end_session_endpoint` b
 | P2 Identity | BFF sign-in, the claim mapping and the Zitadel preset, sessions, refresh, logout, bearer verification | K6, K8, K11; real sign-in against the first install's IdP |
 | P3 Writing + agent API | Editor, revisions, compare-and-swap, publish, classification, history and diff, audit; `/_strata/api/pages/*` and `/_strata/api/search` for bearer tokens | K7, K9, K12 |
 | P4 Git sync | Cron reconcile with cap and cursor | K14; a real repo's `docs/` tree, larger than one run's cap, converges at the correct levels |
-| A1–A8 Admin panel | §12's eight pull requests in their order (A1, A2, A5, A8, A3, A4, A6, A7), each green alone | K2, K8 and K12 over every panel route: denied equals missing, no numeral above the clearance, one `admin_audit_read` per read |
+| A1–A8 Admin panel | §12's eight pull requests in their order (A1, A2, A5, A8, A3, A4, A6, A7), each green alone | K2, K8 and K12 over every panel route: denied equals missing, no numeral above the clearance, one `admin_audit_read` attempt per read of the log, from A5 |
 | P5 First install | A private install repo for the first customer | Owner approval |
 
 The panel phase is named by its steps, not by a `P` number: every number through P10 already names shipped work (R-P5A to R-P10), and a `P` number has changed its title once already: P5 was "Agent API" in the plan's first
@@ -334,10 +334,11 @@ counts** (a count per screen would run every screen's query on every page — §
 script, `/_strata/admin/client.js`, is served as a route like the editor's script
 (`src/plugin/index.ts:59`) so `script-src 'self'` covers it and the §8 hash list does not change.
 The HTML renders the shell, the navigation and the denied state; the rows come from the data route.
-The data route reads the rows and makes one best-effort attempt to append an `admin_audit_read` row
-per request (§12.5); the HTML shell makes none. Without the script the screen says the panel needs
-JavaScript, and the denied page still renders. Every response is `private, no-store` from the
-middleware (`src/middleware.ts:27`).
+On the Audit log screen the data route makes one best-effort attempt to append an `admin_audit_read`
+row per request (§12.5); every other screen's data route makes none, and no HTML shell makes one. A1
+ships the first data routes without the audit helper; A5 adds it, for that screen alone. Without the
+script the screen says the panel needs JavaScript, and the denied page still renders. Every response
+is `private, no-store` from the middleware (`src/middleware.ts:27`).
 
 **What the gate adds to `space:manage`.** D-1 reuses the key, so its meaning widens from
 "archive and read the filtered log" to four things: list drafts and archived pages at or
@@ -667,39 +668,44 @@ header. Loading, error (503 with no partial table, §9), limited, denied.
     it gets no action and the same 409. An otherwise eligible draft with no published revision is
     offered: there the action re-levels the draft and publishes nothing.
   - **Effect.** One batch that swaps on the head the manager reviewed, the `head` of the request, on
-    the published revision this request checked and on the page's being live,
-    `head_revision_id IS ? AND published_revision_id IS ? AND status <> 'archived'`, as a publish's
-    swap does (`src/store/write.ts:341`; a save's swaps on the head alone, `:253`). An archive moves
-    neither the head nor the published revision (`src/store/write.ts:376-382`), so without the last
-    test a re-level landing after an archive would write a revision onto an archived page. The batch
-    writes a new revision copying the head's title, description, `order` and `body_md` at the new
-    level, `base_revision_id` = the head; the head moves to it; and, if the page has a published
-    revision, `published_revision_id` moves to it in the same batch, the update `publishRevision`
-    writes (`src/store/write.ts:339-342`), so readers see the same content at the new level at once,
-    and the publication log's trigger (§12.4) names the new revision in the same statement. A page
-    with no published revision stays a draft, and its new level takes effect when it is published. A
-    lost race, a save or a publish landing between the manager's read and this request, writes
-    nothing and is the 409 conflict (K9): a replacement published in that window would otherwise
-    take the level without having been reviewed, and the conflict sends the manager back to the
-    page. An archive landing first is the 404 the guard gives every archived page (above), and
-    nothing is written; the panel drops the row on that answer. The 409's body is
-    `{error: 'conflict'}` and nothing else: a save's 409 carries the head's level and the page's
-    full body (`src/store/write.ts:91-100`) after `visible()`, which needs `page:write`
-    (`src/store/write.ts:75`), and this reader may lack it. So the reply carries no `head` and no
-    `diff`, and the route does not reuse `saveRevision`'s. The panel's script asks for the same
-    confirm before posting a lowering to level 1 that the editor does
+    the published revision this request checked and on the page's being live, `head_revision_id IS ?
+    AND published_revision_id IS ? AND status <> 'archived'`, as a publish's swap does
+    (`src/store/write.ts:341`; a save's swaps on the head alone, `:253`). An archive moves neither
+    the head nor the published revision (`src/store/write.ts:376-382`), so without the last test a
+    re-level landing after an archive would write a revision onto an archived page. The batch writes
+    a new revision copying the head's title, description, `order` and `body_md` at the new level,
+    `base_revision_id` = the head; the head moves to it; and, if the page has a published revision,
+    `published_revision_id` moves to it in the same batch, the update `publishRevision` writes
+    (`src/store/write.ts:339-342`), so readers see the same content at the new level at once, and
+    the publication log's trigger (§12.4) names the new revision in the same statement. A page with
+    no published revision stays a draft, and its new level takes effect when it is published. On a
+    published row a lost race, a save or a publish landing between the manager's read and this
+    request writes nothing and is the 409 conflict (K9): the row's `head` is the revision the
+    manager reviewed, and a replacement would otherwise take the level without having been reviewed;
+    the conflict sends the manager back to the page. On a draft row the request names no revision,
+    and its window is split at admission (below). An archive landing first is the 404 the guard
+    gives every archived page (above), and nothing is written; the panel drops the row on that
+    answer. The 409's body is `{error: 'conflict'}` and nothing else: a save's 409 carries the
+    head's level and the page's full body (`src/store/write.ts:91-100`) after `visible()`, which
+    needs `page:write` (`src/store/write.ts:75`), and this reader may lack it. So the reply carries
+    no `head` and no `diff`, and the route does not reuse `saveRevision`'s. The panel's script asks
+    for the same confirm before posting a lowering to level 1 that the editor does
     (`src/plugin/routes/edit-client.js:56`). The request binds the level to what the manager saw.
     `head` is what a published row carries (`revision_id`, above), and the batch swaps on it. One
     that is present and not an integer is a 400, beside the level's own test. A draft row carries no
     revision id (D-2), so a request sent from a draft row has no `head`; the route swaps on the head
-    in the snapshot its checks used, and if a writer has published the page since, the request is
-    the 409 above and not a 400, because the listing that sent it showed a draft. What that means is
-    defined for both readers. A reader without `page:write` is never shown a draft's body
-    (`src/store/pages.ts:15-24`), so on a draft page their action is a decision about the page and
-    not about content they reviewed; a `page:write` holder who read the draft is in the same
-    position, because a newer head loses the guarded batch. In both, the level tests and a drop's
-    re-check apply to the request as it lands, and the action publishes nothing: a later publish is
-    a writer's own decision, made with the level in front of them.
+    in the snapshot its checks used. That splits the window at admission. A publish landing before
+    admission makes the page a published one, and the request is the 409 above and not a 400,
+    because the listing that sent it showed a draft. A save landing before admission is different:
+    its draft is then the head the snapshot holds, the request targets it, and the batch may
+    re-level a draft the manager did not review. That is the residual §6 accepts for a draft row,
+    and the action publishes nothing: a later publish is a writer's own decision, made with the
+    level in front of them. A change that lands after admission loses the guarded batch and is the
+    409. What that means is defined for both readers. A reader without `page:write` is never shown a
+    draft's body (`src/store/pages.ts:15-24`), so on a draft page their action is a decision about
+    the page and not about content they reviewed; a `page:write` holder who read the draft can have
+    a later draft's level applied to content they did not read, and nothing more. In both, the level
+    tests and a drop's re-check apply to the request as it lands.
   - **Audit.** One row through the audit helper (§12.5): action `classify`, `from_level`, `to_level`
     and `actor_name`, in the same batch. A2's tests: a `space:manage` + `page:classify` holder
     without `page:write` raises a level; a reader below then sees the new level at once; a level
@@ -710,9 +716,7 @@ header. Loading, error (503 with no partial table, §9), limited, denied.
     the operator import leaves one, is the same 409 and writes nothing; a POST whose `head` is not
     the page's head is that conflict and writes nothing, a publish landing between the manager's
     read and the request included; a lost race writes nothing and answers `{error: 'conflict'}` and
-    nothing else; an archive landing first answers the guard's 404 and writes nothing; a request
-    with no `head` on a draft row that is published by now is that conflict and not a 400; an
-    archive that lands after admission loses the guarded batch and answers that 409, and nothing is
+    nothing else; an archive landing first answers the guard's 404 and writes nothing; a request with no `head` on a draft row that is published by now is that conflict and not a 400; a save that lands before admission on a draft row makes its draft the target and succeeds, which is the residual §6 accepts; an archive that lands after admission loses the guarded batch and answers that 409, and nothing is
     written; a supplied `head` on a draft that differs from the snapshot's head is that conflict and
     writes nothing; a reader without the keys gets the 404 for `{level: 9}` as for any other body,
     and for a missing `head`; a drop whose re-check fails is a 403, and so is a drop whose refreshed
