@@ -8,11 +8,12 @@
 review (A–K, its citation tables and the two architecture notes it carries as D and J); round 2
 answered R2-01–R2-11, round 1 F01–F14 of R1. Fix round 4 answers the automated reviewer's pass on
 `658080a` — the merged-pull-request identity is a deploy-arm check, and a retry of a release needs
-no ledger file — and moves §7's pin to pull request #25's merge commit. Fix round 5 carries
-closure review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to
-`321141a`. Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and
-`8349d19`; fix round 8 carries closure review R5 — its six clauses and its notes — and specifies the site's
-K1 lint for TypeScript.
+no ledger file — and moves §7's pin to pull request #25's merge commit. Fix round 5 carries closure
+review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
+Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
+carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
+TypeScript. The fix rounds after it, 8b to 8i, answer the automated reviewer's passes on `8ca8f6f`
+through `fa387a5`.
 
 ## 0. Where each decision comes from
 
@@ -775,10 +776,16 @@ Steps, in order:
      beforehand with a version and no deployment — `pnpm exec wrangler versions upload` with the
      site's `--config`, unexecuted at the time of writing — so that the first read is the documented
      message. Which run may resume an authorized first install that stopped after applying some or
-     all of its files is decided by one value the gate can read: `github.sha` must be the commit
-     that added `deploy/first-install` — the last entry of `gh api
-     "repos/${GITHUB_REPOSITORY}/commits?path=<the site's path to it>&per_page=100"`; the file lives
-     for a few commits, so one page holds its history. Such a run is a retry of that release:
+     all of its files is decided by one value the gate can read: this release's commit must be the
+     one that added `deploy/first-install`, judged against that commit's first parent and not by
+     path history, which leaves a merge commit out. `gh api
+     "repos/${GITHUB_REPOSITORY}/compare/<first parent>...$GITHUB_SHA"` — the parent is the first
+     entry of `commits/$GITHUB_SHA`'s `parents` — lists the file with status `added`. A merge, a
+     squash and a rebase commit alike have that parent, so the rule does not depend on the merge
+     method. A comparison lists 300 files; a larger release answers the same question after
+     `git fetch --depth=2 origin "$GITHUB_SHA"` with
+     `git diff --name-status --diff-filter=A FETCH_HEAD^ FETCH_HEAD -- <the site's path to it>`.
+     Such a run is a retry of that release:
      `deploy/first-install` present and no serving version, the live ledger must be an ordered
      prefix of the package's `migrations/` at `strata-commit` and hold nothing else — the empty
      baseline then admits exactly that ledger, not only an empty one — and the release applies what
@@ -866,7 +873,13 @@ Steps, in order:
      Each such state is a prefix this release's pull request tested, the new release reading what
      the old one wrote at it (§2.6 rule 2), so the release needs neither `deploy/ledger.expected`
      nor new evidence: it keeps the upgrade edge and the evidence it was reviewed with, computes
-     `to-apply` as above, and applies only what is left. A ledger that lacks a file of the
+     `to-apply` as above, and applies only what is left. The run that left the ledger may have been
+     another release's, and the exemption does not rest on that release's review: a name binds
+     bytes, so the database stands at a prefix this release's own rehearsal covered with this
+     release's own configuration while the serving release ran against it. The evidence kept is
+     that one, and it must be attributable to this release's reviewed change, as the upgrade edge
+     below requires; a release that changed its effective configuration after that rehearsal is
+     not covered and fails there. A ledger that lacks a file of the
      serving release, or holds a name this release does not carry, is not a retry and stops as
      above.
    - **The upgrade edge.** Two files carry the upgrade evidence, and `deploy/first-install` the
