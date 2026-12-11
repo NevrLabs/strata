@@ -309,7 +309,11 @@ the built Worker. They prove different things.
     an invocation: the marker names smoke data, not the invocation that owns it, so a second
     procedure started in the same checkout could remove the first's configuration before its build
     reads it, or reset the state its preview is checking. One smoke procedure runs in a checkout at
-    a time; two at once use two checkouts. `run` exports `STRATA_LOCAL_STATE` for the preview; no
+    a time; two at once use two checkouts and two ports. `run` takes its port from
+    `STRATA_SMOKE_PORT` (default 4321, `scripts/smoke.sh:8`), refuses to start its preview while
+    that port already answers, and probes only that port, so a readiness check cannot reach another
+    checkout's Worker (`scripts/smoke.sh:25-30`). `run` exports `STRATA_LOCAL_STATE` for the
+    preview; no
     Worker
    sign-in values and no process-environment-copy switch are exported for the build, because that
    switch copies the runner's whole environment into the build output. The copy the build leaves
@@ -1027,15 +1031,17 @@ over `(at, id)`, passed back as `before=`. The last chunk carries no such header
 place for a cursor, which is why it travels in a header. The panel's script reads the header and
 follows it, so its export runs to the last chunk; a plain link downloads the first 10 000 rows
 alone. An export is not a snapshot: each chunk is filtered as it is requested, under the clearance
-and the page levels of that moment, so a row that becomes hidden between chunks is absent from the
-later ones and a row that becomes visible is present. It is complete for the visibility of its last
-chunk, not of its first. This route answers no 413. `from` and `to` are not used to split a window:
-they are dates, and one day can hold more than 10 000 rows. Each chunk is its own request and
-attempts its own read row. Retention is decided (D-6, the owner): **rows are kept for the life of
-the install and nothing is purged**. The screen shows one window and does not invent a longer one. A
-purge would be a migration that drops a control, since the append-only trigger
-(`migrations/0001_init.sql:82-84`) and the K12 guard (`scripts/guards.mjs:38`) forbid it today, and
-it would need a new decision and a security sign-off.
+and the page levels of that moment. A row that becomes hidden between chunks is absent from the
+later ones; a row that becomes visible appears from the next chunk on, and not at all once the
+cursor has passed its place in the `(at, id)` order, so it is absent from the finished file. The
+export is one forward pass, complete for the visibility of each chunk as it ran and for no single
+moment. This route answers no 413. `from` and `to` are not used to split a window: they are dates,
+and one day can hold more than 10 000 rows. Each chunk is its own request and attempts its own read
+row. Retention is decided (D-6, the owner): **rows are kept for the life of the install and nothing
+is purged**. The screen shows one window and does not invent a longer one. A purge would be a
+migration that drops a control, since the append-only trigger (`migrations/0001_init.sql:82-84`) and
+the K12 guard (`scripts/guards.mjs:38`) forbid it today, and it would need a new decision and a
+security sign-off.
 
 ### 12.6 People
 
