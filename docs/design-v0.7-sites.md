@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8l, answer the automated reviewer's passes on `8ca8f6f`
-through `90fba2b`.
+TypeScript. The fix rounds after it, 8b to 8m, answer the automated reviewer's passes on `8ca8f6f`
+through `85f7ea7`.
 
 ## 0. Where each decision comes from
 
@@ -786,37 +786,39 @@ Steps, in order:
      message. Which run may resume an authorized first install that stopped after applying some or
      all of its files is decided by one record the gate can read, the deploy workflow's own run
      history on `main`, which no merge method and no later re-addition of the file can distort.
-     Among that workflow's runs on `main` whose commit carries `deploy/first-install` — `gh run list
-     --workflow deploy.yml --branch main --limit 100 --json headSha,createdAt`, each head checked
-     with `gh api "repos/${GITHUB_REPOSITORY}/contents/<the site's path to it>?ref=<headSha>"` — the
-     oldest names the release that owns the install. The file lives from its addition to its first
-     receipt, so one page covers it; a page whose every run carries the file leaves the owner
-     unknown, and the gate stops. Such a run is a retry of that release only when `github.sha` is
-     that run's head — a re-run, or a second dispatch of the same commit: `deploy/first-install`
-     present and no serving version, the live ledger must be an ordered prefix of the package's
-     `migrations/` at `strata-commit` and hold nothing else — the empty baseline then admits exactly
-     that ledger, not only an empty one — and the release applies what is left. A ledger holding any
-     other name is not this install's database and stops it. Any other commit that carries the file
-     is a successor, and a successor that finds a ledger that is not empty stops unless the file
-     carries a reviewed handoff. A revert that removed the file and a later pull request that added
-     it again change nothing: the oldest run still names the release that left the ledger. If `main`
-     moved before that release served — the freshness check below stops it, and a stopped release
-     can no longer retry — that handoff is the only way on, written where the authorization is: its
-     `deploy/first-install` — three `Key: value` lines, `Worker: <name>`, `Account: <account id>`
-     and `D1: <database id>`, to which a handoff adds two — also holds `Resumes: <full SHA of the
-     interrupted release> at <its Strata commit>` — one SHA twice on the wiki — and `Ledger: <the
-     applied names, comma-separated, in Wrangler's order>`, the observed ledger. The run requires
-     that list to equal the live ledger's names in order, and every run of the named release's
-     commit to have ended (`gh run list -R ${GITHUB_REPOSITORY} --commit <SHA> --json status`
-     answers `completed` for each), so that nothing applies after the snapshot was taken. The named
-     release's own file, read at its SHA (`gh api "repos/${GITHUB_REPOSITORY}/contents/<the site's
-     path to it>?ref=<SHA>"`), must declare the same `Worker:`, `Account:` and `D1:` as this
-     release's, so that a handoff cannot move the install to another Worker or database. Its Strata
-     commit is not the successor's to choose: on the wiki it is the named SHA itself, and on an
-     installed site it is the commit the named release's `pnpm-lock.yaml` records for
-     `@nevrlabs/strata` (`contents/pnpm-lock.yaml?ref=<SHA>`), which the `Resumes:` line must
-     repeat. The live ledger must be an ordered prefix of the package's `migrations/` at this
-     release's `strata-commit`. The named Strata commit must be contained in this release's (`gh api
+     Among all of that workflow's runs on `main` — `gh api --paginate
+     "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml/runs?branch=main&per_page=100"`, every
+     page read — the oldest whose commit carries `deploy/first-install`, each head checked with `gh
+     api "repos/${GITHUB_REPOSITORY}/contents/<the site's path to it>?ref=<headSha>"`, names the
+     release that owns the install, and the run just older than it, where there is one, must not
+     carry the file: that is what shows the search reached the file's addition. A history the gate
+     cannot read to its end leaves the owner unknown, and it stops. Such a run is a retry of that
+     release only when `github.sha` is that run's head — a re-run, or a second dispatch of the same
+     commit: `deploy/first-install` present and no serving version, the live ledger must be an
+     ordered prefix of the package's `migrations/` at `strata-commit` and hold nothing else — the
+     empty baseline then admits exactly that ledger, not only an empty one — and the release applies
+     what is left. A ledger holding any other name is not this install's database and stops it. Any
+     other commit that carries the file is a successor, and a successor that finds a ledger that is
+     not empty stops unless the file carries a reviewed handoff. A revert that removed the file and
+     a later pull request that added it again change nothing: the oldest run still names the release
+     that left the ledger. If `main` moved before that release served — the freshness check below
+     stops it, and a stopped release can no longer retry — that handoff is the only way on, written
+     where the authorization is: its `deploy/first-install` — three `Key: value` lines, `Worker:
+     <name>`, `Account: <account id>` and `D1: <database id>`, to which a handoff adds two — also
+     holds `Resumes: <full SHA of the interrupted release> at <its Strata commit>` — one SHA twice
+     on the wiki — and `Ledger: <the applied names, comma-separated, in Wrangler's order>`, the
+     observed ledger. The run requires that list to equal the live ledger's names in order, and
+     every run of the named release's commit to have ended (`gh run list -R ${GITHUB_REPOSITORY}
+     --commit <SHA> --json status` answers `completed` for each), so that nothing applies after the
+     snapshot was taken. The named release's own file, read at its SHA (`gh api
+     "repos/${GITHUB_REPOSITORY}/contents/<the site's path to it>?ref=<SHA>"`), must declare the
+     same `Worker:`, `Account:` and `D1:` as this release's, so that a handoff cannot move the
+     install to another Worker or database. Its Strata commit is not the successor's to choose: on
+     the wiki it is the named SHA itself, and on an installed site it is the commit the named
+     release's `pnpm-lock.yaml` records for `@nevrlabs/strata`
+     (`contents/pnpm-lock.yaml?ref=<SHA>`), which the `Resumes:` line must repeat. The live ledger
+     must be an ordered prefix of the package's `migrations/` at this release's `strata-commit`. The
+     named Strata commit must be contained in this release's (`gh api
      repos/NevrLabs/strata/compare/<named>...<this release's>` answering `ahead` or `identical`), so
      that by rule 1 the interrupted release's files are an ordered prefix of the target's; then the
      empty baseline admits the live ledger as above and the release applies what is left. A handoff
@@ -1249,7 +1251,7 @@ the list.
 
     Then each page is fetched at the path the sync derives, not at the file's name: `strata/index.md` → `/docs/strata`, `strata/guide/intro.md` → `/docs/strata/guide/intro`, with the file's case (`src/sync/reconcile.ts:72-78`: the extension drops and `index.md` maps to its directory). Status and body are checked at each clearance the page is meant for — anonymous for level 1, a signed-in reader per level on the signed-in branch.
 
-**Content.** The first `docs/` is written for the site and approved for public reading at `level: 1` explicitly, against the inventory above. Warden is excluded from the content inventory and from this acceptance. The product's own `docs/` tree is not pushed as public content until it is cleaned: at `65024ec`, `docs/design.md:129` still carries a Warden example. The inventory is not re-checked by the sync: `level: 1` is read from frontmatter on every later push, and the push endpoint takes it. What stands behind it is the docs repository's own rule: the sync runs from a push to its `main`, and Q-B's branch protection is asked for that repository too, so every later file and every replacement body arrives through a reviewed pull request whose diff is the re-approval. A repository without that rule gets no sync source.
+**Content.** The first `docs/` is written for the site and approved for public reading at `level: 1` explicitly, against the inventory above. Warden is excluded from the content inventory and from this acceptance. The product's own `docs/` tree is not pushed as public content until it is cleaned: at `65024ec`, `docs/design.md:129` still carries a Warden example. The inventory is not re-checked by the sync: `level: 1` is read from frontmatter on every later push, and the push endpoint takes it. What stands behind it is the docs repository's own rule: the sync runs from a push to its `main`, and Q-B's branch protection is asked for that repository too, with its stale approvals dismissed on push, so that every later file and every replacement body arrives through a pull request reviewed on the revision that merged: an approval given to an earlier revision is dismissed by the next push and carries nothing, where a ruleset that keeps stale approvals would let a later, unreviewed body publish under it. The sync does not check that itself, because no run token can read a ruleset: an administrator's read of that setting is a precondition of registering the source, as the bypass-list read is of arming deploy (§4.1 step 2). A repository without that rule gets no sync source.
 
 Browser or console steps: 1, 2, 3 and 4.
 
@@ -1643,9 +1645,13 @@ settles both.
   takes the `inputs` context
   (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts, "Context
   availability"), so `sync.yml` can pass its input through. Bounds: not verified — whether an
-  empty string is taken as "no environment" was read on no page; the S5 canary's disposable
-  caller passes nothing and must show its job running with no environment before S3 ships the
-  input (§3).
+  empty string is taken as "no environment" was read on no page. The S5 canary cannot prove it:
+  S5 follows S3 in §10 and runs on the deploy workflow S3 introduces. A disposable probe does,
+  before S3 merges: on a scratch repository, a caller workflow that uses the S3 branch's
+  `sync.yml` at its exact SHA is dispatched twice, with no `environment` input and with
+  `environment: sync`, each passing a token the wiki refuses; each run's job page must show no
+  environment, then `sync`, before it fails at the server. S3 does not merge until both runs are
+  recorded in its pull request (§3).
 
 ### 12.2 Named gates
 
