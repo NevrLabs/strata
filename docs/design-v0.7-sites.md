@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8i, answer the automated reviewer's passes on `8ca8f6f`
-through `fa387a5`.
+TypeScript. The fix rounds after it, 8b to 8j, answer the automated reviewer's passes on `8ca8f6f`
+through `144d710`.
 
 ## 0. Where each decision comes from
 
@@ -777,35 +777,36 @@ Steps, in order:
      site's `--config`, unexecuted at the time of writing — so that the first read is the documented
      message. Which run may resume an authorized first install that stopped after applying some or
      all of its files is decided by one value the gate can read: this release's commit must be the
-     one that added `deploy/first-install`, judged against that commit's first parent and not by
-     path history, which leaves a merge commit out. `gh api
-     "repos/${GITHUB_REPOSITORY}/compare/<first parent>...$GITHUB_SHA"` — the parent is the first
-     entry of `commits/$GITHUB_SHA`'s `parents` — lists the file with status `added`. A merge, a
-     squash and a rebase commit alike have that parent, so the rule does not depend on the merge
-     method. A comparison lists 300 files; a larger release answers the same question after
-     `git fetch --depth=2 origin "$GITHUB_SHA"` with
+     one that added `deploy/first-install`. The rule holds for a squash merge — one commit on
+     `main`, which is how every pull request merged so far has landed — and the gate checks that
+     instead of trusting it: `commits/$GITHUB_SHA` has one parent, and `gh api
+     "repos/${GITHUB_REPOSITORY}/compare/<that parent>...$GITHUB_SHA"` reports one commit and lists
+     the file with status `added`. A release that landed any other way — a merge commit, or rebased
+     commits of which an earlier one added the file — is not read as a retry's release: the gate
+     stops, and a first-install pull request is merged by squash. A comparison lists 300 files; a
+     larger release answers the same question after `git fetch --depth=2 origin "$GITHUB_SHA"` with
      `git diff --name-status --diff-filter=A FETCH_HEAD^ FETCH_HEAD -- <the site's path to it>`.
-     Such a run is a retry of that release:
-     `deploy/first-install` present and no serving version, the live ledger must be an ordered
-     prefix of the package's `migrations/` at `strata-commit` and hold nothing else — the empty
-     baseline then admits exactly that ledger, not only an empty one — and the release applies what
-     is left. A ledger holding any other name is not this install's database and stops it. Any other
-     commit that carries the file is a successor, and a successor that finds a ledger that is not
-     empty stops unless the file carries a reviewed handoff. If `main` moved before that release
-     served — the freshness check below stops it, and a stopped release can no longer retry — that
-     handoff is the only way on, written where the authorization is: its `deploy/first-install` —
-     three `Key: value` lines, `Worker: <name>`, `Account: <account id>` and `D1: <database id>`, to
-     which a handoff adds two — also holds `Resumes: <full SHA of the interrupted release> at <its
-     Strata commit>` — one SHA twice on the wiki — and `Ledger: <the applied names, comma-separated,
-     in Wrangler's order>`, the observed ledger. The run requires that list to equal the live
-     ledger's names in order, and every run of the named release's commit to have ended (`gh run
-     list -R ${GITHUB_REPOSITORY} --commit <SHA> --json status` answers `completed` for each), so
-     that nothing applies after the snapshot was taken. The named release's own file, read at its
-     SHA (`gh api "repos/${GITHUB_REPOSITORY}/contents/<the site's path to it>?ref=<SHA>"`), must
-     declare the same `Worker:`, `Account:` and `D1:` as this release's, so that a handoff cannot
-     move the install to another Worker or database. Its Strata commit is not the successor's to
-     choose: on the wiki it is the named SHA itself, and on an installed site it is the commit the
-     named release's `pnpm-lock.yaml` records for `@nevrlabs/strata`
+     Such a run is a retry of that release: `deploy/first-install` present and no serving version,
+     the live ledger must be an ordered prefix of the package's `migrations/` at `strata-commit` and
+     hold nothing else — the empty baseline then admits exactly that ledger, not only an empty one —
+     and the release applies what is left. A ledger holding any other name is not this install's
+     database and stops it. Any other commit that carries the file is a successor, and a successor
+     that finds a ledger that is not empty stops unless the file carries a reviewed handoff. If
+     `main` moved before that release served — the freshness check below stops it, and a stopped
+     release can no longer retry — that handoff is the only way on, written where the authorization
+     is: its `deploy/first-install` — three `Key: value` lines, `Worker: <name>`, `Account: <account
+     id>` and `D1: <database id>`, to which a handoff adds two — also holds `Resumes: <full SHA of
+     the interrupted release> at <its Strata commit>` — one SHA twice on the wiki — and `Ledger:
+     <the applied names, comma-separated, in Wrangler's order>`, the observed ledger. The run
+     requires that list to equal the live ledger's names in order, and every run of the named
+     release's commit to have ended (`gh run list -R ${GITHUB_REPOSITORY} --commit <SHA> --json
+     status` answers `completed` for each), so that nothing applies after the snapshot was taken.
+     The named release's own file, read at its SHA (`gh api
+     "repos/${GITHUB_REPOSITORY}/contents/<the site's path to it>?ref=<SHA>"`), must declare the
+     same `Worker:`, `Account:` and `D1:` as this release's, so that a handoff cannot move the
+     install to another Worker or database. Its Strata commit is not the successor's to choose: on
+     the wiki it is the named SHA itself, and on an installed site it is the commit the named
+     release's `pnpm-lock.yaml` records for `@nevrlabs/strata`
      (`contents/pnpm-lock.yaml?ref=<SHA>`), which the `Resumes:` line must repeat. The live ledger
      must be an ordered prefix of the package's `migrations/` at this release's `strata-commit`. The
      named Strata commit must be contained in this release's (`gh api
@@ -1150,13 +1151,18 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     and the cleanup would then revoke the client or remove bindings that version needs. Before
     each destructive step the operator reads what serves and continues only while it is the
     public-only version; a different version ends the cleanup, and the removal is planned again.
-    One exception is expected and recorded: a `wrangler secret delete` makes and deploys a new
-    version of its own — the freeze stops workflow deploys, not that — so after each deletion the
-    operator reads the serving version again and records it as that step's successor, and the
-    next step requires exactly that recorded id. A version that is neither the one recorded
-    before a step nor the one read right after it ends the cleanup. A cleanup resumed after an
-    interruption requires its last recorded id to be what serves and goes on with the names
-    `wrangler secret list` still shows.
+    One exception is expected and proved: a `wrangler secret delete` makes and deploys a new
+    version of its own and prints no id (`wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`)
+    — the freeze stops workflow deploys, not that. Before each deletion the operator records the
+    serving version; after it, the version now serving is adopted as that step's successor only
+    when it is proved to be that deletion's product. `wrangler versions view <it> --name <worker>
+    --config <config> --json` (`wrangler/src/versions/view.ts:67-70`) shows it created after the
+    recorded one, by the operator's own account (`metadata.created_on`,
+    `metadata.author_email`), with `resources.bindings` equal to the recorded version's except
+    that the deleted name is gone; and `wrangler deployments list` shows it as the only
+    deployment since the recorded one. A resumed cleanup adopts an unrecorded serving version by
+    the same test — never for being what serves — and goes on with the names `wrangler secret
+    list` still shows. A version that fails the test ends the cleanup, which is planned again.
     The operator then reads back the actual binding-name set and re-runs this acceptance before
     calling the site public-only complete. From then on a version older than the public-only
     release is not a rollback target (§4.4 path (a)): it signs in with the client and session
@@ -1450,7 +1456,8 @@ the end of the cleanup the deployment hold stays in force — `STRATA_DEPLOY_FRE
 site's `deploy.yml` runs drained by the five statuses, no rollback — and before each destructive
 step the operator reads the serving version, the cron trigger and the bindings and continues
 only while they are the push-only release's, or the successor version a `wrangler secret delete`
-made and the operator recorded (§5's rule); the hold is released only after the cleanup's readback.
+made and the operator proved to be so (§5's rule); the hold is released only after the cleanup's
+readback.
 
 **S3 release.** Preconditions: the owner's answer to Q-W and Q-T's confirmation; branch protection
 on `main` (Q-B) with a `required_status_checks` rule naming `site / site` and `site-checks` and a
