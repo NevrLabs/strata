@@ -528,7 +528,11 @@ jobs:
       cancel-in-progress: false
 ```
 
-No job-level `defaults` and no job-level `env`. The gate runs at the runner root, where `sites/<name>` may not exist yet; every step that runs a site command names `working-directory: ${{ inputs.site }}` itself. A job-level default would also have to exist before the shell starts (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_iddefaultsrunworking-directory).
+No job-level `defaults` and no job-level `env`. The gate runs at the runner root, where
+`sites/<name>` may not exist yet; every step that runs a site command names
+`working-directory: ${{ inputs.site }}` itself. A job-level default would also have to exist before
+the shell starts
+(https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_iddefaultsrunworking-directory).
 
 The `environment` is the caller repository's, and only `production` is protected: restricted to
 `main`, a required independent approval, no admin bypass. It holds the deploy credentials and the
@@ -598,13 +602,15 @@ Steps, in order:
      anonymous read; the result must equal `github.sha`. The comparison is made only when `deploy`
      is `true`: on a pull request `github.sha` is the merge commit of that pull request, and a dry
      run does not need to be the head of anything
-     (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows,
+(https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows,
      `pull_request`). A private repository would need a read-only token, which Q-B decides.
    - Any failure ends the job with nothing installed, no production secret read and no Cloudflare
      mutation. `github.repository` is the site's repository: for the wiki that is this
      repository, for `strata-site` it is that one.
 
-3. **Toolchain.** `pnpm/action-setup` with no `version` (it reads the site's `packageManager`), `actions/setup-node` with `node-version: 22.23.5`, then `pnpm install --frozen-lockfile` with `working-directory: ${{ inputs.site }}`.
+3. **Toolchain.** `pnpm/action-setup` with no `version` (it reads the site's `packageManager`),
+   `actions/setup-node` with `node-version: 22.23.5`, then `pnpm install --frozen-lockfile` with
+   `working-directory: ${{ inputs.site }}`.
 
 4. **Pin check and the importer.** If `job.workflow_repository` is not `github.repository` (another
    repository's caller): `job.workflow_sha` must equal `strata-commit`, and the frozen lockfile's
@@ -618,7 +624,10 @@ Steps, in order:
    workspace install needs the resolved `link:` to this checkout root as well as `workspace:*`.
    Then set `STRATA_SHA` from the verified full commit on both arms.
 
-5. **Types, check, build.** `pnpm exec wrangler types`, `pnpm exec astro sync && pnpm exec astro check`, `pnpm exec astro build` — all with the site's working directory. The build writes the adapter's redirect file, `.wrangler/deploy/config.json`, which step 7 reads.
+5. **Types, check, build.** `pnpm exec wrangler types`,
+   `pnpm exec astro sync && pnpm exec astro check`, `pnpm exec astro build` — all with the site's
+   working directory. The build writes the adapter's redirect file, `.wrangler/deploy/config.json`,
+   which step 7 reads.
 
 6. **Dry run, required.** `set -o pipefail` first, then
    `pnpm exec wrangler deploy --dry-run --outdir .worker-snapshot 2>&1 | tee deploy.log`; a failure
@@ -628,7 +637,7 @@ Steps, in order:
    with `--plan` and no Cloudflare value in scope, so the preflight is not first run by a deploy;
    nothing on Cloudflare changes and no production secret is needed, which matters because "secrets
    are not passed to the runner when a workflow is triggered from a forked repository"
-   (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows);
+(https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows);
    the same page notes configurable private-fork behaviour, which is why no production secret is in
    scope before this point and why the deploy arm exists only behind step 2's gate.
 
@@ -715,7 +724,7 @@ Steps, in order:
      repository is this one, for an installed site it is `NevrLabs/strata`. §2.6 rule 1 makes
      the history immutable, so a changed file is a new name and a name comparison is enough.
    - **The ledger is read and preserved.**
-     `pnpm exec wrangler d1 execute DB --remote --config <config> --command "SELECT name FROM d1_migrations ORDER BY id" --json`
+`pnpm exec wrangler d1 execute DB --remote --config <config> --command "SELECT name FROM d1_migrations ORDER BY id" --json`
      against the account and database ID step 7 validated gives `applied`, the complete ordered
      ledger. On an existing database the absence of that ledger is a stop, not an opportunity to
      initialize it. Only for an expressly authorized new database may `d1 migrations list`
@@ -772,7 +781,7 @@ Steps, in order:
      ledger, before the upload; S3 must not initialize or apply on it (§10).
 
 10. **Deploy.**
-    `pnpm exec wrangler deploy --secrets-file "$RUNNER_TEMP/secrets.json" --tag "strata-${GITHUB_SHA:0:12}-${STRATA_SHA:0:12}" --message "site ${GITHUB_SHA} strata ${STRATA_SHA}"`,
+`pnpm exec wrangler deploy --secrets-file "$RUNNER_TEMP/secrets.json" --tag "strata-${GITHUB_SHA:0:12}-${STRATA_SHA:0:12}" --message "site ${GITHUB_SHA} strata ${STRATA_SHA}"`,
     output teed to `deploy.log` under `pipefail`. The tag is letters, digits and hyphens, 32
     characters. `--secrets-file` uploads the secrets with the version; "Existing secrets not
     included in the file are preserved", so leaving a name out never removes it
@@ -827,16 +836,27 @@ upload (`deploy.yml:53-55,83-85`). With the secrets file, code and secrets land 
 | `workflow_dispatch` on `main` | steps 1–12; it takes the tip of the ref it selects, and step 2 admits it only when that ref is `main` and the freeze variable is unset | new version at 100% |
 | a re-run of an older run | on the deploy arm, fails at step 2 unless the run's original `GITHUB_SHA` — a re-run keeps "the same `GITHUB_SHA`" (https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) — is still the head of `main`; a re-run is never a recovery. A pull-request re-run retains and tests its original merge ref/SHA, without the main comparison | unchanged |
 
-Each pull request has its own group, so a third queued dry run never displaces the second of another pull request; deploys share one group and none is cancelled in progress. A deploy that starts after the freeze is set is refused at step 2; one already running keeps the group until it ends.
+Each pull request has its own group, so a third queued dry run never displaces the second of another
+pull request; deploys share one group and none is cancelled in progress. A deploy that starts after
+the freeze is set is refused at step 2; one already running keeps the group until it ends.
 
-Preview deployments (Cloudflare Worker Previews, https://developers.cloudflare.com/workers/previews/) are **later**: a preview "do[es] not inherit production settings", so each needs its own D1 and R2 bindings and its own secrets (https://developers.cloudflare.com/workers/previews/configuration/), and a preview against the production D1 would let unreviewed code read classified pages.
+Preview deployments (Cloudflare Worker Previews,
+https://developers.cloudflare.com/workers/previews/) are **later**: a preview "do[es] not inherit
+production settings", so each needs its own D1 and R2 bindings and its own secrets
+(https://developers.cloudflare.com/workers/previews/configuration/), and a preview against the
+production D1 would let unreviewed code read classified pages.
 
 ### 4.3 What a failure leaves serving
 
 - Steps 1–8 make no Cloudflare mutation. A failed gate, build, check, dry run or preflight leaves
   the live site untouched.
-- A failure in step 9 can leave some of the release's migrations applied, when `migrate: true` (§2.6 rule 2); the old version keeps serving, and the rule of §2.6 is what keeps it working. On a `migrate: false` site step 9 applies nothing, so a failure there leaves the database as it was.
-- **A failed deploy proves nothing about what serves.** Wrangler uploads the version and moves it to 100 percent (`deploy.ts:615-633`, `:647`) before it reconciles routes, custom domains and cron triggers (`deploy.ts:991`). A step 10 or step 11 that ends red may have the new version already serving.
+- A failure in step 9 can leave some of the release's migrations applied, when `migrate: true` (§2.6
+  rule 2); the old version keeps serving, and the rule of §2.6 is what keeps it working. On a
+  `migrate: false` site step 9 applies nothing, so a failure there leaves the database as it was.
+- **A failed deploy proves nothing about what serves.** Wrangler uploads the version and moves it to
+  100 percent (`deploy.ts:615-633`, `:647`) before it reconciles routes, custom domains and cron
+  triggers (`deploy.ts:991`). A step 10 or step 11 that ends red may have the new version already
+  serving.
 - After any ambiguous deploy, or after a rollback, the operator reads back, in this order: the
 serving deployment and version with
 `wrangler deployments status --json --name <worker> --config <config>` (deployment id and the
@@ -882,8 +902,18 @@ deploy again over it.
   never a recovery. The revert merges while the deployment hold stays in force; once it is the
   exact verified head of `main`, the operator lifts the hold and uses a fresh dispatch. A rerun
   does not observe a changed variable, so it is never that dispatch.
-- A rollback creates a new deployment at 100 percent of the chosen version and keeps the bindings: "Rolling back to a previous deployment will not rollback any of the bound resources (Durable Object, D1, R2, KV, etc)" (`rollback/index.ts:90`; https://developers.cloudflare.com/workers/configuration/versions-and-deployments/rollbacks/, which also limits rollback to the 100 most recent versions and to unchanged bindings). The same documentation does not promise that a rollback reverts a trigger or a resource change — the reason §4.3's readback follows every rollback — and existing bindings are therefore kept as they are; a rollback never removes one.
-- **Changed secrets** are confirmed separately: when a secret changed since the target version, Cloudflare refuses and Wrangler lists the changed names and asks again (`rollback/index.ts:119-152`). The operator reads that list and confirms deliberately, never with `--yes` blind.
+- A rollback creates a new deployment at 100 percent of the chosen version and keeps the bindings:
+  "Rolling back to a previous deployment will not rollback any of the bound resources (Durable
+  Object, D1, R2, KV, etc)" (`rollback/index.ts:90`;
+  https://developers.cloudflare.com/workers/configuration/versions-and-deployments/rollbacks/, which
+  also limits rollback to the 100 most recent versions and to unchanged bindings). The same
+  documentation does not promise that a rollback reverts a trigger or a resource change — the reason
+  §4.3's readback follows every rollback — and existing bindings are therefore kept as they are; a
+  rollback never removes one.
+- **Changed secrets** are confirmed separately: when a secret changed since the target version,
+  Cloudflare refuses and Wrangler lists the changed names and asks again
+  (`rollback/index.ts:119-152`). The operator reads that list and confirms deliberately, never with
+  `--yes` blind.
 - For S3's legacy restore the sequence is §10's S3 control, not this generic release path. A revert
   that restores a workflow without the gate is stopped another way: S3 replaces the legacy
   `deploy.yml`, so a revert of S3 brings that file back, and the legacy workflow knows no freeze
@@ -893,7 +923,11 @@ such a revert is merged, the operator disables the legacy workflow at the reposi
 `gh workflow disable deploy.yml -R <repo>`, a state the file's content does not change; merges under
 it; reads back what serves; and re-enables the workflow only when the forward fix is the head of
 `main`. What serves is restored first by path (a), by hand.
-- **D1 Time Travel is a different recovery.** It restores the database to a point in time, "a *destructive* operation, and overwrites the database in place" (https://developers.cloudflare.com/d1/reference/time-travel/), discarding every write after that point. It is never part of a code rollback and needs its own decision (`docs/design.md:164` names it as the backup).
+- **D1 Time Travel is a different recovery.** It restores the database to a point in time, "a
+  *destructive* operation, and overwrites the database in place"
+  (https://developers.cloudflare.com/d1/reference/time-travel/), discarding every write after that
+  point. It is never part of a code rollback and needs its own decision (`docs/design.md:164` names
+  it as the backup).
 
 ## 5. First site checklist: `strata.nevrlabs.com`
 
