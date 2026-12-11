@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8j, answer the automated reviewer's passes on `8ca8f6f`
-through `144d710`.
+TypeScript. The fix rounds after it, 8b to 8k, answer the automated reviewer's passes on `8ca8f6f`
+through `7f9dcca`.
 
 ## 0. Where each decision comes from
 
@@ -777,14 +777,16 @@ Steps, in order:
      site's `--config`, unexecuted at the time of writing — so that the first read is the documented
      message. Which run may resume an authorized first install that stopped after applying some or
      all of its files is decided by one value the gate can read: this release's commit must be the
-     one that added `deploy/first-install`. The rule holds for a squash merge — one commit on
-     `main`, which is how every pull request merged so far has landed — and the gate checks that
-     instead of trusting it: `commits/$GITHUB_SHA` has one parent, and `gh api
+     one that added `deploy/first-install`. The gate reads that from the commit itself and trusts no
+     merge method: `commits/$GITHUB_SHA` has one parent, and `gh api
      "repos/${GITHUB_REPOSITORY}/compare/<that parent>...$GITHUB_SHA"` reports one commit and lists
-     the file with status `added`. A release that landed any other way — a merge commit, or rebased
-     commits of which an earlier one added the file — is not read as a retry's release: the gate
-     stops, and a first-install pull request is merged by squash. A comparison lists 300 files; a
-     larger release answers the same question after `git fetch --depth=2 origin "$GITHUB_SHA"` with
+     the file with status `added`. A squash merge always satisfies that — one commit on `main`,
+     which is how every pull request merged so far has landed — and so does a single-commit landing
+     of any other method. A release that landed any other way — a merge commit, or rebased commits
+     of which an earlier one added the file — does not: the gate stops reading it as a retry's
+     release. A first-install pull request is therefore merged by squash, which is a procedure and
+     not something the gate can prove. A comparison lists 300 files; a larger release answers the
+     same question after `git fetch --depth=2 origin "$GITHUB_SHA"` with
      `git diff --name-status --diff-filter=A FETCH_HEAD^ FETCH_HEAD -- <the site's path to it>`.
      Such a run is a retry of that release: `deploy/first-install` present and no serving version,
      the live ledger must be an ordered prefix of the package's `migrations/` at `strata-commit` and
