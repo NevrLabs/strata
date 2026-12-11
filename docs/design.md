@@ -1210,18 +1210,23 @@ stands, a conflict about a page the reader may list vanishes when any page above
 any source, has the same file name. Second, an `originPath` is not tested at all. Testing it against
 the row's own source alone would only move the oracle: a manager who can submit a file chooses its
 name, and a refusal that vanished when a hidden page of that source had the name would tell them the
-page exists. Third, a row that passes is redacted by the builder as above, so every refusal is shown, with `origin_path` `null` for a reader below the top level unless it is a listable page's own, whatever hidden pages exist. A
-refusal's presence then never depends on a hidden page, and what it tells is the source-level signal
-D-7 already accepts, that the source recorded a refusal at that time and why. The redaction is part
-of the read, not of a route: `listAudit` itself returns rows whose `detail` has lost those keys for
-this reader, so no output can forget. The test that pins the old behaviour, a refusal that names a
-hidden page being absent from a limited manager's log (`test/sync/reconcile.test.ts:258-287`),
-changes with it: the conflict is still withheld, and the refusal that named the hidden page by its
-file is returned without the file. Whether a conflict row is shown at all follows the log's own rule
-for every row that names a page, both levels at or below the reader's clearance, which is stricter
-than the Pages listing, that lists a published page on its published level alone (§12.1): a conflict
-about a page whose head is above the reader is not in their log, like every other row about that
-page.
+page exists. Third, a row that passes is redacted by the builder as above, so every refusal is
+shown, with `origin_path` `null` for a reader below the top level unless it is a listable page's
+own, whatever hidden pages exist. A refusal's presence then never depends on a hidden page, and what
+it tells is the source-level signal D-7 already accepts, that the source recorded a refusal at that
+time and why. The redaction is part of the read, not of a route: `listAudit` itself returns rows
+whose `detail` has lost those keys for this reader, so no output can forget. The test that pins the
+old behaviour, a refusal that names a hidden page being absent from a limited manager's log
+(`test/sync/reconcile.test.ts:258-287`), changes with it. For its clearance-2 reader the conflict is
+still withheld, and two refusals are returned where there was one: the one that named the hidden
+page by its file and the one whose file is no page's own, both without a file name, because that
+reader is below the top level. The test tells rows apart by name, so for that reader it comes to
+compare action, reason and count instead. For the top-level reader nothing changes: the conflict
+with its address and its file, and both refusals with theirs. Whether a conflict row is shown at all
+follows the log's own rule for every row that names a page, both levels at or below the reader's
+clearance, which is stricter than the Pages listing, that lists a published page on its published
+level alone (§12.1): a conflict about a page whose head is above the reader is not in their log,
+like every other row about that page.
 
 **One difference remains, and is stated rather than hidden.** Reconciliation refuses a file that
 collides with a page another source owns before it reads the file's level
