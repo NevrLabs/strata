@@ -1,12 +1,14 @@
 # Strata v0.7 — Sites and the service
 
 **Status:** designed, not built. Nothing in this document exists in code at `65024ec`.
-**Base:** `main` at `65024ec` (product). The admin panel contract is `docs/design.md` §12 on pull request #25 (pin in §7).
+**Base:** `main` at `65024ec` (product). The admin panel contract is `docs/design.md` §12 on `main`, merged from pull request #25 (pin in §7).
 **Evidence:** every repository claim names file:line at `65024ec`. Tool claims name the source read on 2026-12-10 or 2026-12-11 UTC; behaviour that decides a design choice was read in the pinned package or tag that the live deploy installs (run 48420863744: Astro 7.4.14, Starlight 0.43.2, `@astrojs/cloudflare` 14.4.10, Wrangler 4.172.1): `https://unpkg.com/<pkg>@<ver>/<path>` for published packages, `https://raw.githubusercontent.com/cloudflare/workers-sdk/wrangler@4.172.1/packages/<path>` for Wrangler (written `wrangler@4.172.1 <path>` below). §12 lists what is proven by reading, within stated bounds, and what stays a gate.
 **Research used:** `RESEARCH-01-package-build-deploy.md` (its recommendations are the starting point; where I changed one, the section says why).
 **Revision:** fix round 3 after closure review R3 (REVISE). Every change answers an item of that
 review (A–K, its citation tables and the two architecture notes it carries as D and J); round 2
-answered R2-01–R2-11, round 1 F01–F14 of R1.
+answered R2-01–R2-11, round 1 F01–F14 of R1. Fix round 4 answers the automated reviewer's pass on
+`658080a` — the merged-pull-request identity is a deploy-arm check, and a retry of a release needs
+no ledger file — and moves §7's pin to pull request #25's merge commit.
 
 ## 0. Where each decision comes from
 
@@ -940,7 +942,7 @@ it; reads back what serves; and re-enables the workflow only when the forward fi
 - **D1 Time Travel is a different recovery.** It restores the database to a point in time, "a
   *destructive* operation, and overwrites the database in place"
   (https://developers.cloudflare.com/d1/reference/time-travel/), discarding every write after that
-  point. It is never part of a code rollback and needs its own decision (`docs/design.md:164` names
+  point. It is never part of a code rollback and needs its own decision (`docs/design.md:165` names
   it as the backup).
 
 ## 5. First site checklist: `strata.nevrlabs.com`
@@ -1162,14 +1164,11 @@ before a rest route (https://docs.astro.build/en/guides/routing/, "Route Priorit
 
 ## 7. The dashboard
 
-**Contract pin.** The admin panel is `docs/design.md` §12 on `NevrLabs/strata` pull request #25,
-branch `lane/admin-design`, reviewed at the contract snapshot
-`8fcc4b6ec8772935e3b1f4f96d4ee78be0ff3dbe`. PR #25 merged while this fix round was open, as
-`8c46b9c6744b4c0a52e869889ddccda2ffd9baf0` (`gh pr view 25`, 2026-12-11); the merged §12 is not the
-reviewed text, because the panel's own lane amended it in the same window. So these references stay
-pinned to the reviewed snapshot, and the panel's lane re-pins them when it next touches the
-contract; this document does not silently adopt the merged text. Every `§12.x` named here exists at
-the snapshot with the title given: §12.1 The gate, §12.6 People, §12.7 Settings, §12.9 Endpoint and
+**Contract pin.** The admin panel is `docs/design.md` §12 on `NevrLabs/strata` `main`, merged from
+pull request #25 as `8c46b9c6744b4c0a52e869889ddccda2ffd9baf0` (2026-12-11). Every
+`docs/design.md:N` and `§12.x` reference in this document is read at that commit; each was opened
+there before this pin moved from the reviewed snapshot `8fcc4b6`. Every `§12.x` named here exists
+there with the title given: §12.1 The gate, §12.6 People, §12.7 Settings, §12.9 Endpoint and
 query inventory, §12.11 Build order, §12.13 Carried from issue #24.
 
 In v0.7 the service's dashboard is **the admin panel of §12 on each site** (§12.1, its seven screens), at `/_strata/admin` of that site, gated by `space:manage`, built in the order of §12.11. Nothing of §12 is restated here. The admin data routes refuse a bearer (§12.11, the A1 row's test: "a bearer 404"), so a bearer token gives no view of the panel, and nothing in v0.7 reads the panel across sites.
@@ -1178,11 +1177,11 @@ What a Mintlify dashboard does that §12 does not:
 
 | Mintlify | Source | v0.7? | Why |
 |---|---|---|---|
-| Deployment history ("Publishes"), manual redeploy, rollback to an earlier build | https://www.mintlify.com/docs/deploy/deployments, https://www.mintlify.com/docs/deploy/rollbacks | **Partly** (S4): one block in Settings (§12.7), the running version and the two commits it was built from. No deploy list or button. | The list lives in GitHub Actions and Cloudflare, and reading it would need a deployment-history or management credential in the Worker. The Worker holds none: `docs/design.md:129` says the push path holds no git credentials and says nothing about a Cloudflare credential, so the narrower statement — no deployment-history and no management credential — is this document's, not a quote from the product. The wiki's pull credential is a different secret and is never reused for the panel. Rollback stays the operator's command (§4.4). |
+| Deployment history ("Publishes"), manual redeploy, rollback to an earlier build | https://www.mintlify.com/docs/deploy/deployments, https://www.mintlify.com/docs/deploy/rollbacks | **Partly** (S4): one block in Settings (§12.7), the running version and the two commits it was built from. No deploy list or button. | The list lives in GitHub Actions and Cloudflare, and reading it would need a deployment-history or management credential in the Worker. The Worker holds none: `docs/design.md:130` says the push path holds no git credentials and says nothing about a Cloudflare credential, so the narrower statement — no deployment-history and no management credential — is this document's, not a quote from the product. The wiki's pull credential is a different secret and is never reused for the panel. Rollback stays the operator's command (§4.4). |
 | Preview deployments for pull requests | https://www.mintlify.com/docs/deploy/preview-deployments | Later | Needs isolated D1/R2/secrets per preview (§4.2). |
 | Analytics: traffic, search, feedback | https://www.mintlify.com/docs/analytics | Later | Per-page or per-reader counting is a privacy decision the owner has not made (Q4); K12's audit is not analytics. |
 | Members: invite, change roles | https://www.mintlify.com/docs/dashboard/members | No, by design | Roles come from the IdP (`docs/design.md` §5); People (§12.6) lists signed-in sessions, not the IdP's members. Inviting belongs to the IdP's console. |
-| Web editor with navigation editing and publish-to-git | https://www.mintlify.com/docs/editor, https://www.mintlify.com/docs/editor/pages | Editor: §8. Navigation: no separate editor | The sidebar is derived from page paths and `order` (`docs/design.md:76`). A web page's `order` changes when an edit to it is published; a repository page's `order` changes with a push. Publishing back to git is a non-goal (`docs/design.md:39`). |
+| Web editor with navigation editing and publish-to-git | https://www.mintlify.com/docs/editor, https://www.mintlify.com/docs/editor/pages | Editor: §8. Navigation: no separate editor | The sidebar is derived from page paths and `order` (`docs/design.md:77`). A web page's `order` changes when an edit to it is published; a repository page's `order` changes with a push. Publishing back to git is a non-goal (`docs/design.md:39`). |
 
 **The version block (S4).** Each site's Wrangler config gets a `version_metadata` binding, `CF_VERSION_METADATA`. The binding exposes the version's `id`, `tag` and `timestamp`, and nothing else; `--message` is a deploy annotation, not part of it (https://developers.cloudflare.com/workers/runtime-apis/bindings/version-metadata/). So both commits travel in the tag: `strata-<site sha, 12>-<package sha, 12>` (§4 step 10).
 
@@ -1202,7 +1201,7 @@ What a Mintlify dashboard does that §12 does not:
 
 ## 8. Editing
 
-Constraint: **Markdown is the stored form and the interchange with git.** The sync pushes Markdown (`scripts/strata-sync.mjs`), the store keeps `body_md` (`docs/design.md:94`), and a synced page is read-only on the web (`src/store/write.ts:172`). Any editor is judged on its Markdown round trip first.
+Constraint: **Markdown is the stored form and the interchange with git.** The sync pushes Markdown (`scripts/strata-sync.mjs`), the store keeps `body_md` (`docs/design.md:95`), and a synced page is read-only on the web (`src/store/write.ts:172`). Any editor is judged on its Markdown round trip first.
 
 > **[SLOT — EDITOR]** The editor is chosen by the owner, from `RESEARCH-02-editor.md`. This section does not choose one, and neither does this lane. When the choice is made, this slot names the editor, its round-trip result on this repository's own docs, its bundle cost, and how it loads under the response-header policy of `docs/design.md` §8.
 
