@@ -10,7 +10,7 @@ answered R2-01–R2-11, round 1 F01–F14 of R1. Fix round 4 answers the automat
 `658080a` — the merged-pull-request identity is a deploy-arm check, and a retry of a release needs
 no ledger file — and moves §7's pin to pull request #25's merge commit. Fix round 5 carries
 closure review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to
-`fdac91f`.
+`321141a`.
 
 ## 0. Where each decision comes from
 
@@ -96,7 +96,7 @@ There is no `pnpm-workspace.yaml`: the package has no install script, so pnpm's 
     "@astrojs/starlight": "^0.43.2",
     "astro": "^7.4.14"
   },
-  "devDependencies": { "@astrojs/check": "^0.9.12", "typescript": "^6.0.3", "wrangler": "^4.172.0" }
+  "devDependencies": { "@astrojs/check": "^0.9.12", "typescript": "^6.0.3", "wrangler": "^4.172.0", "eslint": "^10.16.0" }
 }
 ```
 
@@ -348,9 +348,10 @@ Everything else stays `.ts`/`.astro` and is compiled by Vite inside the site's b
     "./worker/pull": "./src/worker.ts",
     "./components/*": "./src/components/*",
     "./env": { "types": "./src/env.d.ts" },
+    "./eslint/k1": "./eslint.k1.mjs",
     "./package.json": "./package.json"
   },
-    "files": ["src", "migrations", "scripts/csp-hashes.mjs", "scripts/deploy-preflight.mjs"],
+    "files": ["src", "migrations", "scripts/csp-hashes.mjs", "scripts/deploy-preflight.mjs", "eslint.k1.mjs"],
   "peerDependencies": { "astro": "^7.4.14", "@astrojs/starlight": "^0.43.2", "@astrojs/cloudflare": "^14.4.10" }
 }
 ```
@@ -484,7 +485,7 @@ Paths: the repository root is `./`; the wiki site, if Q-W keeps it here, is `sit
 | `.github/workflows/ci.yml` | below | — |
 | `scripts/smoke.sh` | addresses its inputs from its own location: `ROOT=$(cd "$(dirname "$0")/.." && pwd)`, then `$ROOT/test/fixtures/seed.sql` and `$ROOT/scripts/csp-hashes.mjs` (`scripts/smoke.sh:15,213` are relative paths today); A1's `--persist-to` isolation stays; its Wrangler commands name the D1 database `strata-wiki` and the R2 bucket `strata-wiki-files` (`:15,19,194`), which are the names behind the Worker's `DB` and `FILES` bindings (`wrangler.jsonc`), so the move keeps both names in one place; every Wrangler command keeps A1's `--persist-to` | every existing assertion is kept; CI calls `bash ../../scripts/smoke.sh` from `sites/wiki`; and A1's two later checks, a port taken from `STRATA_SMOKE_PORT` and a who-answers probe before any check (`docs/design.md:311-322` at the pin), which S3 carries as the script stands on `main` |
 | `scripts/guards.mjs` | `sources` (`:24`) adds every file under `sites/*/src` and `sites/*/astro.config.mjs`; the K1 scan's path predicate (`:73`, `path.startsWith('src/')`) becomes `/^(src\|sites\/[^/]+\/src)\//`, with the exceptions of `:72` kept for `src/` only; the K12 scan's extension filter (`:39`, `ts\|mjs\|astro`) becomes every script extension of `eslint.config.mjs:16` plus `astro`; a new self-check runs both predicates over two fixtures read as site paths (`test/fixtures/site-k1.astro` as `sites/wiki/src/pages/k1.astro`, `test/fixtures/site-k12.js` as `sites/wiki/src/k12.js`) and fails unless both are reported | the K1 fixture proof (`:47-69`) unchanged; the new self-check is the negative fixture for site code |
-| `eslint.config.mjs` | `files` (`:52`) adds `sites/*/src/**/*.${EXT}` and `sites/*/*.${EXT}`; ignores (`:25-34`) add `sites/*/dist/**`, `sites/*/.astro/**`, `sites/*/.wrangler/**`, `sites/*/.worker-snapshot/**`, `sites/*/worker-configuration.d.ts` | K1's lint rules then apply to site code |
+| `eslint.config.mjs` | `files` (`:52`) adds `sites/*/src/**/*.${EXT}` and `sites/*/*.${EXT}`; ignores (`:25-34`) add `sites/*/dist/**`, `sites/*/.astro/**`, `sites/*/.wrangler/**`, `sites/*/.worker-snapshot/**`, `sites/*/worker-configuration.d.ts`; its K1 block (`K1`, `D1_SYNTAX`, `ENV_IMPORT`, `:4-21`) moves to `eslint.k1.mjs`, which the root config imports and the package exports as `./eslint/k1` (§2.4) | K1's lint rules then apply to site code, a site's included (§5.1) |
 | new `scripts/check-site.mjs`, `scripts/deploy-preflight.mjs` | both packed (`files`, §2.4): the site's runner (§5.1) and the deploy's preflight (§4.1 step 7) | the S5 canary runs both end to end on a fresh install; neither runs in the root's `test` |
 | `AGENTS.md` | layout block (`AGENTS.md:15-27`) updated; `src/pages/_strata/` (`:24`) was already wrong (routes live in `src/plugin/routes/`) | — |
 | `README.md` | adds "Make a site" pointing at `NevrLabs/strata-site` | — |
@@ -655,7 +656,13 @@ Steps, in order:
    of the run itself. Read the actual site importer in the frozen lockfile, not a string
    somewhere in YAML: a Git install needs the expected repository and the full commit, and the
    workspace install needs the resolved `link:` to this checkout root as well as `workspace:*`.
-   Then set `STRATA_SHA` from the verified full commit on both arms.
+   Then set `STRATA_SHA` from the verified full commit on both arms. The pin must also be a
+   merged commit of `NevrLabs/strata`, because only a merged commit's migration files are in the
+   immutable history of §2.6 rule 1:
+   `gh api repos/NevrLabs/strata/compare/main...${STRATA_SHA} --jq .status` answers `behind` or
+   `identical`; `ahead` or `diverged` is a pin from an unmerged branch and fails here, whatever
+   it agrees with. Another repository's caller checks it on both arms; the wiki checks it under
+   `deploy: true` only, because on a pull request its `github.sha` is the unmerged merge commit.
 
 5. **Types, check, build.** `pnpm exec wrangler types`,
    `pnpm exec astro sync && pnpm exec astro check`, `pnpm exec astro build` — all with the site's
@@ -754,7 +761,12 @@ Steps, in order:
      timeout or any other status stops the release and is never read as an empty baseline;
      provisioned D1 and R2 then wait, as they are, for the cause to be fixed. The operator may
      create the Worker beforehand with a version and no deployment, so that the first read is the
-     documented message. On the empty baseline
+     documented message. An authorized first install that stopped after applying some or all of
+     its files is resumed by the same release: `deploy/first-install` present and no serving
+     version, the live ledger must be an ordered prefix of the package's `migrations/` at
+     `strata-commit` and hold nothing else — the empty baseline then admits exactly that ledger,
+     not only an empty one — and the release applies what is left. A ledger holding any other
+     name is not this install's database and stops it. On the empty baseline
      `added` is every file in the package's `migrations/` at this release's commit, and the
      upgrade-edge check does not apply.
    - **Two comparisons, named.** *Live ledger ahead of the serving release* is an interrupted
@@ -1099,7 +1111,7 @@ In order (👤 = a person in a browser or a console):
    rulesets' bypass lists read by an administrator. None of it is inferred from today's settings,
    from an org-wide default, or from `ref_protected`.
 5. **D1 and R2.** In a checkout of the site with its dependencies installed, so the pinned Wrangler runs, the operator, authenticated to the account of step 1, runs `pnpm exec wrangler d1 create strata-nevrlabs` — it "provides the binding and UUID that you will put in your config file" (https://developers.cloudflare.com/d1/wrangler-commands/) — and `pnpm exec wrangler r2 bucket create strata-nevrlabs-files` (https://developers.cloudflare.com/r2/buckets/create-buckets/).
-6. **First commit: only what runs.** `package.json`, `pnpm-lock.yaml`, `tsconfig.json`, `.gitignore`, `astro.config.mjs`, `wrangler.jsonc` with the real D1 id, `src/worker.ts`, `src/env.d.ts`, `src/content.config.ts`, `public/_headers`, the landing page and its CSS and assets once the mockup is approved, and `deploy.yml` with the `pull_request` trigger only. No `docs/` and no `sync.yml` yet. The pull request's dry run (§4 steps 1–6) must pass; `wrangler.jsonc` is committed and on `main` before any deploy.
+6. **First commit: only what runs.** `package.json`, `pnpm-lock.yaml`, `tsconfig.json`, `eslint.config.mjs`, `.gitignore`, `astro.config.mjs`, `wrangler.jsonc` with the real D1 id, `src/worker.ts`, `src/env.d.ts`, `src/content.config.ts`, `public/_headers`, the landing page and its CSS and assets once the mockup is approved, and `deploy.yml` with the `pull_request` trigger only. No `docs/` and no `sync.yml` yet. The pull request's dry run (§4 steps 1–6) must pass; `wrangler.jsonc` is committed and on `main` before any deploy.
 7. **Environment secrets.** `gh secret set --env production -R NevrLabs/strata-site` for
    `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `OPERATOR_TOKEN` and, on the signed-in
    branch, `OIDC_CLIENT_SECRET` and `SESSION_SECRET` (`openssl rand -base64 32`; at least 32
@@ -1164,7 +1176,7 @@ negatives and require them to fail.
 `scripts/check-site.mjs <site-dir>`, its contract:
 
 - **Resolution.** Reads `<site-dir>`'s installed `@nevrlabs/strata` and refuses anything but the checked-out commit — a `link:` into this checkout or a git resolution naming `strata-commit`; a registry tarball or another commit fails, so the checks cannot silently run against a different package.
-- **Guards.** Runs `scripts/guards.mjs` with `<site-dir>/src` as a source root, so K1's `.astro` scan and K12's audit-write scan apply to the site's own code exactly as they apply here (§3, §9). The scanners are line predicates and miss an alias — `import { env as runtime } from 'cloudflare:workers'`, then `runtime.DB` — so the runner also lints the site's own scripts with the package's two K1 ESLint rules (`eslint.config.mjs:5-21`, applied at `:54-55`: `no-restricted-syntax` and `no-restricted-imports`, which see the imported name, alias or not). The site job therefore installs ESLint with the package's config at its pinned version, and a negative carrying that alias must fail.
+- **Guards.** Runs `scripts/guards.mjs` with `<site-dir>/src` as a source root, so K1's `.astro` scan and K12's audit-write scan apply to the site's own code exactly as they apply here (§3, §9). The scanners are line predicates and miss an alias — `import { env as runtime } from 'cloudflare:workers'`, then `runtime.DB` — so the runner also lints the site's own scripts with the package's two K1 ESLint rules (`eslint.config.mjs:5-21`, applied at `:54-55`: `no-restricted-syntax` and `no-restricted-imports`, which see the imported name, alias or not). The site's own manifest therefore carries `eslint` at the package's range (`package.json:25`), its `eslint.config.mjs` applies the K1 block the package exports (`./eslint/k1`, §3), and the lint runs from the site's install — the one the `site-checks` job already makes (§1) — with the site as its working directory; a negative carrying that alias must fail. The `.astro` frontmatter scan gains a second predicate for the same rule: a frontmatter that imports from `cloudflare:workers` at all fails, alias or not — no `.astro` file of the package imports it at `65024ec` — and `test/fixtures/site-k1-alias.astro` (`import { env as runtime } from 'cloudflare:workers'`, `const db = runtime.DB`, `db[method](…)`) is its negative.
 - **CSP.** Runs `scripts/csp-hashes.mjs` on the rendered pages against the header the built Worker sends. The script gains one explicit allowance: a page declared scriptless on the command line passes with no inline script, because a landing page may legitimately have none. Every page expected to carry a script keeps the non-vacuity failure it has today (`scripts/csp-hashes.mjs:21-27`), which is what Starlight's own pages need.
 - **Database and request smoke.** Applies the package's migrations to a local D1, boots the built
   Worker through `astro preview` against it, and makes one request per critical path: `/` (200 on
@@ -1348,7 +1360,12 @@ App names: the shim switches to `./worker`; `triggers` becomes `{ "crons": [] }`
 `STRATA_GH_*` mappings go in that same pull request. Until that release has deployed and been read
 back, the older Worker can still run its scheduled pull with the secrets it holds. Then the operator
 deletes the three Worker secrets with `wrangler secret delete` (a deploy's secrets file never
-removes them, §4 step 10) and the three environment secrets.
+removes them, §4 step 10) and the three environment secrets. That deletion follows the
+public-only transition's discipline (§5): from the readback that proves the push-only release to
+the end of the cleanup the deployment hold stays in force — `STRATA_DEPLOY_FREEZE` set, the
+site's `deploy.yml` runs drained by the five statuses, no rollback — and before each destructive
+step the operator reads the serving version, the cron trigger and the bindings and continues
+only while they are the push-only release's; the hold is released only after that readback.
 
 **S3 release.** Preconditions: the owner's answer to Q-W and Q-T's confirmation; branch protection
 on `main` (Q-B) with a `required_status_checks` rule naming `site / site` and `site-checks` and a
@@ -1366,10 +1383,14 @@ deployment and version recorded with `deployments status --json --name <worker> 
 together with that config path, the account, the D1 ID and the two full SHAs, with deploys frozen
 (§4.4). The wiki's production values are set in its `production` environment and the
 repository-level secrets of those names are deleted (`gh secret delete`), both read back, before
-the caller that maps them is on `main`: today's workflow reads its Cloudflare credentials and
-the App trio as repository secrets (`.github/workflows/deploy.yml:20-21`,
+the pull request that adds the mapping caller first runs: its own check run maps the names on
+the pull-request arm, and a repository-level copy is what a same-repository pull request's
+`${{ secrets.NAME }}` resolves there. Today's workflow reads its Cloudflare credentials and the
+App trio as repository secrets (`.github/workflows/deploy.yml:20-21`,
 `scripts/guards.mjs:86-87`), and until those copies are gone the pull-request arm receives them
-and the boundary of §4.1 does not hold for the wiki.
+and the boundary of §4.1 does not hold for the wiki. From that deletion until S3 merges the
+legacy workflow cannot deploy, its values being gone: nothing deploys in that interval, by
+design.
 
 The window is controlled as one merge:
 
