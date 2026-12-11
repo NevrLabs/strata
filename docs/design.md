@@ -419,17 +419,19 @@ run left a cursor. It says that a cursor is saved and nothing more: a later run 
 while the head has not moved (`src/sync/reconcile.ts:269-272`), and only on a tick that reaches the
 source with fetch budget left (`:410-411`); else `healthy`. `healthy` means that no refusal the
 reader may see was recorded in the window for that source; it is not a promise that the source has
-none. It is a count of audit rows. A row is written only when a sync run reaches a file, refuses it
-and then completes its own audit write (`src/sync/reconcile.ts:320-324`, `:375`); what lets a run
-reach a file, and what can stop it before that write, is the sync's own behaviour, which this panel
-does not change. So a refusal can stand with no row in the window, and a source can read `healthy`
-while it stands. Two more things keep a refusal out of the count: the reader's clearance, which
-withholds a conflict about a page above it, and a row written before A5, which carries no
-`source_id` and cannot be attributed. The rail says so in a healthy source's tooltip, "No visible
-refusal of this source recorded in the window", which the mockup does not draw. A push source never
-shows `resuming`: only `saveCursor` writes that column and `completeSource` nulls it again
-(`src/store/sync.ts:229-236`), and a push run has no cursor to resume from. Columns:
-`migrations/0001_init.sql:92-93`, `migrations/0008_push_sync.sql:21-23`.
+none. It is a count of audit rows, and a row does not always mean a refused file: a run records the
+refusal of a file it has reached (`src/sync/reconcile.ts:320-331`, `:343-349`), of a file the tree
+does not admit (`:280-284`), or of the tree itself when the walk runs out of budget (`:258-265`). So
+`attention` does not say that a file was refused, and `healthy` does not say that none is: a run can
+reach a file and fail before its audit write (`:375`), and what lets a run reach a file, or stops it
+before that write, is the sync's own behaviour, which this panel does not change. Two more things
+keep a refusal out of the count: the reader's clearance, which withholds a conflict about a page
+above it, and a row written before A5, which carries no `source_id` and cannot be attributed. The
+rail says so in a healthy source's tooltip, "No visible refusal of this source recorded in the
+window", which the mockup does not draw. A push source never shows `resuming`: only `saveCursor`
+writes that column and `completeSource` nulls it again (`src/store/sync.ts:229-236`), and a push run
+has no cursor to resume from. Columns: `migrations/0001_init.sql:92-93`,
+`migrations/0008_push_sync.sql:21-23`.
 
 **Limited reader.** The ladder stops at their clearance; the sync rail's sources, counts
 and states are computed over their own pages and their own audit rows (§12.8); "Above your
