@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8m, answer the automated reviewer's passes on `8ca8f6f`
-through `85f7ea7`.
+TypeScript. The fix rounds after it, 8b to 8n, answer the automated reviewer's passes on `8ca8f6f`
+through `9570afe`.
 
 ## 0. Where each decision comes from
 
@@ -262,8 +262,17 @@ on the same terms (§5 step 9).
 # sync.yml (the README's caller, README.md:13-26)
 on: { push: { branches: [main] } }
 permissions: { contents: read }
+concurrency: { group: strata-sync, cancel-in-progress: false }
 jobs:
+  gate:                       # a re-run of an older push stops here, before the first batch
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          base="https://github.com/${GITHUB_REPOSITORY}.git"
+          head="$(git ls-remote "$base" refs/heads/main | cut -f1)"
+          test "$head" = "$GITHUB_SHA"
   sync:
+    needs: gate
     uses: NevrLabs/strata/.github/workflows/sync.yml@<S>
     with: { docs-dir: docs/, path-prefix: strata/, environment: sync }
     secrets:
@@ -271,7 +280,12 @@ jobs:
       STRATA_SYNC_TOKEN: ${{ secrets.STRATA_SYNC_TOKEN }}
 ```
 
-Secrets are named, never `inherit`: the called deploy workflow sees only these, not the sync token.
+A sync runs only for `main`'s head. The `gate` job reads the head as §4.1 step 2 does and ends
+the run unless it equals `github.sha`, so a re-run of an older push cannot restore an earlier body
+or clearance after a newer sync; `concurrency` holds this repository's syncs to one at a time,
+so two revisions are never applied out of order. The receiver is unchanged: the refusal is the
+caller's. Secrets are named, never `inherit`: the called deploy workflow sees only these, not the
+sync token.
 A caller's `deploy: true` is a request; the called workflow decides (§4). In the wiki's caller, the
 `site-checks` job runs the full wiki CI path (§3) under that name, so the two repositories register
 one producer of each required context, not two.
@@ -784,41 +798,39 @@ Steps, in order:
      beforehand with a version and no deployment — `pnpm exec wrangler versions upload` with the
      site's `--config`, unexecuted at the time of writing — so that the first read is the documented
      message. Which run may resume an authorized first install that stopped after applying some or
-     all of its files is decided by one record the gate can read, the deploy workflow's own run
-     history on `main`, which no merge method and no later re-addition of the file can distort.
-     Among all of that workflow's runs on `main` — `gh api --paginate
-     "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml/runs?branch=main&per_page=100"`, every
-     page read — the oldest whose commit carries `deploy/first-install`, each head checked with `gh
-     api "repos/${GITHUB_REPOSITORY}/contents/<the site's path to it>?ref=<headSha>"`, names the
-     release that owns the install, and the run just older than it, where there is one, must not
-     carry the file: that is what shows the search reached the file's addition. A history the gate
-     cannot read to its end leaves the owner unknown, and it stops. Such a run is a retry of that
-     release only when `github.sha` is that run's head — a re-run, or a second dispatch of the same
-     commit: `deploy/first-install` present and no serving version, the live ledger must be an
-     ordered prefix of the package's `migrations/` at `strata-commit` and hold nothing else — the
-     empty baseline then admits exactly that ledger, not only an empty one — and the release applies
-     what is left. A ledger holding any other name is not this install's database and stops it. Any
-     other commit that carries the file is a successor, and a successor that finds a ledger that is
-     not empty stops unless the file carries a reviewed handoff. A revert that removed the file and
-     a later pull request that added it again change nothing: the oldest run still names the release
-     that left the ledger. If `main` moved before that release served — the freshness check below
-     stops it, and a stopped release can no longer retry — that handoff is the only way on, written
-     where the authorization is: its `deploy/first-install` — three `Key: value` lines, `Worker:
-     <name>`, `Account: <account id>` and `D1: <database id>`, to which a handoff adds two — also
-     holds `Resumes: <full SHA of the interrupted release> at <its Strata commit>` — one SHA twice
-     on the wiki — and `Ledger: <the applied names, comma-separated, in Wrangler's order>`, the
-     observed ledger. The run requires that list to equal the live ledger's names in order, and
-     every run of the named release's commit to have ended (`gh run list -R ${GITHUB_REPOSITORY}
-     --commit <SHA> --json status` answers `completed` for each), so that nothing applies after the
-     snapshot was taken. The named release's own file, read at its SHA (`gh api
-     "repos/${GITHUB_REPOSITORY}/contents/<the site's path to it>?ref=<SHA>"`), must declare the
-     same `Worker:`, `Account:` and `D1:` as this release's, so that a handoff cannot move the
-     install to another Worker or database. Its Strata commit is not the successor's to choose: on
-     the wiki it is the named SHA itself, and on an installed site it is the commit the named
-     release's `pnpm-lock.yaml` records for `@nevrlabs/strata`
-     (`contents/pnpm-lock.yaml?ref=<SHA>`), which the `Resumes:` line must repeat. The live ledger
-     must be an ordered prefix of the package's `migrations/` at this release's `strata-commit`. The
-     named Strata commit must be contained in this release's (`gh api
+     all of its files is decided by one record the gate can read, `main`'s own history. After `git
+     fetch --unshallow origin main` — step 1's clone is one commit deep, and a private repository
+     authenticates the fetch with the run token — `git log --first-parent --diff-filter=A
+     --format=%H origin/main -- <the site's path to it>` lists, oldest last, every commit that added
+     `deploy/first-install` to the `main` it landed on, and the oldest of them is the release that
+     owns the install. That record is kept for as long as the repository is, where a workflow's run
+     records are deleted after their retention, and no merge method distorts it: the first-parent
+     line is what landed on `main`. Such a run is a retry of that release only when `github.sha` is
+     that commit — a re-run, or a second dispatch of it: `deploy/first-install` present and no
+     serving version, the live ledger must be an ordered prefix of the package's `migrations/` at
+     `strata-commit` and hold nothing else — the empty baseline then admits exactly that ledger, not
+     only an empty one — and the release applies what is left. A ledger holding any other name is
+     not this install's database and stops it. Any other commit that carries the file is a
+     successor, and a successor that finds a ledger that is not empty stops unless the file carries
+     a reviewed handoff. A revert that removed the file and a later pull request that added it again
+     change nothing: both are younger than the commit that left the ledger. If `main` moved
+     before that release served — the freshness check below stops it, and a stopped release can no
+     longer retry — that handoff is the only way on, written where the authorization is: its
+     `deploy/first-install` — three `Key: value` lines, `Worker: <name>`, `Account: <account id>`
+     and `D1: <database id>`, to which a handoff adds two — also holds `Resumes: <full SHA of the
+     interrupted release> at <its Strata commit>` — one SHA twice on the wiki — and `Ledger: <the
+     applied names, comma-separated, in Wrangler's order>`, the observed ledger. The run requires
+     that list to equal the live ledger's names in order, and every run of the named release's
+     commit to have ended (`gh run list -R ${GITHUB_REPOSITORY} --commit <SHA> --json status`
+     answers `completed` for each), so that nothing applies after the snapshot was taken. The named
+     release's own file, read at its SHA (`gh api "repos/${GITHUB_REPOSITORY}/contents/<the site's
+     path to it>?ref=<SHA>"`), must declare the same `Worker:`, `Account:` and `D1:` as this
+     release's, so that a handoff cannot move the install to another Worker or database. Its Strata
+     commit is not the successor's to choose: on the wiki it is the named SHA itself, and on an
+     installed site it is the commit the named release's `pnpm-lock.yaml` records for
+     `@nevrlabs/strata` (`contents/pnpm-lock.yaml?ref=<SHA>`), which the `Resumes:` line must
+     repeat. The live ledger must be an ordered prefix of the package's `migrations/` at this
+     release's `strata-commit`. The named Strata commit must be contained in this release's (`gh api
      repos/NevrLabs/strata/compare/<named>...<this release's>` answering `ahead` or `identical`), so
      that by rule 1 the interrupted release's files are an ordered prefix of the target's; then the
      empty baseline admits the live ledger as above and the release applies what is left. A handoff
