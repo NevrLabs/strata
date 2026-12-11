@@ -585,11 +585,16 @@ Steps, in order:
      call: prove that the public reusable workflow runs from it.
      `repos/{owner}/{repo}/actions/permissions/access` is producer exposure for internal and
      private repositories, not caller permission, and it answered 422 for this public one.
-   - **PR identity.** `gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls"` must return
-     exactly one pull request, merged into this repository's `main`, whose recorded merge commit
-     equals `github.sha`, and GraphQL must show that pull request with `reviewDecision: APPROVED`.
+   - Under `deploy: true`, **PR identity.**
+     `gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls"` must return exactly one
+     pull request, merged into this repository's `main`, whose recorded merge commit equals
+     `github.sha`, and GraphQL must show that pull request with `reviewDecision: APPROVED`.
      Errors, null, a wrong base or an ambiguous association fail closed. Use a merge method for
      which a disposable reviewed PR proves that identity and the approvable post-merge state.
+     A pull request does not make this check: its `github.sha` is its own merge commit, tied to a
+     pull request that is open and merged into nothing, so the check could not pass there. That
+     arm's proof is the build and the dry run that follow; the identity is read when the merge
+     commit is deployed.
    - `reviewDecision` alone is not a bypass detector. An administrator with write access to **each
      applicable ruleset** verifies a present empty bypass list in its UI or with the
      ruleset-detail endpoint, inspecting parent rulesets as applicable; no run token can read
@@ -745,6 +750,15 @@ Steps, in order:
      schema changed. A release that changes which paths run — sign-in turned on or off — on a
      ledger that differs records its own evidence, because the release that applied those files
      was proved for its configuration, not for this one.
+   - **A retry is not such a release.** When the live ledger holds every file of the serving
+     release's list and, after them in Wrangler's order, only files this release adds — part of
+     `added` or all of it — the difference is what an interrupted run of this release leaves: its
+     files, some or all, applied before activation. Each such state is a prefix this release's
+     pull request tested (§2.6 rule 2), so the release needs neither `deploy/ledger.expected`
+     nor new evidence: it keeps the upgrade edge and the evidence it was reviewed with, computes
+     `to-apply` as above, and applies only what is left. A ledger that lacks a file of the
+     serving release, or holds a name this release does not carry, is not a retry and stops as
+     above.
    - **The upgrade edge.** Two files in the site carry what a release's review established, and both
      are read from this release's commit, because both are in its pull request's diff; nothing
      repository-wide is consulted. `deploy/upgrade-from` holds the space-separated Strata
@@ -761,10 +775,10 @@ Steps, in order:
      applies the pending files in their order; then `list` again, which must report no pending
      file. With `migrate: false`, `to-apply` must be empty and nothing is applied: a release
      that carries a file the database lacks fails here. A retry of a release whose files were
-     applied before its deploy failed finds `to-apply` empty, applies nothing and deploys; a
-     revert to an older pin does the same; neither reapplies a file nor skips one it carries
-     and the database lacks. `migrate` is a permission the caller grants a release, never a
-     statement of what it contains.
+     applied before its deploy failed is the retry case above: it finds `to-apply` empty,
+     applies nothing and deploys; a revert to an older pin does the same; neither reapplies a
+     file nor skips one it carries and the database lacks. `migrate` is a permission the caller
+     grants a release, never a statement of what it contains.
    - **The compatibility evidence is review evidence.** The sequence of §2.6 rule 2 — old reads and
      writes at each remaining prefix, new writes, old reads and writes again where a version
      rollback is promised — is proved on one migrated fixture database in the release's pull
