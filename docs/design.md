@@ -414,15 +414,17 @@ numbers are real and gapped by the owner's rule (§12.10). `state` follows the m
 source by `detail.source_id`, the key A5 writes into every sync row (§12.8); `detail.repo` is not
 unique and cannot group rows. A source with a `sync_error` or `sync_conflict` row in the window is
 `attention`, a collision being as actionable as a refusal (the mockup counts errors alone); else a
-source with a `cursor` is `resuming`; else `healthy`. `healthy` means that no refusal was recorded
-in the window; it is not a promise that the source has none. A refused file is audited when a run
-first meets it or when it changes, and a pull whose head has not changed is not walked again
-(`src/sync/reconcile.ts:251`, `:320-324`), so a refusal left standing writes no new row and leaves
-the window. The rail says so in a healthy source's tooltip, "No refusal recorded in the window",
-which the mockup does not draw. A push source never shows `resuming`: only `saveCursor` writes that
-column and `completeSource` nulls it again (`src/store/sync.ts:229-236`), and a push run has no
-cursor to resume from. Columns: `migrations/0001_init.sql:92-93`,
-`migrations/0008_push_sync.sql:21-23`.
+source with a `cursor` is `resuming`; else `healthy`. `healthy` means that no refusal the reader may
+see was recorded in the window for that source; it is not a promise that the source has none. Three
+things keep a refusal out of that count. The reader's clearance withholds a conflict about a page
+above it. Age does, because a refused file is audited when a run first meets it or when it changes,
+and a pull whose head has not changed is not walked again (`src/sync/reconcile.ts:251`, `:320-324`),
+so a refusal left standing writes no new row and leaves the window. And a row written before A5
+carries no `source_id`, so it cannot be attributed to a source. The rail says so in a healthy
+source's tooltip, "No visible refusal of this source recorded in the window", which the mockup does
+not draw. A push source never shows `resuming`: only `saveCursor` writes that column and
+`completeSource` nulls it again (`src/store/sync.ts:229-236`), and a push run has no cursor to
+resume from. Columns: `migrations/0001_init.sql:92-93`, `migrations/0008_push_sync.sql:21-23`.
 
 **Limited reader.** The ladder stops at their clearance; the sync rail's sources, counts
 and states are computed over their own pages and their own audit rows (§12.8); "Above your
