@@ -708,8 +708,9 @@ Steps, in order:
      `pnpm exec wrangler deployments status --json --name <worker> --config <config>` gives the
      serving deployment and the version at 100 percent, and
      `pnpm exec wrangler versions view <version-id> --name <worker> --config <config> --json` gives
-     that version's tag, whose last 12 hex are the Strata commit it was built from (the tag of step
-     10). The read must be in the same account and config step 7 resolved. A version deployed before
+     that version's tag, `strata-<site 12 hex>-<strata 12 hex>`: its last 12 hex are the Strata
+     commit it was built from and its first 12 hex the site commit (the tag of step 10). The read
+     must be in the same account and config step 7 resolved. A version deployed before
      this design has no such tag: the operator identifies the actual serving version ID and matches
      it to that deployment's evidence and full source commit; the latest CI summary alone is not
      identity. A first deploy has no serving version, and `deployments status` answers "The Worker
@@ -765,15 +766,23 @@ Steps, in order:
      does not carry, is not a retry and stops as above.
    - **The upgrade edge.** Two files in the site carry what a release's review established, and both
      are read from this release's commit, because both are in its pull request's diff; nothing
-     repository-wide is consulted. `deploy/upgrade-from` holds the space-separated Strata
-     commit prefixes this release may start from, the supported edges of §2.6 rule 3; the
-     running release's 12 hex must be in it. It is required when the Strata pin differs and the
-     release adds a migration file, and for a different-pin revert whose target already carries
-     files the ledger holds. A same-pin release needs no synthetic upgrade edge, and a same-pin
-     caught-up release needs neither file. Evidence must be attributable to this release's
-     reviewed change: inherited files alone are not approval when the evidence tuple or the
-     active paths changed. Changes to migration history, to the effective directory or pattern,
-     or to order that invalidate the tested prefix fail.
+     repository-wide is consulted. `deploy/upgrade-from` holds the space-separated tags of the
+     releases this one may start from, in the form step 10 writes them,
+     `strata-<site 12 hex>-<strata 12 hex>`; the running release's tag, read above, must be in
+     it. An entry binds both halves of the serving release: its Strata half carries the supported
+     edges of §2.6 rule 3, and its site half is the site commit the rehearsal ran against,
+     because a site-only release on the same pin can change the live configuration or what the
+     Worker writes without changing the pin or the ledger. A serving release whose tag is not
+     listed is a predecessor this release was not rehearsed against: it holds and is reviewed
+     again. A serving version from before this design has no tag; the operator's identification
+     of its two commits, made above, is written in that form and cited in the evidence. The file
+     is required when the Strata pin differs and the release adds a migration file, and for a
+     different-pin revert whose target already carries files the ledger holds. A same-pin
+     release needs no synthetic upgrade edge, and a same-pin caught-up release needs neither
+     file. Evidence must be attributable to this release's reviewed change: inherited files alone
+     are not approval when the evidence tuple or the active paths changed. Changes to migration
+     history, to the effective directory or pattern, or to order that invalidate the tested
+     prefix fail.
    - **Only then `apply`, and only what the database lacks.** With `migrate: true` and `to-apply`
      non-empty: `pnpm exec wrangler d1 migrations apply DB --remote --config <config>`, which
      applies the pending files in their order; then `list` again, which must report no pending
@@ -1008,6 +1017,12 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     public mode on the site before the operator revokes or removes the OIDC client and the
     session bindings and their deployment mappings; then the operator reads back the actual
     binding-name set and re-runs this acceptance before calling the site public-only complete.
+    From the public-mode check to the end of the cleanup the deployment hold stays in force:
+    `STRATA_DEPLOY_FREEZE` is set and no rollback is run, because a reviewed release or an
+    authorized rollback can put a signed-in version back at 100 percent, and the cleanup would
+    then revoke the client or remove bindings that version needs. Before each destructive step
+    the operator reads what serves and continues only while it is the public-only version; a
+    different version ends the cleanup, and the removal is planned again.
     Omitting a name from `--secrets-file` is not deletion (§4 step 10), and removal first would
     break code that is still serving signed-in. If the removal and its readback cannot be done
     under the approved transition, the site is not claimed "only `OPERATOR_TOKEN`" and the
