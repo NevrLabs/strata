@@ -1741,14 +1741,15 @@ The window is controlled as one merge:
 3. **Hold, freeze, drain, then record.** The order is §4.4's, because a production job approved
    before the window, outside `deploy.yml`, could otherwise finish after the capture and leave a
    stale rollback target. So first the hold: the `production` environment's required reviewers
-   approve no run from here until the checks of step 5 pass, except the one dispatch of step 5, by
-   its exact merge SHA, which is the release this window exists for; and whoever holds an account
-   token deploys nothing in the same window. Then `STRATA_DEPLOY_FREEZE` is set. Then the drain of
-   §4.4: the legacy workflow's runs by the five statuses, read at step 2 and read again here;
-   `production`'s deployments to a terminal state; every nonterminal run in the repository, judged
-   by the files at its own SHAs; a run already waiting cancelled or denied first; failing closed on
-   anything unreadable. Only when all of it is quiet is the serving baseline captured, with the
-   receipt fields of §4.4. It is the rollback target that a failure after the merge uses.
+   approve no run from here until the checks of step 5 pass, except the dispatches of step 5, each
+   by that step's exact merge SHA, the release this window exists for, sent afresh after a failure
+   and never re-run; and whoever holds an account token deploys nothing in the same window. Then
+   `STRATA_DEPLOY_FREEZE` is set. Then the drain of §4.4: the legacy workflow's runs by the five
+   statuses, read at step 2 and read again here; `production`'s deployments to a terminal state;
+   every nonterminal run in the repository, judged by the files at its own SHAs; a run already
+   waiting cancelled or denied first; failing closed on anything unreadable. Only when all of it is
+   quiet is the serving baseline captured, with the receipt fields of §4.4. It is the rollback
+   target that a failure after the merge uses.
 4. **One merge.** Merge only the authorized S3 PR. Read back its exact merge SHA and verify it is
    still `main` and carries the caller; authorize no different SHA. If the head changes, stop; do
    not deploy a successor against the S3 baseline.
