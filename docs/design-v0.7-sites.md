@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8ah, answer the automated reviewer's passes on `8ca8f6f`
-through `dd625bd`.
+TypeScript. The fix rounds after it, 8b to 8ai, answer the automated reviewer's passes on `8ca8f6f`
+through `8681081`.
 
 ## 0. Where each decision comes from
 
@@ -317,8 +317,14 @@ them; its first sync of step 9 is the publishing call.
   the same name and prefix, which keeps the id and answers `rotated`
   (`src/plugin/routes/sync-sources.ts:49-55`, `:65-69`). The new value is installed with `gh secret
   set STRATA_SYNC_TOKEN --env sync -R <the source's repository>` before anything reads it. Until the
-  next step nothing can publish for the source and its pages stay as they were; a move interrupted
-  here is resumed here, not restarted.
+  next step nothing can publish for the source and its pages stay as they were. A move interrupted
+  here is resumed here, not restarted, with one branch of its own: if the `POST` answered and its
+  token was lost before GitHub stored it, the old credential is already invalid, the new plaintext
+  is not recoverable from the server, which keeps only its hash, and a repeat of the `POST` is
+  refused with 409 because the source is live (`src/plugin/routes/sync-sources.ts:49-55`). So the
+  caller stays disabled, the inaccessible replacement is revoked with the same `DELETE`, the `POST`
+  is made again, the new value installed, and the move goes on to the fifth step. It is not complete
+  until that proof, whatever was recorded before.
 - **Change the pin.** The workflow is enabled again, `gh workflow enable sync.yml -R <the source's
   repository>`, and then the pull request of §12.1 merges; the merge's own push is what runs the
   real caller. Between the two a re-run of the old pin can start, and fails at the server, because
@@ -1724,7 +1730,16 @@ The window is controlled as one merge:
    every other `main` merge is still held, obtain both checks on the new test merge commit,
    disable it again and re-read the baseline at step 3. There is no producer independent of
    that file for `site / site`, which is why the window closes on any other merge.
-3. **Record and freeze.** Capture the serving baseline and set `STRATA_DEPLOY_FREEZE`.
+3. **Hold, freeze, drain, then record.** The order is §4.4's, because a production job approved
+   before the window, outside `deploy.yml`, could otherwise finish after the capture and leave a
+   stale rollback target. So first the hold: the `production` environment's required reviewers
+   approve no other run, and whoever holds an account token deploys nothing, from here until the
+   checks of step 5 pass. Then `STRATA_DEPLOY_FREEZE` is set. Then the drain of §4.4: the legacy
+   workflow's runs by the five statuses, read at step 2 and read again here; `production`'s
+   deployments to a terminal state; every nonterminal run in the repository, judged by the files at
+   its own SHAs; a run already waiting cancelled or denied first; failing closed on anything
+   unreadable. Only when all of it is quiet is the serving baseline captured, with the receipt
+   fields of §4.4. It is the rollback target that a failure after the merge uses.
 4. **One merge.** Merge only the authorized S3 PR. Read back its exact merge SHA and verify it is
    still `main` and carries the caller; authorize no different SHA. If the head changes, stop; do
    not deploy a successor against the S3 baseline.
