@@ -24,7 +24,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
     : new Response('Classification levels do not match the stored pages', { status: 503 });
 
   // K5: nothing rendered from D1 is ever cached.
-  if (!response.headers.has('Cache-Control')) response.headers.set('Cache-Control', 'private, no-store');
+  if (!response.headers.has('Cache-Control')) response.headers.set('Cache-Control', 'private, no-storeX');
   // `same-origin`, not `no-referrer`: under `no-referrer` Chromium sends
   // `Origin: null` on same-site form POSTs, and the K8 check refuses sign-out
   // (R-P5A M1). Cross-origin requests still get no referrer.
