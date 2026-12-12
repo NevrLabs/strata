@@ -13,7 +13,9 @@ review R4 (its items O2b–O6) and answers the automated reviewer's passes on `7
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
 TypeScript. The fix rounds after it, 8b to 8ax, answer the automated reviewer's passes on `8ca8f6f`
-through `624382e`.
+through `624382e`. Fix round 9 answers closure review R6 (REVISE) and the owner's decision on it:
+it removes the move of an existing sync source and the server change that move needed from this
+document, and corrects the rest of that review's list.
 
 ## 0. Where each decision comes from
 
@@ -278,162 +280,55 @@ jobs:
 ```
 
 A sync runs only for `main`'s head. The called workflow's publishing job reads the caller's `main`
-head, as §4.1 step 2 does, as its first step and on every attempt, and ends before its first write
-unless it equals `github.sha`. The check cannot be a caller's prerequisite job: re-running a failed
-job does not re-run one that passed, and an older attempt would then publish after a newer sync. So
-a re-run of an older push cannot restore an earlier body or clearance, and `concurrency` holds the repository's syncs to one at a time, so two jobs never write at once; a request of a job that ended without a reply is ordered by the attempt fence of §3's A2 block from the source's move on, so two revisions are never applied out of order there; and `concurrency` keeps the waiting sync: GitHub replaces a group's pending run whenever another run is queued in it, a
-re-run included, so a stale re-run would otherwise leave the current content unpublished after its
-refusal. `queue: max` lets the waiting runs queue instead, first-in-first-out by the time each
-started waiting, an order GitHub does not guarantee — which is why the head check stays
-(https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax,
-`concurrency.queue`; `actionlint` 1.7.12 does not know the key yet, `rhysd/actionlint#657`, so the
-lint ignores that one key until it does). The push route's contract is unchanged: the refusal of an old caller is the called workflow's, the one change §3 makes to `sync.yml` besides its `environment` input. Two routes take changes of their own, listed in §3, on which the move depends: the operator's source route, where a revoke and a re-issue name the generation, and the push route, whose writes become conditional on the credential a request authenticated with and on the publication attempt it belongs to. That refusal
-changes the contract for every caller, with or without the input: the workflow as it stands
-publishes whichever ref it runs on, a push to any branch or a manual dispatch of one, and the pinned
-one publishes `main`'s head only. So a caller takes this pin only with a trigger on `main`'s head;
-one that syncs from another ref keeps the previous pin until its trigger moves, because with this
-one its syncs end before the first write and the served copy stays as it was. And before a source
-moves, the new pin is made to publish once from `main`'s head with the source's own token, and what
-it published is read back against that head (§12.1). The readback is not the move. The old workflow
-has no head check and its caller holds the source's token, so an attempt of it that starts after the
-readback, a new push or a re-run, which keeps its original commit, can still publish an older body
-or clearance, which a corrective sync can replace but not undisclose. Disabling the caller stops
-both, and draining only orders jobs: it does not make the verified job the last writer. So an
-existing source is moved in five steps, each recorded before the next. A new source needs none of
-them; its first sync of step 9 is the publishing call.
+head, as §4.1 step 2 does, as its first step and on every attempt — `git ls-remote` of
+`refs/heads/main`, with a read-only credential where the caller's repository is private, since the
+anonymous read of step 2 needs a public one — requires its own ref to be `refs/heads/main`, since
+another branch, a tag or a pull request can point at the same commit, and ends before its first
+write unless that head equals `github.sha`. The check cannot be a caller's prerequisite job:
+re-running a failed job does not re-run one that passed, and an older attempt would then publish
+after a newer sync. So a re-run of an older push cannot restore an earlier body or clearance, and
+`concurrency` holds the repository's syncs to one at a time, so two jobs never write at once. The
+called workflow's own group stays as it stands, `strata-sync-<repository>` with nothing cancelled
+(`.github/workflows/sync.yml:49-51` at `65024ec`), so a direct dispatch and a caller that names no
+group are serialized too. The caller's group keeps the waiting sync: GitHub replaces a group's
+pending run whenever another run is queued in it, a re-run included, so a stale re-run would
+otherwise leave the current content unpublished after its refusal. `queue: max` lets the waiting
+runs queue instead, first-in-first-out by the time each started waiting, an order GitHub does not
+guarantee, which is why the head check stays. The queue holds at most one hundred waiting runs, and
+a run that finds it full is cancelled; should that be the current head's own, the current content
+stays unpublished until that run is re-run or the next push comes, which §5 item 10's acceptance
+shows (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax,
+`concurrency.queue`). `actionlint` 1.7.7 rejects the `queue` key (`rhysd/actionlint#657`), so the
+lint allows that one key alone, by name, and GitHub's own validation of the workflow is the check
+that counts.
 
-- **Disable the old caller before anything else.** `gh workflow disable sync.yml -R <the source's
-  repository>`, read back as `disabled_manually`: a disabled workflow is triggered by nothing, and
-  none of its runs can be re-run while it is disabled
-  (https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows).
-  This comes before any drain, and the temporary caller's dispatch of §12.1 comes after the drain. A
-  move is one operator's: the pull request that adds the temporary caller (§12.1) is its record, it
-  names the operator before this step, and names the site the source publishes to, the host of its
-  `STRATA_URL`: a workflow file cannot show it, since two callers can read one secret name from two
-  environments, so the site travels in every environment name a move writes, as below. Each step is
-  written on the record as it completes, and only that operator issues the disable, the `DELETE` or
-  the `POST` for that source until the pull request records the move finished or abandoned. A move
-  is not abandoned while a revoke of the source's credential is unanswered: that credential is not
-  trusted again and the caller does not run on it again; the revoke is repeated until it answers, or
-  the source is issued anew. Nor is a move put back on the old pin after the temporary caller's
-  publication: that publication switches on the attempt fence (§3, the A2 block), and only the new
-  pin's client sends a run. A takeover is recorded there first, before whoever takes it over touches
-  anything. Every request the move sends, to the server and to GitHub alike, is sent with a
-  sixty-second client timeout and written on the record when it is sent and again with its answer; a
-  timeout is written as a timeout, not as an answer.
-- **Drain.** No run of that workflow is in a nonterminal state, read across its revisions as §4.4
-  reads a workflow file; disabling does not cancel a run already started, and a run in flight
-  already holds the old token. One that is waiting is cancelled, not waited for. Only then does the
-  temporary caller of §12.1 publish once and read back, naming the environment the real caller names
-  at the disable, `sync` before a first move and `sync-<site>-<id>-<n>` before a later one: a legacy
-  run started before the disable can still hold the old token and publish later, so the verified
-  publication must follow the drain, not precede it, or it would not be the last write before the
-  token changes.
-- **Revoke and re-issue.** `DELETE /_strata/admin/sync-sources/<id>?generation=<n>`, `<n>` being the
-  generation `GET /_strata/admin/sync-sources` lists for the source, then the `POST` of step 9 with
-  the same name and prefix and the generation just read, which keeps the id, answers `rotated` and
-  carries the next generation (`src/plugin/routes/sync-sources.ts:49-55`, `:60-63`, `:65-69`). A
-  revoke names the generation it means: one that lands after a later `POST` finds another, changes
-  nothing and records nothing, whatever the delay (`src/store/sync.ts:376-400`). A re-issue names it
-  too: one that lands after a later rotation finds another and issues nothing, so a request from a
-  finished move is not satisfied by a later revocation. Before each move the serving release is read
-  to carry the change: `DELETE /_strata/admin/sync-sources/0` with the operator token answers 400 on
-  a release that does, and 404 on one that does not, where the route ignores the generation as it
-  stands at `65024ec` (`src/plugin/routes/sync-sources.ts:65-69`) and its revoke is refused by the
-  database; `0` is a miss on both (`src/plugin/http.ts:15-17`), so the probe revokes nothing. A
-  rollback does not undo the fence: it is in the database, not in a release (§3, the A2 block), so
-  on a release without the change a revoke or a rotation is refused instead of fenced, a source A2
-  has issued cannot publish there, and a move whose requests begin to fail there is resumed after
-  the next deploy, not worked around. The new value is installed with `gh secret set
-  STRATA_SYNC_TOKEN --env <environment> -R <the source's repository>` before anything reads it,
-  `<environment>` being `sync` for a repository's first source and its first install only; every
-  other issuance installs into `sync-<site>-<id>-<n>`, `<site>` the host of the source's
-  `STRATA_URL`, lower-cased, `<id>` the source's id, which a rotation keeps, and `<n>` its
-  generation, as below. Until the next step nothing can publish for the source and its pages stay as
-  they were. A move interrupted here is resumed here, not restarted, with one branch of its own: if
-  the `POST` answered and its token was lost before GitHub stored it, the old credential is already
-  invalid, the new plaintext is not recoverable from the server, which keeps only its hash, and a
-  repeat of the `POST` is refused with 409 because the source is live
-  (`src/plugin/routes/sync-sources.ts:49-55`). So the caller stays disabled, the inaccessible
-  replacement is revoked with the same `DELETE`, naming the generation that `POST` answered, and the
-  `POST` is made again. A `DELETE` that answers 404 is ambiguous, since an already-revoked source,
-  one of another generation and a wrong operator token all answer it, so the state is read by the
-  `POST` that follows: `rotated` says the revocation held and the move goes on; 404 says the
-  operator token is wrong, and nothing has changed; 409 says the source is not as the `POST` named
-  it: live, at a generation `GET /_strata/admin/sync-sources` names, or revoked at another. The list
-  is read; a revoked source is `POST`ed again with the generation just read, and a live one is
-  decided by the record, generation by generation. The credential the move started with is the
-  move's to revoke: its `DELETE` did not land, and is repeated. A generation issued during the move
-  belongs to the operator whose entry on the record says its value was installed: another operator
-  neither revokes it nor re-issues, and the move goes on from it, naming the environment that entry
-  names. Every other live generation is unclaimed, its plaintext having reached nobody, since the
-  server keeps only its hash and the reply that carried it was lost, and whoever the record then
-  names revokes it and repeats the `POST` (`src/plugin/routes/sync-sources.ts:21`, `:40-58`,
-  `:65-69`). A takeover does not wait for an answer that will not come: the two fences of this step
-  hold whatever the delay. Before it changes anything the successor reads the source's `revoked`
-  state and generation from `GET /_strata/admin/sync-sources` (`src/store/sync.ts:360-374`) and the
-  `updatedAt` of the `STRATA_SYNC_TOKEN` entry from `gh secret list --env <the environment the
-  unanswered install named> --json name,updatedAt -R <the source's repository>`
-  (https://cli.github.com/manual/gh_secret_list), the environment holding `STRATA_URL` too; a
-  `DELETE` that went unanswered is repeated with the generation it named. A `POST` of the outgoing
-  operator that was not answered may land after that read and before the successor's own: the
-  successor's `POST` then answers 409, the list is read again, and the rule above retires the
-  unclaimed generation, so a late `POST` cannot stall the move; landing after a `POST` of the
-  successor's, it answers 409 itself and issues nothing (`src/store/sync.ts:305-310`), as it does
-  after any later rotation: a re-issue names the generation it read, and one that has been replaced
-  cannot satisfy it. An install whose request time is not in that answer is treated as lost: its
-  generation is revoked and a new value issued, and neither pending write of the outgoing operator
-  can then do harm. Without the fences they would undo a finished move: a `DELETE` that reached the
-  server and is slow cleared a token issued after it, because the server revoked by the source's id
-  and not by the token it read, and a `gh secret set` still in flight overwrote the installed value
-  with one the server has already refused. GitHub has no condition a secret write can carry, so the
-  name is the fence there: an environment is written by one issuance only. A repository's first
-  source goes to `sync` for its first install; every other issuance, a later one of that source or
-  any of a second source in the same repository, by the same operator or a successor and answered or
-  not, goes to an environment of its own, `sync-<site>-<id>-<n>`: its site, its source id and the
-  generation the `POST` answered together, so neither two sources of one site nor two sites of one
-  repository share a name. A source's id is unique to one database and an environment to one
-  repository; an environment's name is not case sensitive and may not exceed 255 characters
-  (https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments).
-  No destination is therefore reused while an earlier write to it can still land, and a write that
-  lands late reaches only a value the caller no longer names. Each such environment is given what
-  the caller reads from `sync`: the deployment branch rule, and `STRATA_URL` with the source's own
-  value, the site the record names and never another site's, `gh secret set STRATA_URL --env
-  sync-<site>-<id>-<n> -R <the source's repository>`, without which the client exits before its
-  first write (`scripts/strata-sync.mjs:25-28`). The rule is read back from it first: without the
-  read the move stops, because an environment that does not exist yet is created without protection
-  rules when a workflow first names it
-  (https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments;
-  https://docs.github.com/en/rest/deployments/environments#create-or-update-an-environment;
-  https://docs.github.com/en/rest/deployments/branch-policies#create-a-deployment-branch-policy). It
-  is named by the pin change of step 4. The new value is installed, and the move returns to the
-  fourth step, the pin change, as if nothing had happened. It is not complete until the fifth step's
-  proof, whatever was recorded before.
-- **Change the pin.** The pull request of §12.1 merges, its caller passing `environment: <the
-environment of the third step>`, and in the same commit it gives the caller's workflow file a new
-name and deletes the old one. The merge's own push is what runs the real caller, under its new name.
-The disabled workflow is never enabled again: a toggle has no condition and no answer, and a
-`disable` that went unanswered may still land, which would stop a caller already verified; under a
-new name it reaches a workflow that no longer exists. A re-run of the old pin cannot start, and the
-old value is gone.
-- **Prove the move.** That run must succeed, and it must be of the head `main` has when the proof is
-read: its `headSha` (`gh run list --json headSha`, https://cli.github.com/manual/gh_run_list) equals
-that head. `main` may have moved since the run's first step checked it, and the run then published
-the head as it stood, where equal file counts and an unchanged sampled page would still pass while
-another page is stale. So when the heads differ, the run of the newer head is the proof under this
-same rule, and the move is not recorded until it has succeeded. A page's body and its clearance must
-be read back against that head. The earlier readback used the pre-rotation credential and proves
-nothing about this one. A green run is not the proof by itself: the client exits non-zero on an
-error but reports a conflict, a page whose web copy it kept, without failing
-(`scripts/strata-sync.mjs:6-7`, `:105`, `:146`). So the proof holds the move to the rule the first
-sync is held to, §5 item 10: every chunk line at `0 conflicts, 0 errors`, the chunk counts summing
-to the `*.md` files that head has under the synced directory, and `finish: <k> archived, 0
-remaining`, `<k>` being 0 unless pages were deleted since the source last published: a deletion is
-the one thing that may archive, and it archives only this source's pages
-(`src/store/sync.ts:212-226`). A conflict on a page nobody sampled leaves that page and its
-clearance as they were, whatever the sampled page says. Both are read with every request of the move
-answered on the record or made harmless by the third step's fences; a request that went unanswered
-is closed by that evidence, never by elapsed time. Only when both are recorded is the source moved.
+The refusal changes the contract for every caller, with or without the input: the workflow as it
+stands publishes whichever ref it runs on, a push to any branch or a manual dispatch of one, and
+the pinned one publishes `main`'s head only. So a caller takes this pin only with a trigger on
+`main`'s head; one that syncs from another ref keeps the previous pin until its trigger moves,
+because with this one its syncs end before the first write and the served copy stays as it was.
+The push route is unchanged and so is the stock receiver: it enforces no order between two
+requests that reach it, and this document does not claim it does. The head check orders jobs,
+which is what a site's own syncs need; it is not an ordering protocol for requests already sent.
+
+A new source needs nothing more. Its token is installed in a `main`-restricted environment whose
+rule is read back first (§5 step 9), and its first sync, made from `main`'s head, is proved against
+the approved inventory and read back (§5 item 10).
+
+**An existing source is not moved by this design.** A caller already on the previous pin — the
+wiki's own, and any other — keeps that pin, its token and its secret where they are, and its syncs
+run as they do today. Moving one to this pin would mean disabling, draining and renaming its
+caller, revoking and re-issuing its token, changing the pin and proving the publication, and each
+of those needs something the product does not have: a revoke and a re-issue that name the
+generation they mean, so a request delayed past its job cannot act on a newer one, and writes that
+are conditional on the credential a request authenticated with, so the fence also holds on a
+release rolled back below the one that adds it. Those change an installed route, the schema, its
+transactional writes, the client's wire format and the emergency path at once. They are designed,
+reviewed and proven together, in a sync-source lifecycle change of their own, before any existing
+source is moved; until then moving one is unsupported, and no procedure in this document moves
+one, because a procedure is not a fence. A second site's source is a new source and needs none of
+this: each site has its own database, so a source's id is unique to it, and each repository its
+own `sync` environment.
 
 Secrets are named, never `inherit`: the called deploy workflow sees only these, not the sync token.
 A caller's `deploy: true` is a request; the called workflow decides (§4). In the wiki's caller, the
@@ -581,10 +476,19 @@ so every release reads the ledger of the exact database it deploys to and `list`
    because the deploy applies the files before the new Worker is live and Wrangler applies them
 one at a time, so a failure leaves the earlier ones applied
 (`wrangler@4.172.1 wrangler/src/d1/migrations/apply.ts:165-177`, `:222-241`).
-3. **The supported upgrade edges are named.** A deploy from a running release on that list proceeds; a direct upgrade from any other release is refused, and goes either through the supported intermediate release or through a separately approved maintenance window with traffic stopped and a rehearsed restore.
-4. **Additive DDL is a technique, not the criterion.** Expand and contract across releases is sound and is preferred. A new constraint, a trigger, a backfill or a new meaning for an existing column can break the old code while only adding. This document does that once, on purpose: the two triggers of §3's A2 block refuse a revoke that does not record its generation and a rotation that does not advance it, so a release before A2 can do neither against the new schema, and no release can revoke without a generation. A rollback below A2 still reads and serves; that is its price: it can neither revoke nor rotate, and a source A2 has issued cannot publish through it.
-5. **A release that adds no migration applies none.** It verifies the ledger instead and fails on any pending file (`migrate: false`, §4 step 9) — Wrangler's `apply` is never its path.
-6. The set a release adds is derived at implementation time from `migrations/`, not from this document (A2 adds `0009`, `0010` and `0011` before S3, §10).
+3. **The supported upgrade edges are named.** A deploy from a running release on that list proceeds;
+   a direct upgrade from any other release is refused, and goes either through the supported
+   intermediate release or through a separately approved maintenance window with traffic stopped and
+   a rehearsed restore.
+4. **Additive DDL is a technique, not the criterion.** Expand and contract across releases is sound
+   and is preferred. A new constraint, a trigger, a backfill or a new meaning for an existing column
+   can break the old code while only adding. This document adds none: its slices add no migration of
+   their own, and the two they depend on are the admin design's (`0009`, `0010`). A trigger that
+   would fence a sync source's revoke is deliberately left out, with the move that needed it (§1).
+5. **A release that adds no migration applies none.** It verifies the ledger instead and fails on
+   any pending file (`migrate: false`, §4 step 9) — Wrangler's `apply` is never its path.
+6. The set a release adds is derived at implementation time from `migrations/`, not from this
+   document (A2 adds `0009` and `0010` before S3, §10).
 
 The history is not uniformly additive today. `0008_push_sync.sql:15-49` rebuilds `sync_sources` and makes the pull fields `repo` and `branch` nullable — the capacity for push rows, not the rows themselves, which the push path inserts — and the pull code before push sync typed both as always present and listed every row (`git show b2bc1b2^:src/store/sync.ts`, lines 36-38 and 80-85). Rolling back to that code once push rows exist is a hazard. Its receipt — "No migrations to apply" in run 48420863744 — is for the one database it ran on, `strata-wiki`.
 
@@ -620,12 +524,6 @@ implying it.
 ## 3. Every file that moves, is added or is deleted
 
 Paths: the repository root is `./`; the wiki site, if Q-W keeps it here, is `sites/wiki/`. Generated files: `.gitignore:1-17` lists `node_modules/`, `dist/`, `.astro/`, `.wrangler/`, `.worker-snapshot/`, `worker-configuration.d.ts`, `.dev.vars`, `preview.log`, `page.html`, `body404.html`, `deploy.log`, `seed.log`, `object.bin`, `*.hdr`, `*.out`, `dist.log` and `public.html`; the patterns are unanchored, so they match under `sites/wiki/` too. They do not cover the smoke script's other outputs — `page404.html`, `import404.html`, `push404.html` and `flip.log` (`scripts/smoke.sh:161-162,172,195,213`) — which S3 adds. ESLint's ignores are rooted (`eslint.config.mjs:25-34`) and need `sites/*/` copies (S3).
-
-**A2 — a revoke, a re-issue and a push name what they mean (§12.1: the move of an existing source depends on them)**
-
-| Path | After | Its tests and guards |
-|---|---|---|
-| new `migrations/0011_sync_source_generation.sql`; `src/store/sync.ts`; `src/plugin/routes/sync-sources.ts`; `src/plugin/routes/push.ts`; `scripts/strata-sync.mjs`; `.github/workflows/sync.yml`; `README.md` | `generation` on `sync_sources`, `INTEGER NOT NULL DEFAULT 0`, `revoked_generation`, `INTEGER NOT NULL DEFAULT -1`, and `last_run_id` and `last_run_attempt`, `INTEGER NOT NULL DEFAULT 0`; a rotation adds one and its answer carries it; the list carries it and an `attempted` flag; the `DELETE` requires `?generation=<n>`, answers 400 before it reads the id without it, and revokes only that generation, recording it in `revoked_generation`, its audit row under the same guard; a re-issue carries the generation it read, `generation` in the `POST` body, required where a revoked source of that name and prefix exists and absent otherwise, and the rotation's update and its audit row are conditional on it: a mismatch answers 409 and issues nothing, so a request from a finished move is not satisfied by a later revocation. Two triggers keep the fence in the database, as the audit triggers of `migrations/0001_init.sql:77-84` keep the audit append-only: a revoke that does not record its generation is refused, an update of `push_token_hash` from set to NULL whose `revoked_generation` is not the `generation` it revoked, and so is a rotation that does not advance the generation, from NULL to set without adding one. The revoke and the rotation as they stand at `65024ec` (`src/store/sync.ts:340-344`, `:395-397`) therefore fail against this schema on any release: a rollback below A2 can neither revoke nor rotate, and no release can revoke without a generation. A push's writes are conditional on the credential it authenticated with: `PushOwner` carries the hash `pushSourceByToken` resolved (`src/store/sync.ts:407-411`; authorisation is that one lookup, `src/plugin/routes/push.ts:35-50`), and every statement a push writes, `upsertRepoPage` (`:150-210`), `archiveRepoPages` (`:212-226`), `saveCursor` (`:229-231`) and `completeSource` (`:233-237`), matches nothing once the source's hash has changed; a request whose first write matches nothing is answered as an unknown source. A push is bound to its publication attempt as well. The workflow passes the caller's `github.run_id` and `github.run_attempt` to the client (`.github/workflows/sync.yml:76-80` at `65024ec`, the call it joins), and the client sends both, as `run` and `attempt`, in every request, page and finish alike. The first request of a run records the pair on the source when it is greater, run first and attempt second, and every write of a lower pair matches nothing; a rerun is a later attempt of the same run and fences the earlier one. So a request of a job that ended without a reply cannot write an earlier body or clearance, or archive pages, after a later job has begun. The field is adopted per source, and a source on the old pin sends none: such a request is admitted until the first request of the source that carries a run, and refused after it, the list showing `attempted` for the source from then on, which is how an operator sees the fence is active. The condition is in each statement, not only at the route's door: a write of a request that carries no run matches nothing once a run is recorded, so a request admitted before the latch cannot write after it. The move is what switches it on: the old pin's runs are disabled and drained first, the temporary caller's publication is the first to carry a run, the old file is deleted at the pin change, and every request from the proof on carries its run. Before a source moves it has the credential fence only. The push fence is kept by the data as well, so it holds on a release without the change: a hash A2 issues is stored with the prefix `a2:`, as a password hash carries its algorithm's name, and A2's lookup accepts either form, the bare digest for a source it has not issued. The release before A2 compares the bare digest alone (`src/store/sync.ts:407-411` at `65024ec`, the writer at `:329-331` and `:341-344`) and cannot authenticate a source A2 has issued. After a rollback below A2 a moved source's pushes are therefore refused, and nothing is written for it, whatever request arrives. A run that authenticated before a rotation cannot publish an older body or clearance, or archive pages, after it. A revoke that lands late must not clear a token issued after it, and a write that lands late must not follow a rotation. `README.md:40` is rewritten with this: a revoke names the generation and the re-issue carries it. It rides with A2, the release that applies migrations before S3: S3 adds no file, or the zero-pending condition its `migrate: false` gate requires would stop on it (§4 step 9, §10) | `test/http/push.test.ts` gains: a revoke of a stale generation changes nothing and records nothing; a `DELETE` without a generation is 400 and revokes nothing; a rotation carries the generation forward; a `POST` naming a stale generation issues nothing and records nothing; a push that authenticated before its source was rotated writes nothing and answers 404; a push of a run and attempt lower than those recorded writes nothing, a rerun fencing the earlier attempt; a request without a run is admitted until the source's first that carries one and refused after it, the list showing `attempted`; a request without a run, paused after admission, writes nothing once a run is recorded; a token A2 issued is not found by the bare-digest lookup of `65024ec`. The existing `revoke` helper (`test/http/push.test.ts:63-71`) sends the generation the list or the create answer gave: without it the assertions at `:227`, `:309` and `:312` would answer 400, and they keep their statuses under the new contract. `test/sync/migration.test.ts` gains the defaults on existing rows, and that the revoke and the rotation as they stand at `65024ec` are refused |
 
 **S1 — package shape (the root stays the wiki's install)**
 
@@ -663,7 +561,7 @@ Paths: the repository root is `./`; the wiki site, if Q-W keeps it here, is `sit
 | new `sites/wiki/package.json` | `"@nevrlabs/strata": "workspace:*"`, the three peers, `wrangler`, `@astrojs/check`, `typescript`; scripts `dev`, `build`, `check`, `types` | — |
 | `.github/workflows/deploy.yml` | the wiki's caller: `uses: ./.github/workflows/site-deploy.yml`, `site: sites/wiki`, `strata-commit: ${{ github.sha }}`, `deploy` from the named facts, `migrate: false` (§2.6 rule 5), the three required names — their values from the repository's `production` environment (§4.1) — and the three `STRATA_GH_*` by name; with `permissions: { contents: read, pull-requests: read, actions: read, deployments: read }`, the four the called workflow states, since a called workflow can only narrow its caller's grant and a caller that grants fewer blocks its own deploy, and a pull-request-only `site-checks` job running the wiki's full CI path under that name (B). A local reference runs "from the same commit as the caller" (https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows), which is not a reason to deploy: the caller passes `deploy: true` explicitly and the called workflow still gates it (§4.1) | guard 5 (`scripts/guards.mjs:85-91`) reads `deploy.yml` and requires the three `STRATA_GH_*` mappings now; S3 extends it to verify both the caller mappings and the callee's named translation, and Q-P retires the expectation with the feature |
 | new `.github/workflows/site-deploy.yml` | §4 | — |
-| `.github/workflows/sync.yml` | gains an optional `environment` input (string, default empty); its job sets `environment: ${{ inputs.environment }}`. A caller that passes nothing must be unaffected — U11, proved by a disposable probe before S3 ships it (§12.1). Its publishing job also gains, as its first step and on every attempt, the head check of §2.1: the caller's `main` head must equal `github.sha`, or the job ends before its first write. A caller takes the pin only with a trigger on `main`'s head, and a source moves only after the pin has published once from that head and it was read back (§5) | the example site's sync token sits behind a `main`-restricted environment (§5 step 9): a repository secret is readable by any same-repository pull-request run |
+| `.github/workflows/sync.yml` | gains an optional `environment` input (string, default empty); its job sets `environment: ${{ inputs.environment }}`. A caller that passes nothing must be unaffected — U12, proved by a disposable probe before S3 ships it (§12.1). Its publishing job also gains, as its first step and on every attempt, the check of §1: its own ref must be `refs/heads/main`, and the caller's `main` head must equal `github.sha`, or the job ends before its first write. A caller takes the pin only with a trigger on `main`'s head; an existing caller keeps the pin it has (§1) | the example site's sync token sits behind a `main`-restricted environment (§5 step 9): a repository secret is readable by any same-repository pull-request run |
 | `.github/workflows/ci.yml` | below, and the rule 1 check (§2.6): a pull request whose diff against its merge base edits, renames or deletes a file under `migrations/` fails | — |
 | `scripts/smoke.sh` | addresses its inputs from its own location: `ROOT=$(cd "$(dirname "$0")/.." && pwd)`, then `$ROOT/test/fixtures/seed.sql` and `$ROOT/scripts/csp-hashes.mjs` (`scripts/smoke.sh:15,213` are relative paths today); A1's `--persist-to` isolation stays; its Wrangler commands name the D1 database `strata-wiki` and the R2 bucket `strata-wiki-files` (`:15,19,194`), which are the names behind the Worker's `DB` and `FILES` bindings (`wrangler.jsonc`), so the move keeps both names in one place; every Wrangler command keeps A1's `--persist-to` | every existing assertion is kept; CI calls `bash ../../scripts/smoke.sh` from `sites/wiki`; and A1's two later checks, a port taken from `STRATA_SMOKE_PORT` and a who-answers probe before any check (`docs/design.md:311-322` at the pin), which A1 adds to the script before S3 (§10's order) and S3 carries; the script at `65024ec` has neither (`scripts/smoke.sh:8`, `:29-32`) |
 | `scripts/guards.mjs` | `sources` (`:24`) adds every script file under `sites/<name>/` — the whole site, because a page can import a module from anywhere in it (`src/pages/x.astro` from `../../lib/db.ts`) — except `node_modules`, `dist`, `.astro`, `.wrangler`, `.worker-snapshot` and `public`, and `sites/*/astro.config.mjs`; the K1 scan's path predicate (`:73`, `path.startsWith('src/')`) becomes `/^(src\|sites\/[^/]+)\//`, with the exceptions of `:72` kept for `src/` only; the K12 scan's extension filter (`:39`, `ts\|mjs\|astro`) becomes every script extension of `eslint.config.mjs:16` plus `astro`; a new self-check runs both predicates over two fixtures read as site paths (`test/fixtures/site-k1.astro` as `sites/wiki/src/pages/k1.astro`, `test/fixtures/site-k12.js` as `sites/wiki/src/k12.js`, `test/fixtures/site-k1-outside.ts` as `sites/wiki/lib/db.ts` — a module outside `src` that reads `env.DB`) and fails unless all are reported; the K1 frontmatter scan gains a predicate that fails any import from `cloudflare:workers`, with `test/fixtures/site-k1-alias.astro` as its negative | the K1 fixture proof (`:47-69`) unchanged; the new self-check is the negative fixture for site code |
@@ -1559,7 +1457,25 @@ In order (👤 = a person in a browser or a console):
 exits normally whether or not files are pending (`:91-99` initialises the ledger, `:117-122` prints
 pending), so the operator reads the string, and the workflow parses it rather than trusting the exit
 status.
-9. **Sync source, then sync — the inventory is approved first.** With the operator token, `POST https://strata.nevrlabs.com/_strata/admin/sync-sources` with `{ "name": "strata-site", "path_prefix": "strata/" }` (`README.md:28`); the returned token goes straight into `gh secret set STRATA_SYNC_TOKEN --env sync -R NevrLabs/strata-site`, and `STRATA_URL` = `https://strata.nevrlabs.com` the same way. The token is not a repository secret: any workflow that a same-repository pull request runs can read one of those before its merge, and the push endpoint authenticates the token, not the reviewed merge. It is the `sync` environment's, restricted to `main` by its deployment branches rule, which no pull-request run reaches; the product's `sync.yml` gains an `environment` input for it (§3), and the caller passes `environment: sync`. A third commit adds `sync.yml` (with `path-prefix: strata/`) and `docs/`. The prefix is not optional here: with an empty prefix `docs/index.md` is the page `/`, which the seeded Welcome page owns as a web page (`migrations/0002_seed.sql:2-3`), so the push would be a conflict. A dedicated prefix, or an explicit file list with no `index.md` at the top, avoids it.
+9. **Sync source, then sync — the inventory is approved first.** With the operator token, `POST
+    https://strata.nevrlabs.com/_strata/admin/sync-sources` with `{ "name": "strata-site",
+    "path_prefix": "strata/" }` (`README.md:28`); the returned token goes straight into `gh secret
+    set STRATA_SYNC_TOKEN --env sync -R NevrLabs/strata-site`, and `STRATA_URL` =
+    `https://strata.nevrlabs.com` the same way. The token is not a repository secret: any workflow
+    that a same-repository pull request runs can read one of those before its merge, and the push
+    endpoint authenticates the token, not the reviewed merge. It is the `sync` environment's,
+    restricted to `main` by its deployment branches rule: an open or re-synchronised pull request
+    runs from `refs/pull/<n>/merge` and does not match it, and a pull request's merged event runs
+    from the base branch, after its merge. The environment and that rule are created and read back
+    before either value is placed in it, because an environment that does not exist yet is created
+    without protection rules when a workflow first names it
+    (https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments),
+    and no repository or organization secret of either name may exist beside it. The product's
+    `sync.yml` gains an `environment` input for it (§3), and the caller passes `environment: sync`.
+    A third commit adds `sync.yml` (with `path-prefix: strata/`) and `docs/`. The prefix is not
+    optional here: with an empty prefix `docs/index.md` is the page `/`, which the seeded Welcome
+    page owns as a web page (`migrations/0002_seed.sql:2-3`), so the push would be a conflict. A
+    dedicated prefix, or an explicit file list with no `index.md` at the top, avoids it.
 
     Before that commit is merged, the actual Markdown tree the caller will scan is compared with the
 owner-approved inventory exactly: any unlisted file, or any intended public file without an explicit
@@ -1743,7 +1659,7 @@ The response-header section, `docs/design.md` §8, gains one sentence: a site's 
 |---|---|---|
 | **S1** package shape | §2.2 JSDoc conversion; §2.3 middleware move and registration; §2.4 S1 delta, `pnpm-lock.yaml`, toolchain pin, frozen installs; `src/push-worker.ts`; `docs/design.md:16,21` correction. The root stays the wiki's install. | Existing CI unchanged and green. New job "package installs into a clean site": `pnpm pack`; a scratch project from `test/fixtures/consumer/` outside the workspace (its own `package.json` naming the tarball and the three peers, `astro.config.mjs`, `wrangler.jsonc` with local bindings, `src/worker.ts` shim, `src/env.d.ts`, `tsconfig.json`, `src/content.config.ts`); `pnpm install`; `node -e "import('@nevrlabs/strata').then(m => { if (typeof m.strata !== 'function') process.exit(1) })"`; `wrangler types`; `astro sync && astro check`; `astro build`; `wrangler d1 migrations apply DB --local --config wrangler.jsonc`; preview, then `/docs/` 200 with the seeded page, `Cache-Control: private, no-store` and the CSP (proof that the registered middleware ran and built a Reader), then `node_modules/@nevrlabs/strata/scripts/csp-hashes.mjs` over that page's HTML and the header it received. The fixture installs the pinned pnpm and Node, `astro check`, TypeScript, Wrangler and all three peers; its migrations and its preview use one fixture-only state path, never the default shared state; and S1 is blocked on the package-source check, this clean-consumer check and the rendered request (H). |
 | **S2** home rule | §6: `home` option, `src/plugin/routes/home.ts`, the guard; `src/pages/index.astro` deleted with `home: 'docs'` in the same commit; `signIn: false` if Q3 is answered "public only" by then (§5) | `test/plugin/home.test.ts`; the fixture builds of §6; smoke: `/` → 302 `/docs/` with CSP and `private, no-store` |
-| **A1, A2, A5** | §12.11 rows, unchanged; A2 also carries the generation change (the A2 block of §3), which the move of §12.1 depends on | as §12.11, and the A2 block's tests |
+| **A1, A2, A5** | §12.11 rows, unchanged | as §12.11 |
 | **S3** move the wiki into `sites/wiki` (**risky; gated on Q-W and Q-T**) | every row of §3 under S3; `site-deploy.yml`; `deploy.yml` as caller with `migrate: false` | below: both projects' checks pass before the root install is removed, A2's deployed run receipt for the same database and the exact frozen ordered ledger, and the cutover rehearsal G requires |
 | **A8, A3, A4, A6, A7** | §12.11 rows, unchanged | as §12.11 |
 | **S4** version block | `CF_VERSION_METADATA` binding in the Wrangler config of whatever deploys the wiki — `sites/wiki/wrangler.jsonc` if S3 kept it here, otherwise that repository's; the §7 deltas to §12.7, §12.9 and the A7 row | the A7 test additions of §7 |
@@ -1763,9 +1679,9 @@ lands alone. The wiki's domain, Worker name, D1 database and R2 bucket stay the 
 
 **What S3 lands on.** S3 comes after A1, A2 and A5 and keeps what they add: A1's `prepare`, `run`
 and `clean` steps of the smoke, its marked-file cleanup and the `--persist-to` on every D1 and R2
-operation and on the preview (§12.11, the A1 row), A2's K12 scan of the publication table, A2's generation-guarded revoke (the A2 block of §3) and A5's whole-file `INSERT INTO audit` guard (A2 and A5 rows), and every existing smoke assertion. It also
+operation and on the preview (§12.11, the A1 row), A2's K12 scan of the publication table and A5's whole-file `INSERT INTO audit` guard (A2 and A5 rows), and every existing smoke assertion. It also
 requires A2's **deployed** ledger, evidenced by A2's own run receipt rather than by A2's merge:
-`0009`, `0010` and `0011` are applied on the live database, the receipt shows the deploy that applied them,
+`0009` and `0010` are applied on the live database, the receipt shows the deploy that applied them,
 and the ledger it was applied to is the exact frozen ordered one step 9 reads. Its pull request runs
 the whole CI with the wiki in `sites/wiki`, including the smoke and the required dry run.
 
@@ -1904,40 +1820,40 @@ request produces neither context, deployment stays frozen and the operator asks 
 7. **Q-B.** Approve enforcing pull requests, a required review with no bypass actor, and the two
    checks the gate reads, `site / site` and `site-checks`, on the branch that deploys, `main`, in
    both `NevrLabs/strata` and `NevrLabs/strata-site`, and on `main` of each site's docs repository,
-   which the sync runs from (§5)? And should each existing caller of `sync.yml` move its sync token
-   behind a `main`-restricted environment, as §5 step 9 does for the example site — a caller taking
-   the new pin only with a trigger on `main`'s head (§5)? Recommend yes to both, the second once the
-   disposable probe of §12.1 has proved U11, and holding deployments until each context's actual
-   name, source and a successful run are recorded on a test merge commit in each repository and each
-   applicable ruleset's bypass list is read back by an administrator — the rules read is Metadata,
-   `contents: read`, `pull-requests: read`, `actions: read` and `deployments: read` are the four
-   grants both deploy callers need, and no run token can read a bypass list. A required approval
-   with self-review prevented has a cost: every production deploy waits for a named person who did
-   not trigger it, so agents that merge to `main` on their own cannot deploy unattended. **Second,
-   separate decision:** should all workflow authors be treated as production operators? Recommend
-   no: a caller-repository protected `production` environment, restricted to `main`, with a required
-   approval, self-review prevented, and no admin bypass, holds the deploy credentials and Worker
-   secrets, and the called job references it only on the validated deploy arm (§4.1). Default: no
-   production credentials and no deploy until this policy and that boundary are proven. If your
-   account or workflow arrangement cannot enforce the environment boundary, either hold the rollout
-   or explicitly designate every workflow author production-trusted; choosing that changes the
-   security claim, not just where the secret is stored. The same decision names the production trust
-   model, and it is taken before any credential is installed: the environment gives its secrets to
-   any approved job on `main`, while the pin, freeze, migration and binding checks run only inside
-   `site-deploy.yml`, so an approved job outside it would deploy without them. Either every approved
-   production-environment job is trusted to deploy, with the Code Owners' review of the workflow
-   files and of what else runs on the runner with the token as the control, or credential release
-   must be bound to the intended workflow, which a GitHub environment cannot do (§4.1) and which
-   must therefore be built and proven first. The default is the first, stated as such. The second
-   holds the rollout until that mechanism exists. Either way the owner's answer is recorded on this
-   document before §5 step 7 installs anything. **Third, separate decision:** must a build-to-deploy
-   boundary exist before the first production deploy — a second job that deploys an uploaded
-   artifact on a fresh runner (§4.1)? Recommend no for the wiki in v0.7, whose allowlist is empty
-   today (`package.json:1-31`, no `pnpm-workspace.yaml`, at `65024ec`), so pnpm runs no dependency
-   build, and whose lockfile is reviewed, and yes, before any site whose lockfile admits one deploys
-   through this caller. 8. **Q4.** Analytics (§7): is per-page traffic counting acceptable on a
-   classified wiki, and at what granularity? Default: no per-page or per-reader counting in v0.7. 9.
-   **S3's emergency exception.** After restoring and verifying the compatible Worker, may the
+   which the sync runs from (§5)? Recommend yes, holding deployments until each context's actual
+   name, source and a successful run are recorded on a test merge commit in each repository, and
+   until each applicable ruleset's bypass list is read back by an administrator: the active rules
+   are readable with Metadata, which the run token has, and a bypass list is not; `contents: read`,
+   `pull-requests: read`, `actions: read` and `deployments: read` are the four grants both deploy
+   callers need. The example site's sync token is its `sync` environment's, restricted to `main` (§5
+   step 9); no existing caller is asked to move a token or change a pin here (§1). A required
+   approval with self-review prevented has a cost: every production deploy waits for a named person
+   who did not trigger it, so agents that merge to `main` on their own cannot deploy unattended.
+   **Second, separate decision:** should all workflow authors be treated as production operators?
+   Recommend no: a caller-repository protected `production` environment, restricted to `main`, with
+   a required approval, self-review prevented, and no admin bypass, holds the deploy credentials and
+   Worker secrets, and the called job references it only on the validated deploy arm (§4.1).
+   Default: no production credentials and no deploy until this policy and that boundary are proven.
+   If your account or workflow arrangement cannot enforce the environment boundary, either hold the
+   rollout or explicitly designate every workflow author production-trusted; choosing that changes
+   the security claim, not just where the secret is stored. The same decision names the production
+   trust model, and it is taken before any credential is installed: the environment gives its
+   secrets to any approved job on `main`, while the pin, freeze, migration and binding checks run
+   only inside `site-deploy.yml`, so an approved job outside it would deploy without them. Either
+   every approved production-environment job is trusted to deploy, with the Code Owners' review of
+   the workflow files and of what else runs on the runner with the token as the control, or
+   credential release must be bound to the intended workflow, which a GitHub environment cannot do
+   (§4.1) and which must therefore be built and proven first. The default is the first, stated as
+   such. The second holds the rollout until that mechanism exists. Either way the owner's answer is
+   recorded on this document before §5 step 7 installs anything. **Third, separate decision:** must
+   a build-to-deploy boundary exist before the first production deploy — a second job that deploys
+   an uploaded artifact on a fresh runner (§4.1)? Recommend no for the wiki in v0.7, whose allowlist
+   is empty today (`package.json:1-31`, no `pnpm-workspace.yaml`, at `65024ec`), so pnpm runs no
+   dependency build, and whose lockfile is reviewed, and yes, before any site whose lockfile admits
+   one deploys through this caller.
+8. **Q4.** Analytics (§7): is per-page traffic counting acceptable on a classified wiki, and at what
+   granularity? Default: no per-page or per-reader counting in v0.7.
+9. **S3's emergency exception.** After restoring and verifying the compatible Worker, may the
    operator temporarily remove **both** required check contexts for **one named, reviewed S3
    revert**, with every other merge held, the review requirement retained, and both checks restored
    before the forward-fix merge? Default: no standing waiver — leave Deploy disabled and ask at the
@@ -1988,36 +1904,24 @@ which skips supplied names and recommends the file for a Worker that does not ex
 validation, not an account, a domain or the adapter's emitted config; required-secret validation
 establishes neither an actual account's scope nor a successful first install, and the canary of §5.1
 settles both.
-- **U11 — an empty `environment` input leaves a job without one.** `jobs.<job_id>.environment` takes
-  the `inputs` context (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts,
+- **U12 — an empty `environment` input leaves a job without one.** `jobs.<job_id>.environment`
+  takes the `inputs` context (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts,
   "Context availability"), so `sync.yml` can pass its input through. Bounds: not verified — whether
   an empty string is taken as "no environment" was read on no page. The S5 canary cannot prove it:
   S5 follows S3 in §10 and runs on the deploy workflow S3 introduces. A disposable probe does,
-  before S3 merges: on a scratch repository, a caller workflow that uses the S3 branch's `sync.yml`
-  at its exact SHA is dispatched twice, with no `environment` input and with `environment: sync`,
-  each passing a token the wiki refuses; each run's job page must show no environment, then `sync`,
-  before it fails at the server. S3 does not merge until both runs are recorded in its pull request
-  (§3). The probe exercises the input, not the head check, which is a second change to the same
-  contract: no run there publishes. That one is exercised by a real call from the supported ref
-  before a source moves (§5). A new source makes it with the first sync of step 9, which runs from
-  `main`'s head. An existing source cannot: its only caller is push-triggered (§5's block), so no
-  dispatch of it reaches the new pin. It adds a temporary caller instead, a second workflow file in
-  its own repository, merged to `main` by a reviewed pull request: `on: workflow_dispatch` only; the
-  real caller's `strata-sync` concurrency group with `cancel-in-progress: false` and `queue: max`, a
-  group scoped to the repository
-  (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax,
-  `concurrency`), so the probe queues behind a sync in progress and a push queued after it waits,
-  and no revision is applied out of order; `uses: NevrLabs/strata/.github/workflows/sync.yml@<S>`
-  with the source's own `docs-dir` and `path-prefix`; `environment:` as the real caller names it, `sync` while the source's token is that environment's and `sync-<site>-<id>-<n>` after a move (§5), and nothing while it is still a repository secret; and a job-level `if:
-  github.ref == 'refs/heads/main'`, since a dispatch chooses its ref and the called workflow refuses
-  any other. The operator dispatches it once, the run must succeed, and what it published is read
-  back against `main`'s head. The pull request that changes the real caller's pin then renames the real caller's workflow file and removes the temporary caller, in the same commit, and records both the dispatch and the readback, so no second
-  dispatch path outlives the move. The readback that pull request records is the probe's, made with
-  the pre-rotation credential. The old pin's authority is ended and the move proved around this
-  dispatch, in the five steps §5 gives: the old caller disabled, the legacy runs drained, and only
-  then this dispatch and its readback; then the token revoked and re-issued, the pin changed, and
-  one more sync of `main`'s head with the rotated token and a body-and-clearance readback. Until
-  that last readback is recorded the source is not moved, whatever the probe showed.
+  before S3 merges: on a scratch repository, whose default branch is `main` and which has the
+  caller workflow on that branch before the dispatch, a caller workflow that uses the S3 branch's
+  `sync.yml` at its exact SHA is dispatched twice on `main`, with no `environment` input and with
+  `environment: sync`. The scratch repository's `sync` environment carries the selected-branch
+  rule for `main` and two dummy values under the names the caller maps, so each run passes a
+  token the site refuses. The first run must leave no deployment record for that job and the
+  second exactly one, attributable to the job that named the environment, read from the REST
+  deployments and their statuses; both must reach the expected refusal at the server, read from
+  the run's log. S3 does not merge until both runs are recorded in its pull request (§3); a probe
+  that cannot be dispatched, or that ends in any other state, stops S3. The probe exercises the
+  input only. The head check is exercised by a real call: a new source's first sync of §5 step 9,
+  made from `main`'s head and read back by §5 item 10. It needs no temporary caller, because no
+  existing source takes this pin (§1).
 
 ### 12.2 Named gates
 
