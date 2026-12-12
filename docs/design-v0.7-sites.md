@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8q, answer the automated reviewer's passes on `8ca8f6f`
-through `cda7446`.
+TypeScript. The fix rounds after it, 8b to 8r, answer the automated reviewer's passes on `8ca8f6f`
+through `38d9def`.
 
 ## 0. Where each decision comes from
 
@@ -582,8 +582,15 @@ mapped name may exist: on the pull-request arm the called job's environment has 
 same-named repository or organisation secret is what the caller's `${{ secrets.NAME }}` resolves and
 the job receives (same page: precedence belongs to the job that sets the environment). This is §11
 Q-B's default; if the owner instead designates every workflow author a production operator, the
-security claim changes with the storage, not only the storage. Cloudflare bootstrap credentials stay
-separate (§5 step 2).
+security claim changes with the storage, not only the storage. The environment does not bind its
+secrets to this workflow: any job on `main` that names `production` and receives the approval can
+read them, with none of the pin, freeze, migration or binding checks of this gate. Workflow identity
+is therefore the reviewers' to enforce, and this design says so rather than implying a control
+GitHub does not offer: a change under `.github/workflows/` that adds or edits a job naming
+`production` is a deploy change and is reviewed as one, and the repository's ruleset requires the
+Code Owners' review for that path — an administrator's read again, named beside the bypass-list read
+in step 2. The token's least privilege (U6) bounds what such a job could do; it does not make that
+job this one. Cloudflare bootstrap credentials stay separate (§5 step 2).
 
 **One job, and what that does not buy.** The build (steps 3–6) and the steps that hold the
 production credentials (7–11) run on one runner. Step-local secret scope keeps a value out of a
@@ -882,8 +889,12 @@ Steps, in order:
      against the account and database ID step 7 validated gives `applied`, the complete ordered
      ledger. On an existing database the absence of that ledger is a stop, not an opportunity to
      initialize it. Only for an expressly authorized new database may `d1 migrations list`
-     initialize it (`wrangler/src/d1/migrations/list.ts:91-99`), and only after the empty baseline
-     above proves the database is the newly provisioned target. `list` is parsed as ordered names,
+     initialize it (`wrangler/src/d1/migrations/list.ts:91-99`), only after the empty baseline above
+     proves the database is the newly provisioned target, and only under `migrate: true`. On the
+     empty baseline a release without that permission stops before `list` is called: `list` would
+     create the ledger table, a write to D1 the release may not make, and every file the package
+     carries would be pending in any case. Migration authority is therefore read before any command
+     that can create the ledger, not at the `apply` step alone. `list` is parsed as ordered names,
      never by exit status: it exits normally with pending files and prints them (`:117-122`).
      `to-apply` is `added` minus `applied`, and the names `list` reports pending must equal
      `to-apply` exactly, **in Wrangler's order**.
@@ -1596,7 +1607,7 @@ request produces neither context, deployment stays frozen and the operator asks 
    both `NevrLabs/strata` and `NevrLabs/strata-site`, and on `main` of each site's docs repository,
    which the sync runs from (§5)? And should each existing caller of `sync.yml` move its sync token
    behind a `main`-restricted environment, as §5 step 9 does for the example site? Recommend yes to
-   both, the second once the canary has proved U11, and holding deployments until each context's
+   both, the second once the disposable probe of §12.1 has proved U11, and holding deployments until each context's
    actual name, source and a successful run are recorded on a test merge commit in each repository
    and each applicable ruleset's bypass list is read back by an administrator — the rules read is
    Metadata, `contents: read` and `pull-requests: read` are the two grants both callers need, and no
@@ -1609,8 +1620,7 @@ request produces neither context, deployment stays frozen and the operator asks 
    references it only on the validated deploy arm (§4.1). Default: no production credentials and no
    deploy until this policy and that boundary are proven. If your account or workflow arrangement
    cannot enforce the environment boundary, either hold the rollout or explicitly designate every
-   workflow author production-trusted; choosing that changes the security claim, not just where the
-   secret is stored. **Third, separate decision:** must a build-to-deploy boundary exist before the
+   workflow author production-trusted; choosing that changes the security claim, not just where the secret is stored. The same decision names who enforces workflow identity: the environment gives its secrets to any approved job on `main`, so either every approved production-environment job is trusted to deploy, with the Code Owners' review of `.github/workflows/` as the control, or credential release must be bound to the intended workflow, which a GitHub environment cannot do (§4.1). The default is the first, stated as such. **Third, separate decision:** must a build-to-deploy boundary exist before the
    first production deploy — a second job that deploys an uploaded artifact on a fresh runner
    (§4.1)? Recommend no for the wiki in v0.7, whose allowlist is empty today (`package.json:1-31`,
    no `pnpm-workspace.yaml`, at `65024ec`), so pnpm runs no dependency build, and whose lockfile is
