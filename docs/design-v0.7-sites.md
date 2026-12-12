@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8z, answer the automated reviewer's passes on `8ca8f6f`
-through `6002edd`.
+TypeScript. The fix rounds after it, 8b to 8aa, answer the automated reviewer's passes on `8ca8f6f`
+through `02f1ab0`.
 
 ## 0. Where each decision comes from
 
@@ -1121,18 +1121,21 @@ by §4.4.
   records what serves at 100 percent, with the receipt fields of §4 step 11: the exact version,
   deployment and tag, the Worker name, the effective account, the D1 ID, the site and package full
   SHAs, and the config path and account the rollback command will need, plus a retrievable clean
-  config reference. The version id is the rollback target. Competing deploys and re-runs are
-  frozen for the window: `STRATA_DEPLOY_FREEZE` is set, so step 2 refuses every deploy arm, and no
-  manual dispatch or re-run is started either. The freeze stops what has not started; a deploy
-  that passed the gate before it was set runs on. So the operator first asks for the active runs,
-for the site's repository:
-`gh run list -R <site repo> --workflow deploy.yml --status <status> --json databaseId` for each of
-`requested`, `queued`, `in_progress`, `waiting` and `pending`, and waits until all five answer `[]`;
-the API's nonterminal set includes `requested`, which the four older names miss. A plain list with a
-limit would not do: it returns only the newest runs, so an older deploy could be omitted behind
-newer pull-request runs. Only then is the baseline recorded, and the same five reads come before
-path (a). Without them a deploy could land after the baseline was recorded, or after a rollback, and
-deploy again over it.
+  config reference. The version id is the rollback target. Competing deploys and re-runs are frozen
+  for the window: `STRATA_DEPLOY_FREEZE` is set, so step 2 refuses every deploy arm, and no manual
+  dispatch or re-run is started either. The freeze stops what has not started; a deploy that passed
+  the gate before it was set runs on. So the operator first asks for the active runs, for the site's
+  repository: `gh run list -R <site repo> --workflow deploy.yml --status <status> --json databaseId`
+  for each of `requested`, `queued`, `in_progress`, `waiting` and `pending`, and waits until all
+  five answer `[]`; the API's nonterminal set includes `requested`, which the four older names miss.
+  A plain list with a limit would not do: it returns only the newest runs, so an older deploy could
+  be omitted behind newer pull-request runs. Only then is the baseline recorded, and the same five
+  reads come before path (a). Without them a deploy could land after the baseline was recorded, or
+  after a rollback, and deploy again over it. The window also holds every other writer for the
+  Worker, as §5's rule does: `production`'s deployments are drained to a terminal state and the
+  environment's required reviewers approve no other run, from the baseline capture to the end of the
+  rollback's verification, because a separately approved production job could otherwise replace the
+  recorded baseline or supersede the restored version after its readback.
 - **Recovery path (a): an operator's version rollback.**
   `wrangler rollback <version-id> --name <worker> --config <config> --message "…"`, with the account
   in `CLOUDFLARE_ACCOUNT_ID`, run from the site's directory by a person, outside the workflow, using
@@ -1255,21 +1258,28 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     the end of the cleanup the hold stays in force: the freeze is set and no rollback is run,
     because a reviewed release or an authorized rollback can put a signed-in version back at 100
     percent, and the cleanup would then revoke the client or remove bindings that version needs. The
-    hold covers every writer the trust model of §4.1 admits, not this workflow alone: before the
-    first destructive step the operator lists `environment:` in every workflow file on `main` (`git
-    grep -n 'environment:' origin/main -- .github/workflows`), names every job that can resolve to
-    `production`, drains each one's runs by the five statuses as well, and for the whole window the
-    environment's required reviewers approve no other run — the approval is the one gate every
-    production job passes, and a withheld approval is the hold every writer honors. A writer that
-    cannot be read or drained ends the cleanup before anything is revoked. Before each destructive
-    step the operator reads what serves and continues only while it is the public-only version; a
-    different version ends the cleanup, and the removal is planned again. One exception is expected
-    and proved: a `wrangler secret delete` makes and deploys a new version of its own and prints no
-    id (`wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`) — the freeze stops workflow
-    deploys, not that. Before each deletion the operator records the serving version; after it, the
-    version now serving is adopted as that step's successor only when it is proved to be that
-    deletion's product. `wrangler versions view <it> --name <worker> --config <config> --json`
-    (`wrangler/src/versions/view.ts:67-70`) shows it created after the recorded one, by the
+    hold covers every writer the trust model of §4.1 admits, not this workflow alone. Before the
+    first destructive step the operator lists `environment:` in every workflow file on `main` and in
+    each reusable workflow those files call, read at its pinned revision, and names every job that
+    can resolve to `production`: a caller without an `environment:` key can still select it through
+    its callee. That record is for whoever reads the hold; the drain does not depend on it, because
+    a workflow file that `main` no longer names, or that has lost its key, can still have an
+    approved run. The drain is by environment: `gh api
+    "repos/{owner}/{repo}/deployments?environment=production&per_page=100"` names every deployment
+    `production` has, whatever file and revision created it, and each one's `statuses_url` must show
+    a terminal state — `success`, `failure`, `error` or `inactive` — before the cleanup goes on;
+    `queued`, `in_progress`, `waiting` and `pending` are writers not yet done. And for the whole
+    window the environment's required reviewers approve no other run — the approval is the one gate
+    every production job passes, and a withheld approval is the hold every writer honors. A
+    deployment that does not reach a terminal state ends the cleanup before anything is revoked.
+    Before each destructive step the operator reads what serves and continues only while it is the
+    public-only version; a different version ends the cleanup, and the removal is planned again. One
+    exception is expected and proved: a `wrangler secret delete` makes and deploys a new version of
+    its own and prints no id (`wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`) — the freeze
+    stops workflow deploys, not that. Before each deletion the operator records the serving version;
+    after it, the version now serving is adopted as that step's successor only when it is proved to
+    be that deletion's product. `wrangler versions view <it> --name <worker> --config <config>
+    --json` (`wrangler/src/versions/view.ts:67-70`) shows it created after the recorded one, by the
     operator's own account (`metadata.created_on`, `metadata.author_email`), with
     `resources.bindings` equal to the recorded version's except that the deleted name is gone; and
     `wrangler deployments list` shows it as the only deployment since the recorded one. A resumed
