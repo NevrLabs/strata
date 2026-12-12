@@ -6,7 +6,7 @@
  * to review and add.
  */
 export const SCRIPT_HASHES = [
-  "'sha256-7eCV4jtsr4t4knb3c4FCRPeu7GGZeOUGE3XvWix0XOQ='",
+  "'sha256-CucRf0bf0xYD/oKdMuRRn1yhi9AJeUlkP4LSbkp47Ls='",
   "'sha256-CucRf0bf0xYD/oKdMuRRn1yhi9AJeUlkP4LSbkp47Ls='",
   "'sha256-KlZkdHxmrRHt+mv1AZRcT7TvJ61R9Xycxhif1mu0ma8='",
   "'sha256-R8iDu/pf2P2WuPQA4WuXQdxCVa0ECpeFFh5KupdMDdI='",
@@ -24,6 +24,7 @@ export const CSP = [
   ['script-src', "'self'", ...SCRIPT_HASHES].join(' '),
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
+  "frame-ancestors 'none'",
   "form-action 'self'",
   "base-uri 'none'",
   "object-src 'none'",
