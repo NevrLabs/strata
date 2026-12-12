@@ -305,7 +305,7 @@ both, and draining only orders jobs: it does not make the verified job the last 
 existing source is moved in five steps, each recorded before the next. A new source needs none of
 them; its first sync of step 9 is the publishing call.
 
-- - **Disable the old caller before anything else.** `gh workflow disable sync.yml -R <the source's
+- **Disable the old caller before anything else.** `gh workflow disable sync.yml -R <the source's
   repository>`, read back as `disabled_manually`: a disabled workflow is triggered by nothing, and
   none of its runs can be re-run while it is disabled
   (https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows).
@@ -321,7 +321,7 @@ them; its first sync of step 9 is the publishing call.
   temporary caller of §12.1 publish once and read back: a legacy run started before the disable can
   still hold the old token and publish later, so the verified publication must follow the drain, not
   precede it, or it would not be the last write before the token changes.
-- - **Revoke and re-issue.** `DELETE /_strata/admin/sync-sources/<id>`, then the `POST` of step 9
+- **Revoke and re-issue.** `DELETE /_strata/admin/sync-sources/<id>`, then the `POST` of step 9
   with the same name and prefix, which keeps the id and answers `rotated`
   (`src/plugin/routes/sync-sources.ts:49-55`, `:65-69`). The new value is installed with `gh secret
   set STRATA_SYNC_TOKEN --env sync -R <the source's repository>` before anything reads it. Until the
