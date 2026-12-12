@@ -113,7 +113,8 @@ The ranges copy base's ranges (`package.json:15-30`); the committed lockfile, no
 decides what they resolve to, and the exact set a past deploy ran is recorded in that run, not
 produced by step 4: a release summary that cites resolved versions must write them out.
 
-`astro.config.mjs` (the shape of `astro.config.mjs:1-29`, importing the package instead of `./src/plugin/index.ts`, and A1's `persistState` line):
+`astro.config.mjs` (the shape of `astro.config.mjs:1-29`, importing the package instead of
+`./src/plugin/index.ts`, and A1's `persistState` line):
 
 ```js
 // @ts-check
@@ -150,7 +151,11 @@ export default defineConfig({
 
 A bare specifier in `components` works: Starlight turns each entry into `export { default } from <id>` and only resolves ids starting with `.` against the root (`@astrojs/starlight@0.43.2` `dist/integrations/vite-virtual-modules.js:21,38`). `StrataOptions` accepts `levels` today (`src/plugin/index.ts:6-9`); `home` (S2) and `signIn` (Q3) are the only options this document adds. The sample above is Q3's public-only branch, which this document recommends; the signed-in branch omits `signIn` (its default is `true`) and adds the four `OIDC_*` vars to `wrangler.jsonc` below. Until Q3 is answered, nothing is provisioned (§5). The `idp: {...}` in `docs/design.md:21` is not an accepted option; S1 corrects that snippet with the one of §2.7.
 
-The sample passes the adapter `persistState` from `STRATA_LOCAL_STATE` when it is set and nothing when it is not, as A1's row has the root config do (`docs/design.md:295-297` at the pin): the local smoke of §5.1 seeds that path and its `astro preview` must read it. A deploy build sets the variable nowhere, so it changes nothing there.
+The sample passes the adapter `persistState` from `STRATA_LOCAL_STATE` when it is set and nothing
+when it is not, as A1's row has the root config do (`docs/design.md:295-297` at the pin): the local
+smoke of §5.1 exports the variable, seeds that path, passes it to every Wrangler `--persist-to`, and
+its `astro preview` must read it. A deploy build sets the variable nowhere, so it changes nothing
+there.
 
 `wrangler.jsonc` (the shape of `wrangler.jsonc:1-23`; push-only, so no `triggers`):
 
@@ -422,7 +427,22 @@ Everything else stays `.ts`/`.astro` and is compiled by Vite inside the site's b
 }
 ```
 
-`dependencies` and `devDependencies` stay as they are (`package.json:15-30`); `astro`, Starlight and the adapter remain dependencies of the root while it is an install, and also become peers. `files` gains `scripts/csp-hashes.mjs`, because a consumer's own check needs the same hash comparison the smoke runs and cannot import it, and `scripts/deploy-preflight.mjs`, because the deploy's preflight runs from the installed package (§4.1 step 7) and cannot import it from a checkout it does not have. `eslint.k1.mjs` is packed too, because a site's own ESLint config imports the K1 block from the installed package (§3, §5.1). **`"private": true` stays** (`package.json:4`): it is npm's guard against publication ("npm will refuse to publish it", same page), it does not stop a git install (U2), and it is dropped only when publication is authorised on purpose. `src/env.d.ts` loses its first line (`src/env.d.ts:1`, a reference to the repository's own `.astro/types.d.ts`, which does not exist inside `node_modules`) and gains `/// <reference path="./virtual.d.ts" />`, so the one `./env` entry carries the ambient types: `src/env.d.ts:4-24` declares `App.Locals` and the optional `OPERATOR_TOKEN` on `Cloudflare.Env`, which is not a complete site or Workers binding declaration — the site's bindings come from its own `wrangler types` output — and `src/virtual.d.ts:2-7` declares `virtual:strata/config`. The root install keeps its generated types through `tsconfig.json:3`, which includes `.astro/types.d.ts` itself.
+`dependencies` and `devDependencies` stay as they are (`package.json:15-30`); `astro`, Starlight and
+the adapter remain dependencies of the root while it is an install, and also become peers. `files`
+gains `scripts/csp-hashes.mjs`, because a consumer's own check needs the same hash comparison the
+smoke runs and cannot import it, and `scripts/deploy-preflight.mjs`, because the deploy's preflight
+runs from the installed package (§4.1 step 7) and cannot import it from a checkout it does not have.
+`eslint.k1.mjs` is packed too, because a site's own ESLint config imports the K1 block from the
+installed package (§3, §5.1). **`"private": true` stays** (`package.json:4`): it is npm's guard
+against publication ("npm will refuse to publish it", same page), it does not stop a git install
+(U2), and it is dropped only when publication is authorised on purpose. `src/env.d.ts` loses its
+first line (`src/env.d.ts:1`, a reference to the repository's own `.astro/types.d.ts`, which does
+not exist inside `node_modules`) and gains `/// <reference path="./virtual.d.ts" />`, so the one
+`./env` entry carries the ambient types: `src/env.d.ts:4-24` declares `App.Locals` and the optional
+`OPERATOR_TOKEN` on `Cloudflare.Env`, which is not a complete site or Workers binding declaration —
+the site's bindings come from its own `wrangler types` output — and `src/virtual.d.ts:2-7` declares
+`virtual:strata/config`. The root install keeps its generated types through `tsconfig.json:3`, which
+includes `.astro/types.d.ts` itself.
 
 **Toolchain pin (S1).** `packageManager` pins pnpm; `pnpm/action-setup` reads it when its `version` input is omitted (https://raw.githubusercontent.com/pnpm/action-setup/v4/README.md, `version`), so `ci.yml:18-20` and `deploy.yml:25-27` drop `version: 10`. Node is pinned to `22.23.5`, the version the live deploy ran (run 48420863744, `setup-node` log), in `ci.yml:22-24` and `deploy.yml:29-31`. S1 commits `pnpm-lock.yaml` and both workflows install with `--frozen-lockfile` instead of `--no-frozen-lockfile` (`ci.yml:26-27`, `deploy.yml:33`).
 
@@ -519,7 +539,17 @@ package-only check (§2.4): with the root install gone, its includes, virtual de
 generated-type inputs must name what the root test and source graph import, not what the wiki
 happened to install.
 - **A site project** is what `astro sync` generates in that site: `.astro/types.d.ts` for its routes and content, included by the site's own `tsconfig.json` (§1) with the site's `src`. It does not include the package's sources or tests; the site checks its own code against the types the package exports, which is what a consumer actually experiences.
-- **What a consumer sees** of the package is its declarations, not its sources: `./env` resolves to `src/env.d.ts` for `App.Locals` and `Cloudflare.Env`, and that file references `src/virtual.d.ts` for `virtual:strata/config` (§2.4). The package's runtime files ship as JavaScript with JSDoc (§2.2) plus the `.ts`/`.astro` sources Vite compiles (§2.3); their own type-correctness is the root project's business, not a site's. The public entry is JavaScript, and a strict TypeScript consumer resolves a package's types from a declaration file, not from JSDoc in a JavaScript file it does not include, so importing `strata` is TS7016 there: `"."` therefore maps to a `types` condition, `./src/plugin/index.d.ts`, beside the `default`, and S1 writes that declaration by hand next to the file, describing the exports the file has; because nothing else checks a hand-written declaration, S1 adds one test assertion that its exported names equal the file's.
+- **What a consumer sees** of the package is its declarations, not its sources: `./env` resolves to
+  `src/env.d.ts` for `App.Locals` and `Cloudflare.Env`, and that file references `src/virtual.d.ts`
+  for `virtual:strata/config` (§2.4). The package's runtime files ship as JavaScript with JSDoc
+  (§2.2) plus the `.ts`/`.astro` sources Vite compiles (§2.3); their own type-correctness is the
+  root project's business, not a site's. The public entry is JavaScript, and a strict TypeScript
+  consumer resolves a package's types from a declaration file, not from JSDoc in a JavaScript file
+  it does not include, so importing `strata` is TS7016 there: `"."` therefore maps to a `types`
+  condition, `./src/plugin/index.d.ts`, beside the `default`, and S1 writes that declaration by hand
+  next to the file, describing the exports the file has; because nothing else checks a hand-written
+  declaration, S1 adds one test assertion that the declaration's exported names equal the file's —
+  names only, not the signatures, whose proof is the two gates below.
 
 Two gates, named separately: **the package's sources pass the root check** (U7, S1), and **a clean
 consumer passes `astro check` and a rendered request** — the S1 tarball fixture and the S2 fixture
@@ -572,7 +602,7 @@ Paths: the repository root is `./`; the wiki site, if Q-W keeps it here, is `sit
 | `.github/workflows/sync.yml` | gains an optional `environment` input (string, default empty); its job sets `environment: ${{ inputs.environment }}`. A caller that passes nothing must be unaffected — U12, proved by a disposable probe before S3 ships it (§12.1). Its publishing job also gains, as its first step and on every attempt, the check of §1: its own ref must be `refs/heads/main`, and the caller's `main` head must equal `github.sha`, or the job ends before its first write. A caller takes the pin only with a trigger on `main`'s head; an existing caller keeps the pin it has (§1) | the example site's sync token sits behind a `main`-restricted environment (§5 step 9): a repository secret is readable by any same-repository pull-request run |
 | `.github/workflows/ci.yml` | below; §2.6 rule 1's check is already in it from S1 (the S1 table above) and is not changed here | — |
 | `scripts/smoke.sh` | addresses its inputs from its own location: `ROOT=$(cd "$(dirname "$0")/.." && pwd)`, then `$ROOT/test/fixtures/seed.sql` and `$ROOT/scripts/csp-hashes.mjs` (`scripts/smoke.sh:15,213` are relative paths today); A1's `--persist-to` isolation stays; its Wrangler commands name the D1 database `strata-wiki` and the R2 bucket `strata-wiki-files` (`:15,19,194`), which are the names behind the Worker's `DB` and `FILES` bindings (`wrangler.jsonc`), so the move keeps both names in one place; every Wrangler command keeps A1's `--persist-to` | every existing assertion is kept; CI calls `bash ../../scripts/smoke.sh` from `sites/wiki`; and A1's two later checks, a port taken from `STRATA_SMOKE_PORT` and a who-answers probe before any check (`docs/design.md:311-322` at the pin), which A1 adds to the script before S3 (§10's order) and S3 carries; the script at `65024ec` has neither (`scripts/smoke.sh:8`, `:29-32`) |
-| `scripts/guards.mjs` | `sources` (`:24`) adds every script file under `sites/<name>/` — the whole site, because a page can import a module from anywhere in it (`src/pages/x.astro` from `../../lib/db.ts`) — except `node_modules`, `dist`, `.astro`, `.wrangler`, `.worker-snapshot` and `public`, and `sites/*/astro.config.mjs`; the K1 scan's path predicate (`:73`, `path.startsWith('src/')`) becomes `/^(src\|sites\/[^/]+)\//`, with the exceptions of `:72` kept for `src/` only; the K12 scan's extension filter (`:39`, `ts\|mjs\|astro`) becomes every script extension of `eslint.config.mjs:16` plus `astro`; a new self-check runs both predicates over two fixtures read as site paths (`test/fixtures/site-k1.astro` as `sites/wiki/src/pages/k1.astro`, `test/fixtures/site-k12.js` as `sites/wiki/src/k12.js`, `test/fixtures/site-k1-outside.ts` as `sites/wiki/lib/db.ts` — a module outside `src` that reads `env.DB`) and fails unless all are reported; the K1 frontmatter scan gains a predicate that fails any import from `cloudflare:workers`, with `test/fixtures/site-k1-alias.astro` as its negative | the K1 fixture proof (`:47-69`) unchanged; the new self-check is the negative fixture for site code |
+| `scripts/guards.mjs` | `sources` (`:24`) becomes one site-owned scope when S3 gives the guard a site root as an argument (§5.1): every script file under `sites/<name>/` — the whole site, because a page can import a module from anywhere in it (`src/pages/x.astro` from `../../lib/db.ts`) — except `node_modules`, `dist`, `.astro`, `.wrangler`, `.worker-snapshot` and `public`, the site's `astro.config.mjs` included as the root's is; the K1 scan's path predicate (`:73`, `path.startsWith('src/')`) becomes `/^(src\|sites\/[^/]+)\//`, with the exceptions of `:72` kept for `src/` only; the K12 scan's extension filter (`:39`, `ts\|mjs\|astro`) becomes every script extension of `eslint.config.mjs:16` plus `astro`; a new self-check runs both predicates over three fixtures read as site paths (`test/fixtures/site-k1.astro` as `sites/wiki/src/pages/k1.astro`, `test/fixtures/site-k12.js` as `sites/wiki/src/k12.js`, `test/fixtures/site-k1-outside.ts` as `sites/wiki/lib/db.ts` — a module outside `src` that reads `env.DB`) and fails unless all are reported, the outside one by the guard for its own rule and by the site lint of §5.1 for `no-restricted-imports` — each fails it for its own rule, and neither is accepted as proof of the other; the K1 frontmatter scan gains a predicate that fails any import from `cloudflare:workers`, with `test/fixtures/site-k1-alias.astro` as its negative | the K1 fixture proof (`:47-69`) unchanged; the new self-check is the negative fixture for site code |
 | `eslint.config.mjs` | `files` (`:52`) adds `sites/**/*.${EXT}` — the whole site tree, not `src/**` alone, because a page can import a module from anywhere in the site; ignores (`:25-34`) add `sites/*/public/**`, `sites/*/dist/**`, `sites/*/.astro/**`, `sites/*/.wrangler/**`, `sites/*/.worker-snapshot/**`, `sites/*/worker-configuration.d.ts`; its K1 block (`K1`, `D1_SYNTAX`, `ENV_IMPORT`, `:4-21`) is not in this file any more: S1 moved it to `eslint.k1.mjs` (the S1 table above), which this config imports and the package exports and packs as `./eslint/k1`, so a site imports `@nevrlabs/strata/eslint/k1` (§2.1, §2.4) | K1's lint rules then apply to all of a site's code, wherever a page imports it from (§5.1) |
 | new `scripts/check-site.mjs`, `scripts/deploy-preflight.mjs` | `scripts/deploy-preflight.mjs` is packed (`files`, §2.4), because the deploy's preflight runs from the installed package (§4.1 step 7); `scripts/check-site.mjs` is not packed, because it runs from the Strata checkout that the `site-checks` job makes (§1, §5.1) | the S5 canary runs both end to end on a fresh install; neither runs in the root's `test` |
 | `AGENTS.md` | layout block (`AGENTS.md:15-27`) updated; `src/pages/_strata/` (`:24`) was already wrong (routes live in `src/plugin/routes/`) | — |
@@ -847,7 +877,15 @@ Steps, in order:
      applies against the table the config names (`wrangler/src/d1/migrations/helpers.ts:109-110`)
      and creates it when it is missing (`:146-153`), so a config that named another table would
      create that one on an existing database before the pending-file check refused the release. A
-     difference fails the job with both values named.
+     difference fails the job with both values named. What the migration check compares is not a
+     literal equality of the raw and the emitted path: it is the effective database — the account
+     and the `database_id` of the `DB` binding — the effective directory and pattern that `list` and
+     `apply` will enumerate (`workers-utils/src/d1-migrations.ts:38-53`), and the actual ordered
+     list of files that enumeration yields, with their Git blob ids (`git hash-object` of the
+     installed files), which must equal the verified package inputs of steps 2 and 4 — the names and
+     blob `sha`s read at the pin; equal names and an equal pending list prove nothing about the
+     bytes being applied. That check runs before any initialization or apply, and each write
+     boundary of step 9 repeats it with its rechecks.
    - requires the independently derived effective `signIn` mode of the built configuration to match
      that set: `[OPERATOR_TOKEN]`, or exactly `[OIDC_CLIENT_SECRET, SESSION_SECRET,
      OPERATOR_TOKEN]`. `signIn` is never inferred from which secrets happen to be present, and a
@@ -1726,9 +1764,32 @@ the reviewer expects at that URL. A file with no `level:` would publish at the t
 approval is over the list and not over whatever the directory happens to contain. Warden is not in
 the list.
 
-10. **Sync acceptance.** The client prints one line per chunk — `strata-sync: <n> files: <a> applied, <u> unchanged, <c> conflicts, <e> errors` (`scripts/strata-sync.mjs:102-103`) — and one per finish round (`:138`). There is no overall N-file line, so the acceptance sums the chunk lines and compares the total with the approved inventory's file count. **The first sync requires 0 conflicts, 0 errors and 0 archived across all batches, with `finish: 0 archived, 0 remaining`.** An identical rerun may report `unchanged` instead of `applied` and must still end at 0 conflicts, 0 errors and 0 archived.
+10. **Sync acceptance.** The client prints one line per chunk —
+    `strata-sync: <n> files: <a> applied, <u> unchanged, <c> conflicts, <e> errors`
+    (`scripts/strata-sync.mjs:102-103`) — and one per finish round (`:138`), and it collects
+    `**/*.md` under the directory itself, skipping dot entries (`:37-44`). There is no overall
+    N-file line, and a count is not the proof. The acceptance compares the exact inventory the
+    client selects — the sorted path list it builds (`:46-53`), which must equal the approved
+    inventory of step 9, path for path — and, for every chunk, requires
+    `applied + unchanged = sent`, with zero conflicts and zero errors; the chunk lines are summed,
+    and the finish rounds are accounted across all of them: the archived count of each round is
+    summed, and must be 0 on the first sync, with `finish: 0 archived, 0 remaining` on the last.
+    Conflicts do not fail the client (`:105`), which is why they are read from its lines and never
+    from its exit status. An identical rerun may report `unchanged` instead of `applied` and must
+    still end at 0 conflicts, 0 errors and 0 archived. That is the proof of the first publication,
+    stated as what it is: the current-head run accepted the expected inventory with no reported
+    conflicts or errors and finished, and an authorized reader verified a sampled page's expected
+    body and clearance. A sampled read is not full verification; per-path readback is what a full
+    one would take.
 
-    Then each page is fetched at the path the sync derives, not at the file's name: `strata/index.md` → `/docs/strata`, `strata/guide/intro.md` → `/docs/strata/guide/intro`, with the file's case (`src/sync/reconcile.ts:72-78`: the extension drops and `index.md` maps to its directory). Status and body are checked at each clearance the page is meant for — anonymous for level 1, a signed-in reader per level on the signed-in branch.
+    Then each page is fetched at the path the sync derives, not at the file's name:
+    `strata/index.md` → `/docs/strata`, `strata/guide/intro.md` → `/docs/strata/guide/intro`, with
+    the file's case (`src/sync/reconcile.ts:72-78`: the extension drops and `index.md` maps to its
+    directory). Status and body are checked at each clearance the page is meant for — anonymous for
+    level 1, and on the signed-in branch a named authorized session per level, a reader the page
+    resolves itself (`src/plugin/routes/Page.astro:11-14` reads the reader and gets the page through
+    it), never the operator's bearer, which is not that reader; where clearance matters a session of
+    lower clearance is tried as well and must get the one 404.
 
 **Content.** The first `docs/` is written for the site and approved for public reading at `level: 1`
 explicitly, against the inventory above. Warden is excluded from the content inventory and from this
@@ -1753,11 +1814,11 @@ Browser or console steps: 1, 2, 3 and 4.
 The pull-request path in `strata-site` does not re-implement the product's gates and does not trust
 a tarball fixture: the caller's `site-checks` job (§1's `deploy.yml`; a required check beside
 `site / site`, §4.1 step 2) checks out Strata at the same commit as the installed package, installs
-and builds the site, and then runs the same K1 and K12 scanners against the site's source root plus
-its applicable config files — the runner `node scripts/check-site.mjs <site-dir>` that checkout
-carries, which needs the installed package and the built Worker. Runner and package are therefore
-the same commit by construction, and the runner reads the site's installed copy of the package to
-confirm it (below).
+and builds the site, and then runs the same K1 and K12 scanners against the site-owned module scope
+of §3 — the whole site tree with its named exceptions, the site's `astro.config.mjs` included — the
+runner `node scripts/check-site.mjs <site-dir>` that checkout carries, which needs the installed
+package and the built Worker. Runner and package are therefore the same commit by construction, and
+the runner reads the site's installed copy of the package to confirm it (below).
 
 The source checks are factored out of the root-only guard entry point; the example caller is not
 required to have the wiki's three optional mappings. If the job runs the existing root guard fixture
@@ -1768,7 +1829,60 @@ negatives and require them to fail.
 `scripts/check-site.mjs <site-dir>`, its contract:
 
 - **Resolution.** Reads `<site-dir>`'s installed `@nevrlabs/strata` and refuses anything but the checked-out commit — a `link:` into this checkout or a git resolution naming `strata-commit`; a registry tarball or another commit fails, so the checks cannot silently run against a different package.
-- **Guards.** Runs `scripts/guards.mjs` with `<site-dir>` as a source root — the whole site, `node_modules`, `dist`, `.astro`, `.wrangler`, `.worker-snapshot` and `public` excepted — so K1's `.astro` scan and K12's audit-write scan apply to the site's own code exactly as they apply here (§3, §9). No scan is limited to `src/**`: a page can import a module from anywhere in the site (`src/pages/x.astro` from `../../lib/db.ts`), so both cover the whole site tree, `node_modules`, `dist`, `.astro`, `.wrangler`, `.worker-snapshot` and `public` excepted, and so does the site's lint below; the runner still refuses a site whose `astro.config.mjs` sets `srcDir` — Astro lets a site name another source directory — because a page there would escape every K1 scan. The scanners are line predicates and miss an alias — `import { env as runtime } from 'cloudflare:workers'`, then `runtime.DB` — so the runner also lints the site's own scripts with the package's two K1 ESLint rules (`eslint.config.mjs:5-21`, applied at `:54-55`: `no-restricted-syntax` and `no-restricted-imports`, which see the imported name, alias or not). The site's own manifest therefore carries `eslint` and `typescript-eslint` at the package's ranges (`package.json:25,27`), because the site's scripts are `.ts`, which ESLint's default parser cannot read. Its `eslint.config.mjs` has four entries: the site's ignores, `...tseslint.configs.recommended` — which gives `.ts` files the TypeScript parser, as `eslint.config.mjs:36` does here — the root's `**/*.d.ts` exception (`eslint.config.mjs:43-48`: `@typescript-eslint/triple-slash-reference` is off, because the site's `src/env.d.ts` hands types over by a reference directive and the recommended preset reports it), and the two K1 rules over every script file of the site tree, the same six directories excepted, `no-restricted-syntax` with the package's `D1_SYNTAX` and `no-restricted-imports` with its `ENV_IMPORT` (`eslint.config.mjs:49-57`), both imported from `@nevrlabs/strata/eslint/k1`, the package's export (§3). The lint runs from the site's install — the one the `site-checks` job already makes (§1) — with the site as its working directory. Its proof is the package's own TypeScript negative: the runner passes `test/fixtures/k1-violation.ts` to that ESLint as the site path `<site-dir>/src/k1-violation.ts` and `test/fixtures/site-k1-outside.ts` as `<site-dir>/lib/db.ts` (the API's `lintText`, so the site's config applies), and every `// expect:` line of both must be reported, as `scripts/guards.mjs:47-69` requires here; the fixture gains one such line, `import { env as runtime } from 'cloudflare:workers'` tagged `// expect: no-restricted-imports`, the alias a line predicate misses. The `.astro` frontmatter scan gains a second predicate for the same rule: a frontmatter that imports from `cloudflare:workers` at all fails, alias or not — no `.astro` file of the package imports it at `65024ec` — and `test/fixtures/site-k1-alias.astro` (`import { env as runtime } from 'cloudflare:workers'`, `const db = runtime.DB`, `db[method](…)`) is its negative.
+- **Guards.** One concrete site-owned module scope is scanned, and every check below scans it: the
+  whole site tree under `<site-dir>`, with `node_modules`, `dist`, `.astro`, `.wrangler`,
+  `.worker-snapshot` and `public` excepted — the site's `astro.config.mjs` included, as the root's
+  is (`scripts/guards.mjs:24`) — never `src/**` alone, because a page can import a module from
+  anywhere in the site (`src/pages/x.astro` from `../../lib/db.ts`). The runner invokes
+  `scripts/guards.mjs` from the Strata checkout with that scope as one argument, the site directory
+  as a path relative to the guard's own working directory (`../site` in §1's `site-checks` job,
+  whose two checkouts sit side by side); the guard has no site-root mode at `65024ec` — it takes no
+  argument, walks `'src'` from its working directory (`:24`) and stats each entry relative to it
+  (`:18-22`, `statSync` at `:21`) — and S3 adds that argument. So K1's `.astro` scan and K12's
+  audit-write scan apply to the site's own code exactly as they apply here (§3, §9). A static scan
+  is a guardrail, not an import boundary: it proves what the selected paths contain, and `public`,
+  generated or excluded directories, linked or external sources and import forms the scanners cannot
+  read are not proven by it. Reviewed dependencies are a stated trust boundary — what the lockfile
+  admits is what the build runs. For reviewed site-owned server code one isolated check closes the
+  rest: after the build, the runner compares the first-party modules the server bundle actually
+  contains with the scanned scope and fails on any that lies outside it, so an ignored, generated,
+  linked or out-of-tree source never becomes a first-party server input; its fixtures are a page
+  importing a module from a gitignored directory, from a generated one, through a symlink to a file
+  outside the site and from under `public`, and each must fail it. The scanners are line predicates
+  and miss an alias — `import { env as runtime } from 'cloudflare:workers'`, then `runtime.DB` — so
+  the runner also lints the site's own scripts with the package's two K1 ESLint rules
+  (`eslint.config.mjs:5-21`, applied at `:54-55`: `no-restricted-syntax` and
+  `no-restricted-imports`, which see the imported name, alias or not), over the same scope. The
+  site's own manifest therefore carries `eslint` and `typescript-eslint` at the package's ranges
+  (`package.json:25,27`), because the site's scripts are `.ts`, which ESLint's default parser cannot
+  read. Its `eslint.config.mjs` has four entries: the site's ignores — the same six exceptions —
+  `...tseslint.configs.recommended`, which gives `.ts` files the TypeScript parser, as
+  `eslint.config.mjs:36` does here; the root's `**/*.d.ts` exception (`eslint.config.mjs:43-48`:
+  `@typescript-eslint/triple-slash-reference` is off, because the site's `src/env.d.ts` hands types
+  over by a reference directive and the recommended preset reports it); and the two K1 rules over
+  every script file of that scope, `no-restricted-syntax` with the package's `D1_SYNTAX` and
+  `no-restricted-imports` with its `ENV_IMPORT` (`eslint.config.mjs:49-57`), both imported from
+  `@nevrlabs/strata/eslint/k1`, the package's export (§3). The lint runs from the site's install —
+  the one the `site-checks` job already makes (§1) — with the site as its working directory. Its
+  proof is the package's own TypeScript negative, by ESLint's Node API: `lintText` selects the
+  configuration by the `filePath` it is given (https://eslint.org/docs/latest/integrate/nodejs-api,
+  `eslint.lintText(code, options)`), so the runner instantiates `ESLint` with the site as its `cwd`
+  and its config and passes `test/fixtures/k1-violation.ts` as the site path
+  `<site-dir>/src/k1-violation.ts` and `test/fixtures/site-k1-outside.ts` as `<site-dir>/lib/db.ts`;
+  every `// expect:` line of both must be reported with that `ruleId` at that line, as
+  `scripts/guards.mjs:47-69` requires here — a parser error, an empty result or an ignored-file
+  warning is a failure, never a pass. The existing fixture carries the `env` import and the
+  tagged-syntax cases (`test/fixtures/k1-violation.ts:1-15`); the aliased import is a separate
+  assertion: the outside fixture gains one such line,
+  `import { env as runtime } from 'cloudflare:workers'` tagged `// expect: no-restricted-imports`,
+  the alias a line predicate misses. The `.astro` frontmatter scan gains a second predicate for the
+  same rule: a frontmatter that imports from `cloudflare:workers` at all fails, alias or not — no
+  `.astro` file of the package imports it at `65024ec` — and `test/fixtures/site-k1-alias.astro`
+  (`import { env as runtime } from 'cloudflare:workers'`, `const db = runtime.DB`, `db[method](…)`)
+  is its negative. The runner refuses, before it runs the smoke, a site whose effective source root
+  is not `<root>/src` — the site contract fixes it there — including an out-of-tree or excluded
+  root; the setting is read as Astro resolved it, never inferred from a substring of
+  `astro.config.mjs`.
 - **CSP.** Runs `scripts/csp-hashes.mjs` on the rendered pages against the header the built Worker sends. The script gains one explicit allowance: a page declared scriptless on the command line passes with no inline script, because a landing page may legitimately have none. Every page expected to carry a script keeps the non-vacuity failure it has today (`scripts/csp-hashes.mjs:21-27`), which is what Starlight's own pages need.
 - **Database and request smoke.** Applies the package's migrations to a local D1, boots the built
   Worker through `astro preview` against it, and makes one request per critical path: `/` (200 on a
@@ -1779,10 +1893,13 @@ negatives and require them to fail.
   route list of the mode under test.
 - **State.** It writes only under the site's gitignored directories, and the adapter's
   `persistState` and every local Wrangler operation point at one unique state path taken from an
-  environment variable, so two runs never share a database and neither falls back to a default
-  shared one. A signed-in fixture config, if that mode is tested, is staged under a marked name
-  and always removed. It exits non-zero on the first failed check and prints the failing check's
-  name.
+  environment variable: the runner exports `STRATA_LOCAL_STATE` to that path before the preview
+  starts — as A1's `run` does (`docs/design.md:285,322` at the pin) — passes that same path to every
+  Wrangler `--persist-to`, the migrations and the seed's D1 and R2 commands included, and the canary
+  asserts the configured state (§5.1's canary: the preview serves the rows the seed wrote to that
+  path and nothing else), so two runs never share a database and neither falls back to a default
+  shared one. A signed-in fixture config, if that mode is tested, is staged under a marked name and
+  always removed. It exits non-zero on the first failed check and prints the failing check's name.
 
 **The canary is separate and comes first.** Before any production trigger is added, the S5 author
 and the operator prove a fresh, disposable, git-installed site end to end: the same deploy and
@@ -1892,7 +2009,7 @@ Constraint: **Markdown is the stored form and the interchange with git.** The sy
 
 | ID | After this work |
 |---|---|
-| K1 | Unchanged rule. S1 moves the middleware to `src/plugin/middleware.ts` and the lint exception that lets it import `env` moves with it (`eslint.config.mjs:68`). S3 widens lint to site code (`eslint.config.mjs:52`) and the guard's path predicate (`scripts/guards.mjs:72-73`) to `sites/*/src`, with an injected negative fixture at a site path (§3). |
+| K1 | Unchanged rule. S1 moves the middleware to `src/plugin/middleware.ts` and the lint exception that lets it import `env` moves with it (`eslint.config.mjs:68`). S3 widens lint to site code (`eslint.config.mjs:52`) and the guard's path predicate (`scripts/guards.mjs:72-73`) to the whole site tree with its six named exceptions (§3, §5.1), with negative fixtures at site paths (§3). |
 | K2 | Unchanged for pages. `/` is the redirect endpoint or the site's landing page (§6). With `signIn: false` every route §5 lists as off is not injected and answers the one 404 body, byte-identical to an unmatched path, every route §5 lists as on answers as today, and the `SocialIcons` override renders no Sign in or Sign out control (J). Smoke runs from `sites/wiki`. The landing page renders no D1 content. |
 | K3 | Unchanged. |
 | K4 | Unchanged for stored pages. A site's own `.astro` pages are code the site owner writes, reviewed in their repository. |
@@ -1903,7 +2020,7 @@ Constraint: **Markdown is the stored form and the interchange with git.** The sy
 | K9 | Unchanged. |
 | K10 | Unchanged: the attachment route sets its own headers on every attachment (`src/plugin/routes/files.ts:28-39`); `public/_headers` is not part of K10. |
 | K11 | Unchanged. |
-| K12 | Unchanged rule. S3 widens the guard's scan to `sites/*/src` and its extension filter (`scripts/guards.mjs:39`) to every script extension, with a negative fixture at a site path (§3). |
+| K12 | Unchanged rule. S3 widens the guard's scan to the whole site tree with its six named exceptions and its extension filter (`scripts/guards.mjs:39`) to every script extension, with a negative fixture at a site path (§3). |
 | K13 | Unchanged. |
 | K14 | Unchanged. |
 | K15 | Unchanged in code. `OPERATOR_TOKEN` lives per site, in that site's `production` environment and its Worker; `secrets.required` lists it in both Q3 branches, so a deploy without it fails at §4 step 7. |
@@ -1938,7 +2055,8 @@ lands alone. The wiki's domain, Worker name, D1 database and R2 bucket stay the 
 
 **What S3 lands on.** S3 comes after A1, A2 and A5 and keeps what they add: A1's `prepare`, `run`
 and `clean` steps of the smoke, its marked-file cleanup and the `--persist-to` on every D1 and R2
-operation and on the preview (§12.11, the A1 row), A2's K12 scan of the publication table and A5's whole-file `INSERT INTO audit` guard (A2 and A5 rows), and every existing smoke assertion. It also
+operation and on the preview (§12.11, the A1 row), A2's K12 scan of the publication table and A5's
+whole-file `INSERT INTO audit` guard (A2 and A5 rows), and every existing smoke assertion. It also
 requires A2's **deployed** ledger, evidenced by A2's own run receipt rather than by A2's merge:
 `0009` and `0010` are applied on the live database, the receipt shows the deploy that applied them,
 and the ledger it was applied to is the exact frozen ordered one step 9 reads. Its pull request runs
