@@ -346,11 +346,18 @@ sent: a request of a job that ended — one that timed out or was cancelled afte
 still write after a newer run has published; a delayed push or finish can replace body or clearance
 from a newer run, or archive pages it added — the archive is decided by page, source and origin path
 and not by revision (`src/store/sync.ts:212-226`), and the empty-source guard stops only a total
-archive. No elapsed-time bound or request-order fence is established, and the next push is not a
-guarantee of repair. After known outstanding work settles, a successful current-head rerun with the
-inventory and reader readback is recovery evidence, not a fence. The owner's acceptance of this
-residual is recorded before the first production source is created, or that source is left off (§5
-step 9, §11 Q-R).
+archive. Nor is a failed current-head run harmless: it can publish some chunks and stop before its
+finish rounds, which archive the pages the reviewed revision removed
+(`scripts/strata-sync.mjs:124-141`, `src/plugin/routes/push.ts:191-254`), so such a page stays
+readable at its old clearance until a later current-head run completes. No elapsed-time bound or
+request-order fence is established, and the next push is not a guarantee of repair. After known
+outstanding work settles, a successful current-head rerun with the inventory and reader readback is
+recovery evidence, not a fence. A sync that failed or was cancelled is therefore re-run from the
+current head before anything else is published, and the rerun's own success line is not the proof:
+the finish rounds and the reader readback of §5 item 10 are repeated for it, and a page the
+inventory no longer lists is withdrawn by hand where the rerun does not archive it. The owner's
+acceptance of this residual is recorded before the first production source is created, or that
+source is left off (§5 step 9, §11 Q-R).
 
 A new source opts in and needs nothing more. Its token is installed in a `main`-restricted
 environment whose rule is read back first, its caller passes `main-head-only: true` beside
@@ -1580,19 +1587,24 @@ by §4.4.
 ### 4.4 Rollback
 
   - **Before a risky deploy** (S3, and a site's first deploy after a package update) the operator
-    records what serves at 100 percent, with the receipt fields of §4 step 11: the exact version,
-    deployment and tag, the Worker name, the effective account, the D1 ID and the attachment bucket
-    with its jurisdiction, the site and package full SHAs, and the config path and account the
-    rollback command will need, plus a retrievable clean config reference. The version id is the
-    rollback target. Competing deploys and re-runs are frozen for the window: `STRATA_DEPLOY_FREEZE`
-    is set, so step 2 refuses every deploy arm, and no manual dispatch or re-run is started either.
-    The freeze stops what has not started; a deploy that passed the gate before it was set runs on.
-    The hold is a different thing: it is the writer hold of §4.1 step 9, taken before any read and
-    by its one wording — the reservation with every authorized approver and account-token writer,
-    the other waiting writers denied or cancelled, and the drain — and kept until the rollback's
-    verification ends. The window allows three writers and no others, each recorded when it is
-    admitted: the release's own dispatch, its named job by run id and attempt, which ran before the
-    freeze was set; path (b)'s reviewed revert, as one fresh dispatch of the verified head after
+    records what serves at 100 percent — after the drain below and before the recorded dispatch is
+    approved — with the receipt fields of §4 step 11: the exact version, deployment and tag, the
+    Worker name, the effective account, the D1 ID and the attachment bucket with its jurisdiction,
+    the site and package full SHAs, and the config path and account the rollback command will need,
+    plus a retrievable clean config reference. The version id is the rollback target. Competing
+    deploys and re-runs are frozen for the window: `STRATA_DEPLOY_FREEZE` is set, so step 2 refuses
+    every deploy arm, and no manual dispatch or re-run is started either. The freeze stops what has
+    not started; a deploy that passed the gate before it was set runs on. The hold is a different
+    thing: it is the writer hold of §4.1 step 9, taken before any read and by its one wording — the
+    reservation with every authorized approver and account-token writer, the other waiting writers
+    denied or cancelled, and the drain — and kept until the rollback's verification ends. The window
+    allows three writers and no others, each recorded when it is admitted: the release's own
+    dispatch, its named job by run id and attempt, which was started before the freeze was set and
+    waits for the environment's approval while the window is taken, and is approved only after the
+    baseline is recorded — a dispatch that has already passed that approval, or whose deploy has
+    started, is not one this capture can protect: its rollback target is the serving version its own
+    step 9 recorded before its first write, the operator's read must equal that id, and a difference
+    stops the window; path (b)'s reviewed revert, as one fresh dispatch of the verified head after
     only the freeze is lifted for it, its run, job and attempt recorded and checked before the
     approval; and path (a)'s rollback, the named operator action. Every other push or dispatch
     admission is blocked through the reservation. Whoever holds an account token deploys nothing in
@@ -1605,36 +1617,41 @@ by §4.4.
     reviewer may approve it, so each one is cancelled first, `gh run cancel <run id> -R <site
     repo>`, or its deployment review rejected; a deployment of `production` waiting for approval,
     read through the pending-deployment read, is treated the same. Only when all of it is quiet is
-    the baseline recorded, and the same census comes before path (a), so that no writer is approved
-    or in flight between a drain and the capture, because a separately approved production job could
+    the baseline recorded, and only then is the recorded dispatch approved — the baseline first, the
+    dispatch second — and the same census comes before path (a), so that no writer is approved or in
+    flight between a drain and the capture, because a separately approved production job could
     otherwise replace the recorded baseline or supersede the restored version after its readback.
 - **Recovery path (a): an operator's version rollback.** `wrangler rollback <version-id> --name
   <worker> --config <config> --message "…"`, with the account in `CLOUDFLARE_ACCOUNT_ID`, run from
   the site's directory by a person, outside the workflow, as the named operator action of the writer
-  hold's window — the one account-token write it allows — using the version id the run receipt
-  records (§4 step 11) and only after the ledger and data check of step 9 (F): a rollback restores
-  code, and the older code must be able to read and write the ledger as it stands. The target must
-  also be of the site's current mode and path: a version from before a completed public-only
-  transition signs in with bindings that no longer exist, and a version from before a completed pull
-  retirement expects the cron and the App secrets that retirement removed, so neither is one (§5,
-  §10) — even if Cloudflare accepts the switch. Returning to pull is a reviewed restoration, not a
-  rollback: a change that re-establishes the trigger and the credentials, merges through the gate,
-  and whose first pull run is verified. The receipt's separate operator record is then annotated
-  with the rollback and its own readback. Never the form without an id: Wrangler then skips the
-  current deployment and takes the newest older deployment with a version at 100 percent
-  (`wrangler@4.172.1 wrangler/src/versions/rollback/index.ts:170-196`), which can be a secret-only
-  deployment or another intervening one rather than the recorded baseline. Never a historical id
-  from a document as the default target. - **Recovery path (b): a reviewed revert pull request**,
-  merged through the same gate. There is no other path: the called workflow has no input that
-  selects a commit, a dispatch takes the tip of the ref it selects, a re-run keeps its original
-  commit and inputs, and a re-run is therefore never a recovery. The revert merges while the writer
-  hold of §4.1 step 9 stays in force; once it is the exact verified head of `main`, the operator
-  lifts only the freeze, for one recorded run id and attempt, keeps the hold until that dispatch's
-  readback, and so uses a fresh dispatch. A revert dispatch that fails its checks re-freezes and
-  re-drains under the same contract before any authorized rollback of path (a); an unverified
-  rollback stops with the hold intact. A re-run keeps its original commit and ref; whether it
-  re-reads a changed variable is not stated by the documentation, so the procedure never relies on
-  one: use a fresh dispatch.
+  hold's window — the one account-token write it allows — using the version id recorded as the
+  baseline before the deploy — the operator's capture of the paragraph above, or, where no window
+  was taken, the serving version id the run's own step 9 recorded before its first write — never an
+  id taken from the receipt of the release being rolled back, whose step 11 names the version that
+  release deployed, and the same target when that release has no receipt because its run ended
+  before step 11; and only after the ledger and data check of step 9 (F): a rollback restores code,
+  and the older code must be able to read and write the ledger as it stands. The target must also be
+  of the site's current mode and path: a version from before a completed public-only transition
+  signs in with bindings that no longer exist, and a version from before a completed pull retirement
+  expects the cron and the App secrets that retirement removed, so neither is one (§5, §10) — even
+  if Cloudflare accepts the switch. Returning to pull is a reviewed restoration, not a rollback: a
+  change that re-establishes the trigger and the credentials, merges through the gate, and whose
+  first pull run is verified. The receipt's separate operator record is then annotated with the
+  rollback and its own readback. Never the form without an id: Wrangler then skips the current
+  deployment and takes the newest older deployment with a version at 100 percent (`wrangler@4.172.1
+  wrangler/src/versions/rollback/index.ts:170-196`), which can be a secret-only deployment or
+  another intervening one rather than the recorded baseline. Never a historical id from a document
+  as the default target.
+- **Recovery path (b): a reviewed revert pull request**, merged through the same gate. There is no
+  other path: the called workflow has no input that selects a commit, a dispatch takes the tip of
+  the ref it selects, a re-run keeps its original commit and inputs, and a re-run is therefore never
+  a recovery. The revert merges while the writer hold of §4.1 step 9 stays in force; once it is the
+  exact verified head of `main`, the operator lifts only the freeze, for one recorded run id and
+  attempt, keeps the hold until that dispatch's readback, and so uses a fresh dispatch. A revert
+  dispatch that fails its checks re-freezes and re-drains under the same contract before any
+  authorized rollback of path (a); an unverified rollback stops with the hold intact. A re-run keeps
+  its original commit and ref; whether it re-reads a changed variable is not stated by the
+  documentation, so the procedure never relies on one: use a fresh dispatch.
 - **A rollback that fails, or whose verification fails, is a stop, not a retry.** The repository
   stays frozen and held: neither the rollback command's exit status nor a terminal run status
   releases the hold, only the restored serving read of §4.3 does, or the owner's named recovery
@@ -1928,16 +1945,20 @@ repeat is the one place a `200` is accepted, and only with `rotated: true` and t
 just read back as revoked: the route answers `200` for a rotation and `201` for a new source
 (`src/plugin/routes/sync-sources.ts:51`), and the store returns that id and that flag with the token
 (`src/store/sync.ts:298,357`); the source keeps its id, so no second row is created. On this repeat
-a `201`, a `200` without both, any other status or an ambiguous body stops here, as above. The
-returned token goes straight into `gh secret set STRATA_SYNC_TOKEN --env sync -R
-NevrLabs/strata-site`, and `STRATA_URL` = `https://strata.nevrlabs.com` the same way. The token is
-not a repository secret: any workflow that a same-repository pull request runs can read one of those
-before its merge, and the push endpoint authenticates the token, not the reviewed merge. It is the
-`sync` environment's, restricted to `main` by its deployment branches rule: an open or
-re-synchronised pull request runs from `refs/pull/<n>/merge` and does not match it, and a pull
-request's merged event runs from the base branch, after its merge. The environment and that rule are
-created and read back before either value is placed in it, because an environment that does not
-exist yet is created without protection rules when a workflow first names it
+a `201`, a `200` without both, any other status or an ambiguous body stops here, as above. A repeat
+whose answer is lost is the same state once more — the source is live and its token reached nobody —
+and the same steps recover it: the list is read, that live row is revoked and read back as revoked,
+and the `POST` is made again; a list that does not show the expected row, live or revoked, stops
+here, and nothing is installed before a `200` with both was received. The returned token goes
+straight into `gh secret set STRATA_SYNC_TOKEN --env sync -R NevrLabs/strata-site`, and `STRATA_URL`
+= `https://strata.nevrlabs.com` the same way. The token is not a repository secret: any workflow
+that a same-repository pull request runs can read one of those before its merge, and the push
+endpoint authenticates the token, not the reviewed merge. It is the `sync` environment's, restricted
+to `main` by its deployment branches rule: an open or re-synchronised pull request runs from
+`refs/pull/<n>/merge` and does not match it, and a pull request's merged event runs from the base
+branch, after its merge. The environment and that rule are created and read back before either value
+is placed in it, because an environment that does not exist yet is created without protection rules
+when a workflow first names it
 (https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments),
 and no repository or organization secret of either name may exist beside it. The product's
 `sync.yml` gains an `environment` input for it (§3), and the caller passes `environment: sync`. It
