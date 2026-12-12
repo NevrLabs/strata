@@ -2089,11 +2089,18 @@ another status or ambiguity stops before any value is installed, and the source 
 second row is created. A repeat whose answer is lost is the same state once more and opens a new
 record with the same steps — attribute the live row, revoke it, read it back as revoked, repeat —
 and a list that does not show the expected row, live or revoked, stops here: nothing is installed
-before a `200` with both was received. A revoke whose answer is lost is not retried blind: the list
-is read, a row still live is revoked again, and a row already revoked is left as it is. A revoke
-request that outlived its client can still land after the repeat and clear the replacement token's
-hash — its statement checks only that a hash exists (`src/store/sync.ts:396`) — so a returned token
-is proved before it is installed: `POST /_strata/sync/push` with a non-JSON body answers `400` for a
+before a `200` with both was received. A revoke whose answer is lost is not retried blind, and the
+repeat does not follow it at once: a revoke request that outlived its client can land after the
+repeat and clear the replacement token's hash — its statement checks only that a hash exists
+(`src/store/sync.ts:396`) — so after a lost answer the list is read again at least fifteen minutes
+after that request, a row still live is revoked again and the wait starts over, and the repeat is
+made only on a read that shows the row revoked. Fifteen minutes is the bound §10 already waits, the
+longest a scheduled invocation may run on the Workers Paid plan
+(https://developers.cloudflare.com/workers/platform/limits/, wall time); a revoke is a request, not
+a scheduled invocation, so here the number is a margin the design chooses and the list read is the
+evidence. A revoke that answered `200` needs no wait: the route answers only after the statement has
+run (`src/plugin/routes/sync-sources.ts:65-69`, `src/store/sync.ts:389-398`). A returned token is
+proved before it is installed: `POST /_strata/sync/push` with a non-JSON body answers `400` for a
 live token (`src/plugin/routes/push.ts:61-66`) and `404` for a dead one (`:48-50`), and the first
 sync after the recovery is read as that proof. A token that proves dead fails closed — nothing is
 published with it — and is the same state once more, recovered by the same steps; it is inside the
@@ -2816,10 +2823,11 @@ operator asks for a new decision. §11 carries this question with its default.
    event if this has not been explicitly approved (§10).
 10. **Q-R.** Q-R asks whether the owner accepts older bodies or clearance replacing newer ones,
 newer pages being withdrawn, removed pages remaining readable after a failed finish, and delayed
-work republishing a withdrawn page. There is no time bound or fence; a verified current-head
-recovery after known outstanding work settles is evidence, not a guarantee. Recommend accepting
-only by an explicit recorded owner decision before the first production `POST`; refusal or silence
-leaves the source off.
+work republishing a withdrawn page, and a revoke that outlives the margin §5 step 9 waits and clears
+a replacement token. There is no time bound or fence; a verified current-head recovery after known
+outstanding work settles is evidence, not a guarantee. Recommend accepting only by an explicit
+recorded owner decision before the first production `POST`; refusal or silence leaves the source
+off.
 
 The editor (§8) and the landing mockup (§1, S5) are the owner's too; each has its own lane.
 
