@@ -369,7 +369,7 @@ paths list and is answered `400` (`src/plugin/routes/push.ts:205-209`), the clie
 failure and exits non-zero (`scripts/strata-sync.mjs:6,130-141`), and no finish proof exists.
 There is no supported way to archive those pages by hand either: `archivePage` answers `409 this
 page is synced from git and read-only in Strata` for a repo-owned page (`src/store/write.ts:368`,
-its guard at `:354-358`), reached by `POST /_strata/edit/write/<path>` with `action: 'archive'`
+the rule stated at `:354-358`), reached by `POST /_strata/edit/write/<path>` with `action: 'archive'`
 (`src/plugin/routes/edit-write.ts:81-83`), and this public-only design does not inject the editor
 route at all (§5). The only supported withdrawal of a repo-owned page is a sync's finish round:
 `archiveRepoPages` (`src/store/sync.ts:212-226`), driven by the paths list of a non-empty sync
