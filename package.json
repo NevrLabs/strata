@@ -1,8 +1,24 @@
 {
-  "name": "strata-wiki",
+  "name": "@nevrlabs/strata",
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@10.34.10",
+  "exports": {
+    ".": { "types": "./src/plugin/index.d.ts", "default": "./src/plugin/index.js" },
+    "./worker": "./src/push-worker.ts",
+    "./worker/pull": "./src/worker.ts",
+    "./components/*": "./src/components/*",
+    "./env": { "types": "./src/env.d.ts" },
+    "./eslint/k1": "./eslint.k1.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": ["src", "migrations", "scripts/csp-hashes.mjs", "scripts/deploy-preflight.mjs", "eslint.k1.mjs"],
+  "peerDependencies": {
+    "astro": "^7.4.14",
+    "@astrojs/starlight": "^0.43.2",
+    "@astrojs/cloudflare": "^14.4.10"
+  },
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",

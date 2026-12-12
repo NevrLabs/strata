@@ -90,6 +90,30 @@ for (const [, name] of deploy.matchAll(/secrets\.(GITHUB_(?!TOKEN\b)\w+)/g)) {
   fail(`deploy: GitHub rejects the secret name ${name}; use STRATA_GH_*`);
 }
 
+/* 6. A hand-written declaration describes the module it sits beside (S1 §2.8):
+ * its exported value names must equal the file's, so a rename cannot leave the
+ * `types` condition describing an API the package no longer has. */
+const DECLARATION = 'src/plugin/index.d.ts';
+try {
+  const declared = new Set(
+    [...readFileSync(DECLARATION, 'utf8').matchAll(/^export (?:declare )?(?:function|const|class|let|var|enum) ([A-Za-z0-9_$]+)/gm)].map(
+      (match) => match[1],
+    ),
+  );
+  const actual = Object.keys(await import('../src/plugin/index.js'));
+  const undocumented = actual.filter((name) => !declared.has(name));
+  const undeclaredAtRuntime = [...declared].filter((name) => !actual.includes(name));
+  if (undocumented.length > 0 || undeclaredAtRuntime.length > 0) {
+    fail(
+      `types: ${DECLARATION} and src/plugin/index.js disagree ` +
+        `(the module exports ${undocumented.join(', ') || 'nothing'} that the declaration does not; ` +
+        `the declaration names ${undeclaredAtRuntime.join(', ') || 'nothing'} the module does not export)`,
+    );
+  }
+} catch (error) {
+  fail(`types: ${DECLARATION} is missing or unreadable, or the module does not load: ${error.message}`);
+}
+
 /* Report: a guard that cannot fail proves nothing. */
 if (failures.length > 0) {
   for (const message of failures) console.error(message);
