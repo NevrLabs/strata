@@ -111,7 +111,7 @@ function declarationProblems(text, actual) {
   for (const statement of file.statements) {
     if (ts.isExportDeclaration(statement)) {
       // `export { a, b as c }` exports c; a star export names nothing this file can list.
-      if (statement.exportClause && ts.isNamedImports(statement.exportClause)) {
+      if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
         for (const element of statement.exportClause.elements) declared.push(element.name.text);
       } else unread(statement);
     } else if (ts.isExportAssignment(statement)) {
@@ -143,9 +143,10 @@ function declarationProblems(text, actual) {
 
 try {
   const actual = Object.keys(await import('../src/plugin/index.js'));
+  // Each negative must be refused for the reason named, not because its text is echoed back.
   const negatives = [
-    ['an exported alias', 'export declare function strata(): void;\nexport { strata as extra };\n', 'extra'],
-    ['a second declarator on one line', 'export declare const strata: () => void, extra: () => void;\n', 'extra'],
+    ['an exported alias', 'export declare function strata(): void;\nexport { strata as extra };\n', 'the declaration names extra the module does not export'],
+    ['a second declarator on one line', 'export declare const strata: () => void, extra: () => void;\n', 'the declaration names extra the module does not export'],
     ['a star export', 'export * from "./other";\n', 'cannot read'],
   ];
   for (const [what, text, expected] of negatives) {

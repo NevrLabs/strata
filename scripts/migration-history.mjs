@@ -351,14 +351,15 @@ function fixtures() {
     const problems = check(repo, 'main', 'candidate');
     const refusal = problems.find((problem) => problem.includes(expected));
     if (refusal && contrast) {
-      // The fixture is about which commit is the head: the other one must still pass.
-      if (check(repo, 'main', contrast).some((problem) => problem.includes(expected))) {
-        console.log(`- ❌ ${name}: \`${contrast}\` is refused as well, so the fixture no longer shows why the tip is the head`);
+      // The fixture is about which commit is the head: the other one must pass outright.
+      const stale = check(repo, 'main', contrast);
+      if (stale.length) {
+        console.log(`- ❌ ${name}: \`${contrast}\` is refused as well (${stale.join('; ')}), so the fixture no longer shows why the tip is the head`);
         failed = true;
         continue;
       }
     }
-    if (refusal) console.log(`- ✅ ${name}: refused — ${refusal}${contrast ? ` (\`${contrast}\`, the merge with the old base, is not)` : ''}`);
+    if (refusal) console.log(`- ✅ ${name}: refused — ${refusal}${contrast ? ` (\`${contrast}\`, the merge with the old base, passes)` : ''}`);
     else {
       console.log(`- ❌ ${name}: NOT refused (got ${problems.length === 0 ? 'a pass' : problems.join('; ')})`);
       failed = true;

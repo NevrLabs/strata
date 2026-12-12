@@ -40,16 +40,20 @@ const [header = '', ...files] = process.argv.slice(2);
 if (header === '--selftest') {
   const page = '<script>console.log(1)</script>';
   const hash = hashOf('console.log(1)');
+  const lookalike = `script-src-elem 'none'; script-src 'self' ${hash}`;
   const cases = [
+    ['a lookalike directive alone', `script-src-elem 'self' ${hash}`, page],
     ['an inline script whose hash is outside script-src', `default-src 'self' ${hash}; script-src 'self'`, page],
     ["'unsafe-inline' in script-src", "script-src 'self' 'unsafe-inline'", page],
     ['no script-src directive', "default-src 'self'", page],
     ['a page without an inline script', `script-src 'self' ${hash}`, '<p>no script</p>'],
   ];
-  const own = problems(`script-src 'self' ${hash}`, page);
-  if (own.length) {
-    console.error('❌ a named inline script is refused:', own);
-    process.exit(1);
+  for (const good of [`script-src 'self' ${hash}`, lookalike]) {
+    const own = problems(good, page);
+    if (own.length) {
+      console.error('❌ a named inline script is refused:', own);
+      process.exit(1);
+    }
   }
   let failed = false;
   for (const [name, bad, html] of cases) {

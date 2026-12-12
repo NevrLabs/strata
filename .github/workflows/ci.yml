@@ -184,10 +184,11 @@ jobs:
             echo "::error::$url answered $code"
             exit 1
           fi
-          # One complete, successful transfer is the evidence. A poll that ended
-          # mid-transfer kept its 200 and is not.
-          curl --silent --show-error --fail --output page.html --dump-header page.hdr "$url"
-          head -1 page.hdr | tr -d '\r' | grep -q ' 200'
+          # One complete, successful transfer is the evidence, its status read
+          # from curl and curl's exit status kept. A poll that ended mid-transfer
+          # kept its 200 and is not; a redirect is not a 200.
+          code=$(curl --silent --show-error --fail --output page.html --dump-header page.hdr -w '%{http_code}' "$url")
+          [ "$code" = 200 ]
           # The page is the seeded one: the whole sentence, not a phrase another page could carry.
           sentence='by Strata and rendered through Starlight'
           grep -q "$sentence" page.html
@@ -204,8 +205,8 @@ jobs:
           node node_modules/@nevrlabs/strata/scripts/csp-hashes.mjs --selftest
           node node_modules/@nevrlabs/strata/scripts/csp-hashes.mjs "$header" page.html
           # Control: a page that is not the seed has the same headers and not the sentence.
-          curl --silent --show-error --output missing.html --dump-header missing.hdr "${url}nothing-here"
-          head -1 missing.hdr | tr -d '\r' | grep -q ' 404'
+          code=$(curl --silent --show-error --output missing.html --dump-header missing.hdr -w '%{http_code}' "${url}nothing-here")
+          [ "$code" = 404 ]
           if grep -q "$sentence" missing.html; then
             echo "::error::a missing page carries the seed sentence"
             exit 1
