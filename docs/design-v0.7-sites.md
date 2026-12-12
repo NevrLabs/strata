@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8af, answer the automated reviewer's passes on `8ca8f6f`
-through `ebfb920`.
+TypeScript. The fix rounds after it, 8b to 8ag, answer the automated reviewer's passes on `8ca8f6f`
+through `47d1f27`.
 
 ## 0. Where each decision comes from
 
@@ -205,7 +205,7 @@ on:
   pull_request:
   push: { branches: [main] }
   workflow_dispatch:
-permissions: { contents: read, pull-requests: read, actions: read }
+permissions: { contents: read, pull-requests: read, actions: read, deployments: read }
 jobs:
   site:
     uses: NevrLabs/strata/.github/workflows/site-deploy.yml@<S>
@@ -297,11 +297,18 @@ one publishes `main`'s head only. So a caller takes this pin only with a trigger
 one that syncs from another ref keeps the previous pin until its trigger moves, because with this
 one its syncs end before the first write and the served copy stays as it was. And before a source
 moves, the new pin is made to publish once from `main`'s head with the source's own token, and what
-it published is read back against that head (§12.1). Secrets are named, never `inherit`: the called
-deploy workflow sees only these, not the sync token. A caller's `deploy: true` is a request; the
-called workflow decides (§4). In the wiki's caller, the `site-checks` job runs the full wiki CI path
-(§3) under that name, so the two repositories register one producer of each required context, not
-two.
+it published is read back against that head (§12.1). The readback is not the move: the old pin's
+authority to publish is ended in the same change, or the source is not moved. The old workflow has
+no head check and its caller holds the source's token, so an attempt of it that starts after the
+readback can still publish an older body or clearance, which a corrective sync can replace but not
+undisclose. So no run of the old caller is left in a nonterminal state, read across its revisions as
+§4.4 reads a workflow file, and the source's token is revoked and re-issued on the server: `DELETE
+/_strata/admin/sync-sources/<id>`, then the `POST` of step 9 with the same name and prefix, which
+keeps the id and answers `rotated` (`src/plugin/routes/sync-sources.ts:49-55`, `:65-69`); the new
+value goes to the `sync` environment alone. Secrets are named, never `inherit`: the called deploy
+workflow sees only these, not the sync token. A caller's `deploy: true` is a request; the called
+workflow decides (§4). In the wiki's caller, the `site-checks` job runs the full wiki CI path (§3)
+under that name, so the two repositories register one producer of each required context, not two.
 
 **A new site is push-only.** Its Worker entry has no `scheduled` handler (§2.5), its Wrangler config has no `triggers`, and it holds no GitHub App credential. Push needs none of them (O8). Pull sync is a compatibility path of the existing wiki alone (§10, S3).
 
@@ -518,7 +525,7 @@ Paths: the repository root is `./`; the wiki site, if Q-W keeps it here, is `sit
 | `src/content.config.ts`, `src/content/docs/.gitkeep`, `public/_headers` | `sites/wiki/src/…`, `sites/wiki/public/_headers` | — |
 | new `sites/wiki/src/env.d.ts`, `sites/wiki/tsconfig.json` | the two references of §1; the tsconfig of §1 as it stands — it includes the wiki's own sources and its generated `.astro/types.d.ts` only (§2.8). The package's `.ts`, `.js` and `.astro` sources and the tests stay the root project's; including them here would have made one check stand in for the other | `astro check` in `sites/wiki` (below), and separately the root `pnpm check` |
 | new `sites/wiki/package.json` | `"@nevrlabs/strata": "workspace:*"`, the three peers, `wrangler`, `@astrojs/check`, `typescript`; scripts `dev`, `build`, `check`, `types` | — |
-| `.github/workflows/deploy.yml` | the wiki's caller: `uses: ./.github/workflows/site-deploy.yml`, `site: sites/wiki`, `strata-commit: ${{ github.sha }}`, `deploy` from the named facts, `migrate: false` (§2.6 rule 5), the three required names — their values from the repository's `production` environment (§4.1) — and the three `STRATA_GH_*` by name; with `permissions: { contents: read, pull-requests: read }`, and a pull-request-only `site-checks` job running the wiki's full CI path under that name (B). A local reference runs "from the same commit as the caller" (https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows), which is not a reason to deploy: the caller passes `deploy: true` explicitly and the called workflow still gates it (§4.1) | guard 5 (`scripts/guards.mjs:85-91`) reads `deploy.yml` and requires the three `STRATA_GH_*` mappings now; S3 extends it to verify both the caller mappings and the callee's named translation, and Q-P retires the expectation with the feature |
+| `.github/workflows/deploy.yml` | the wiki's caller: `uses: ./.github/workflows/site-deploy.yml`, `site: sites/wiki`, `strata-commit: ${{ github.sha }}`, `deploy` from the named facts, `migrate: false` (§2.6 rule 5), the three required names — their values from the repository's `production` environment (§4.1) — and the three `STRATA_GH_*` by name; with `permissions: { contents: read, pull-requests: read, actions: read, deployments: read }`, the four the called workflow states, since a called workflow can only narrow its caller's grant and a caller that grants fewer blocks its own deploy, and a pull-request-only `site-checks` job running the wiki's full CI path under that name (B). A local reference runs "from the same commit as the caller" (https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows), which is not a reason to deploy: the caller passes `deploy: true` explicitly and the called workflow still gates it (§4.1) | guard 5 (`scripts/guards.mjs:85-91`) reads `deploy.yml` and requires the three `STRATA_GH_*` mappings now; S3 extends it to verify both the caller mappings and the callee's named translation, and Q-P retires the expectation with the feature |
 | new `.github/workflows/site-deploy.yml` | §4 | — |
 | `.github/workflows/sync.yml` | gains an optional `environment` input (string, default empty); its job sets `environment: ${{ inputs.environment }}`. A caller that passes nothing must be unaffected — U11, proved by a disposable probe before S3 ships it (§12.1). Its publishing job also gains, as its first step and on every attempt, the head check of §2.1: the caller's `main` head must equal `github.sha`, or the job ends before its first write. A caller takes the pin only with a trigger on `main`'s head, and a source moves only after the pin has published once from that head and it was read back (§5) | the example site's sync token sits behind a `main`-restricted environment (§5 step 9): a repository secret is readable by any same-repository pull-request run |
 | `.github/workflows/ci.yml` | below, and the rule 1 check (§2.6): a pull request whose diff against its merge base edits, renames or deletes a file under `migrations/` fails | — |
@@ -566,7 +573,7 @@ on:
       STRATA_GH_APP_ID: { required: false }       # the wiki's pull compatibility path only
       STRATA_GH_APP_PRIVATE_KEY: { required: false }
       STRATA_GH_INSTALLATION_ID: { required: false }
-permissions: { contents: read, pull-requests: read, actions: read }   # the gate's two reads (step 2) and step 9's run read; a called workflow can only narrow the caller's grant
+permissions: { contents: read, pull-requests: read, actions: read, deployments: read }   # the gate's two reads (step 2), step 9's run read and its deployment read; a called workflow can only narrow the caller's grant
 jobs:
   site:
     runs-on: ubuntu-latest
@@ -668,8 +675,11 @@ Steps, in order:
      not bypass lists (https://docs.github.com/en/rest/repos/rules, "Get rules for a branch"); it
      needs Metadata (read), which the run token has. `contents: read` is for checkout and the
      commit/tree reads; `pull-requests: read` is for the association and review lookup; `actions:
-     read` is for step 9's read of a commit's runs, the handoff's `gh api`; both deploy callers
-     state all three scopes (§1).
+     read` is for step 9's reads of runs, the handoff's `gh api` too; `deployments: read` is for its
+     read of `production`'s deployments, which the REST reference puts under the Deployments
+     permission (https://docs.github.com/en/rest/deployments/deployments, "List deployments"); both
+     deploy callers state all four scopes (§1), because a called workflow can only narrow what its
+     caller granted, and a caller that grants fewer blocks its own deploy.
    - The two contexts must be the ones the GitHub Actions integration actually records, not merely
      names in a rule. The example caller produces `site / site` and `site-checks`; in the wiki
      caller a pull-request-only job explicitly named `site-checks` runs the full wiki CI path
@@ -1043,14 +1053,20 @@ Steps, in order:
      `apply` would then run against a Worker this release was never rehearsed with. So the
      boundaries above each re-read the serving version id as step 9 did, and it must be the id step
      9 recorded; a different one, or a Worker with no serving version where step 9 read one, ends
-     the release before that write, with nothing applied. A read cannot see what starts after it, so
-     from step 9's read to step 11's receipt the release is under the all-writer hold of §5: the run
-     reads, with its own token and completely, `production`'s deployments and the repository's
-     nonterminal runs, and goes on only while every nonterminal run is this one (`github.run_id`)
-     and every nonterminal deployment carries this run's `github.sha`; an unreadable page ends the
-     release before the write. The writers no list shows are held by rule: whoever holds an account
-     token deploys nothing in that window, and the environment's required reviewers approve no other
-     run.
+     the release before that write: nothing is applied at the first boundary, and at the last, after
+     `apply`, the D1 changes already made remain, as the freshness check above says. A read cannot
+     see what starts after it, so from step 9's read to step 11's receipt the release is under the
+     all-writer hold of §5: the run reads, with its own token and completely, `production`'s
+     deployments and the repository's nonterminal runs, judges each run as §5 judges it, by the
+     workflow files at its own SHAs, and goes on only while every nonterminal deployment of
+     `production` carries the `sha` of this run or of a run so judged, and no run with a job that
+     can resolve to `production` is in flight or waiting outside this run's own concurrency group,
+     `strata-deploy-<repository>-main`, where it cannot start until this run ends. A run that cannot
+     write, a pull-request check or a dry run, is left alone; a writer in another group is waited
+     for, and one waiting for approval is refused. An unreadable page, or a run whose files cannot
+     be read, ends the release before the write. The writers no list shows are held by rule: whoever
+     holds an account token deploys nothing in that window, and the environment's required reviewers
+     approve no other run.
    - **With `migrate: false` there is a second condition.** Zero pending files, and for S3
      additionally A2's deployed receipt for this same database and its exact frozen ordered
      ledger, before the upload; S3 must not initialize or apply on it (§10).
@@ -1151,8 +1167,10 @@ by §4.4.
   config reference. The version id is the rollback target. Competing deploys and re-runs are frozen
   for the window: `STRATA_DEPLOY_FREEZE` is set, so step 2 refuses every deploy arm, and no manual
   dispatch or re-run is started either. The freeze stops what has not started; a deploy that passed
-  the gate before it was set runs on. So the operator first asks for the active runs, for the site's
-  repository: `gh api --paginate
+  the gate before it was set runs on. The hold is taken before any read: from the moment the freeze
+  is set the environment's required reviewers approve no other run, and whoever holds an account
+  token deploys nothing, until the end of the rollback's verification. The operator then asks for
+  the active runs, for the site's repository: `gh api --paginate
   "repos/{owner}/{repo}/actions/workflows/deploy.yml/runs?status=<status>&per_page=100"` for each of
   `requested`, `queued`, `in_progress`, `waiting` and `pending`, every page read, and waits until
   all five answer `total_count: 0` with an empty `workflow_runs` on every page; a page that cannot
@@ -1162,11 +1180,11 @@ by §4.4.
   omitted behind newer pull-request runs. Only then is the baseline recorded, and the same five
   reads come before path (a). Without them a deploy could land after the baseline was recorded, or
   after a rollback, and deploy again over it. The window also holds every other writer for the
-  Worker, as §5's rule does: `production`'s deployments are drained to a terminal state, every
-  nonterminal run is read, and the environment's required reviewers approve no other run, from the
-  baseline capture to the end of the rollback's verification, because a separately approved
-  production job could otherwise replace the recorded baseline or supersede the restored version
-  after its readback.
+  Worker, as §5's rule does: `production`'s deployments are drained to a terminal state and every
+  nonterminal run in the repository is read, before the baseline is recorded and again before path
+  (a), so that no writer is approved or in flight between a drain and the capture, because a
+  separately approved production job could otherwise replace the recorded baseline or supersede the
+  restored version after its readback.
 - **Recovery path (a): an operator's version rollback.**
   `wrangler rollback <version-id> --name <worker> --config <config> --message "…"`, with the account
   in `CLOUDFLARE_ACCOUNT_ID`, run from the site's directory by a person, outside the workflow, using
@@ -1734,34 +1752,34 @@ request produces neither context, deployment stays frozen and the operator asks 
    disposable probe of §12.1 has proved U11, and holding deployments until each context's actual
    name, source and a successful run are recorded on a test merge commit in each repository and each
    applicable ruleset's bypass list is read back by an administrator — the rules read is Metadata,
-   `contents: read`, `pull-requests: read` and `actions: read` are the three grants both deploy
-   callers need, and no run token can read a bypass list. A required approval with self-review
-   prevented has a cost: every production deploy waits for a named person who did not trigger it, so
-   agents that merge to `main` on their own cannot deploy unattended. **Second, separate decision:**
-   should all workflow authors be treated as production operators? Recommend no: a caller-repository
-   protected `production` environment, restricted to `main`, with a required approval, self-review
-   prevented, and no admin bypass, holds the deploy credentials and Worker secrets, and the called
-   job references it only on the validated deploy arm (§4.1). Default: no production credentials and
-   no deploy until this policy and that boundary are proven. If your account or workflow arrangement
-   cannot enforce the environment boundary, either hold the rollout or explicitly designate every
-   workflow author production-trusted; choosing that changes the security claim, not just where the
-   secret is stored. The same decision names who enforces workflow identity: the environment gives
-   its secrets to any approved job on `main`, so either every approved production-environment job is
-   trusted to deploy, with the Code Owners' review of the workflow files and of what else runs on
-   the runner with the token as the control, or credential release must be bound to the intended
-   workflow, which a GitHub environment cannot do (§4.1). The default is the first, stated as such.
-   **Third, separate decision:** must a build-to-deploy boundary exist before the first production
-   deploy — a second job that deploys an uploaded artifact on a fresh runner (§4.1)? Recommend no
-   for the wiki in v0.7, whose allowlist is empty today (`package.json:1-31`, no
-   `pnpm-workspace.yaml`, at `65024ec`), so pnpm runs no dependency build, and whose lockfile is
-   reviewed, and yes, before any site whose lockfile admits one deploys through this caller. 8.
-   **Q4.** Analytics (§7): is per-page traffic counting acceptable on a classified wiki, and at what
-   granularity? Default: no per-page or per-reader counting in v0.7. 9. **S3's emergency
-   exception.** After restoring and verifying the compatible Worker, may the operator temporarily
-   remove **both** required check contexts for **one named, reviewed S3 revert**, with every other
-   merge held, the review requirement retained, and both checks restored before the forward-fix
-   merge? Default: no standing waiver — leave Deploy disabled and ask at the event if this has not
-   been explicitly approved (§10).
+   `contents: read`, `pull-requests: read`, `actions: read` and `deployments: read` are the four
+   grants both deploy callers need, and no run token can read a bypass list. A required approval
+   with self-review prevented has a cost: every production deploy waits for a named person who did
+   not trigger it, so agents that merge to `main` on their own cannot deploy unattended. **Second,
+   separate decision:** should all workflow authors be treated as production operators? Recommend
+   no: a caller-repository protected `production` environment, restricted to `main`, with a required
+   approval, self-review prevented, and no admin bypass, holds the deploy credentials and Worker
+   secrets, and the called job references it only on the validated deploy arm (§4.1). Default: no
+   production credentials and no deploy until this policy and that boundary are proven. If your
+   account or workflow arrangement cannot enforce the environment boundary, either hold the rollout
+   or explicitly designate every workflow author production-trusted; choosing that changes the
+   security claim, not just where the secret is stored. The same decision names who enforces
+   workflow identity: the environment gives its secrets to any approved job on `main`, so either
+   every approved production-environment job is trusted to deploy, with the Code Owners' review of
+   the workflow files and of what else runs on the runner with the token as the control, or
+   credential release must be bound to the intended workflow, which a GitHub environment cannot do
+   (§4.1). The default is the first, stated as such. **Third, separate decision:** must a
+   build-to-deploy boundary exist before the first production deploy — a second job that deploys an
+   uploaded artifact on a fresh runner (§4.1)? Recommend no for the wiki in v0.7, whose allowlist is
+   empty today (`package.json:1-31`, no `pnpm-workspace.yaml`, at `65024ec`), so pnpm runs no
+   dependency build, and whose lockfile is reviewed, and yes, before any site whose lockfile admits
+   one deploys through this caller. 8. **Q4.** Analytics (§7): is per-page traffic counting
+   acceptable on a classified wiki, and at what granularity? Default: no per-page or per-reader
+   counting in v0.7. 9. **S3's emergency exception.** After restoring and verifying the compatible
+   Worker, may the operator temporarily remove **both** required check contexts for **one named,
+   reviewed S3 revert**, with every other merge held, the review requirement retained, and both
+   checks restored before the forward-fix merge? Default: no standing waiver — leave Deploy disabled
+   and ask at the event if this has not been explicitly approved (§10).
 
 The editor (§8) and the landing mockup (§1, S5) are the owner's too; each has its own lane.
 
@@ -1834,7 +1852,11 @@ settles both.
   any other. The operator dispatches it once, the run must succeed, and what it published is read
   back against `main`'s head. The pull request that changes the real caller's pin then removes the
   temporary caller in the same commit and records both the dispatch and the readback, so no second
-  dispatch path outlives the move.
+  dispatch path outlives the move. And it ends the old pin's authority, which the readback does not:
+  every run of the old caller has ended first, since a run in flight already holds the old value;
+  the source's token is revoked and re-issued (§5), and the new value goes only where the new caller
+  reads it, the `sync` environment. Until that is recorded the source is not moved, whatever its
+  readback showed.
 
 ### 12.2 Named gates
 
