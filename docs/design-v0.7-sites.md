@@ -1218,27 +1218,37 @@ Steps, in order:
      holds the name and the new code would expect the other body. A name the target does not carry
      is not compared here: a reviewed revert to an older pin is left to the ledger check and the
      upgrade edge below.
-   - **The database and the attachment bucket are the serving version's.** `pnpm exec wrangler
-     versions view <the serving version id read above> --name <worker> --config <config> --json`
-     prints the serving version (`wrangler@4.172.1 wrangler/src/versions/view.ts:67-70`), whose
-     `resources.bindings` (`:99`) hold each resource binding — the `d1` binding's `id` —
-     `database_id` is the upload's spelling of it
-     (`deploy-helpers/src/deploy/helpers/create-worker-upload-form.ts:344-347`) — and the `r2`
-     binding's `bucket_name` and `jurisdiction` (same file, `:316-321`); absent is the default.
-     Which of those the served object carries is established by the disposable serving-JSON canary
-     of §5.1, read once before S5 relies on it — the upload's form fields are not that proof. `DB`
-     and `FILES` are selected from `resources.bindings` by their `name`, never as the first binding
-     of a type, and each must appear exactly once: an absent binding, a second binding of that name,
-     or an id or jurisdiction that cannot be read or that disagrees with the config stops the
+   - **The database and the attachment bucket are the serving version's.** For a serving version,
+     read exactly one `DB` of the proven D1 type and one `FILES` of the proven R2 type from serving
+     JSON: `pnpm exec wrangler versions view <the serving version id read above> --name <worker>
+     --config <config> --json` prints the serving version (`wrangler@4.172.1
+     wrangler/src/versions/view.ts:67-70`), whose `resources.bindings` (`:99`) hold each resource
+     binding. The disposable serving-JSON canary of §5.1 establishes the fields, not the upload
+     form: Cloudflare's schema for that response defines a `d1` binding with a required
+     `database_id` and a deprecated `id` ("This property has been renamed to `database_id`"), and an
+     `r2_bucket` binding with a required `bucket_name` and an optional `jurisdiction`
+     (https://github.com/cloudflare/api-schemas, `workers_binding_kind_d1` and
+     `workers_binding_kind_r2_bucket`), while the upload form sends `r2_bucket` with `bucket_name`
+     and `jurisdiction` and `d1` with `database_id`
+     (`deploy-helpers/src/deploy/helpers/create-worker-upload-form.ts:316-321,344-347`); neither the
+     schema nor the form is a reading of what serves, so the names the canary records are the ones
+     this step uses. `DB` and `FILES` are selected from `resources.bindings` by their `name`, never
+     as the first binding of a type, and each must appear exactly once; require the canonical D1 ID
+     and the bucket's `bucket_name` and `jurisdiction`, each value of the type the canary recorded,
+     and reject a missing, conflicting or ambiguous field: an absent binding, a second binding of
+     that name, two spellings that disagree with each other or with the config, an empty or
+     non-string value, or an id or jurisdiction that cannot be read or that disagrees with the
+     config each stop the
      release before any ledger is read. Wrangler itself takes an R2 binding for the same one only
      when name and jurisdiction match
      (`deploy-helpers/src/deploy/helpers/provision-bindings.ts:230-243`), and so does this gate.
      Each must equal what step 7 resolved from the config, or the release stops before any ledger is
      read. That comparison belongs to a release that has a serving version. A first install has
      none, so the `versions view` read is not made: its source is the file that authorized it, and
-     there the `DB` binding's `id` must equal the `D1:` line of `deploy/first-install` and the
-     `FILES` binding's `bucket_name` and `jurisdiction` its `Bucket:` line, each selected by name
-     and each named once, or the release stops before any ledger is read. The same two values, from
+     there the `DB` binding's canonical ID must equal the `D1:` line of `deploy/first-install` and
+     the `FILES` binding's `bucket_name` and `jurisdiction` its `Bucket:` line, each selected by
+     name and each named once, or the release stops before any ledger is read. The same two values,
+     from
      the one place reviewed with the owner. A config that pointed at another database, or at another
      bucket the token can reach, would otherwise pass every check above against that resource:
      attachments are authorised by rows in D1 and served by key from `FILES`, so a new bucket would
@@ -1274,7 +1284,11 @@ Steps, in order:
      verified package inputs first, so a release that will be refused has created nothing. Only
      then, on `migrate: true` and with the verified empty new target, may `d1 migrations list`
      initialize the table — only for an expressly authorized new database, and only after the
-     baseline above proves the database is the newly provisioned target. On the empty baseline a
+     authorized newly provisioned D1 target is independently verified: a Worker baseline never
+     proves D1 identity or freshness, so the `D1:` line of `deploy/first-install` is matched against
+     the account and the database the config resolves, and that exact database is read on that
+     account — the scoped catalog read above — before any command that can create the ledger runs.
+     On the empty baseline a
      release without that permission stops before `list` is called: `list` would create the ledger
      table, a write to D1 the release may not make, and every file the package carries would be
      pending in any case. Migration authority is therefore read before any command that can create
@@ -1311,21 +1325,24 @@ Steps, in order:
      fails the job before any ledger is read, and no reviewed evidence waives it. Where parity is
      proved but the bytes or the history cannot support the retry exception, the exception is not
      granted: the release requires the exact `ledger.expected` plus its own newly reviewed evidence.
-     The ledger records names, not bytes; the gate's merged-pin check (step 2) and §2.6 rule 1 are
-     what make a name this release's SQL — a file a merged predecessor introduced is never edited
-     after that merge — so a file this release carries is a retry too, and a pin from an unmerged
-     branch never reaches this step. Each such state is a prefix this release's pull request tested,
-     the new release reading what the old one wrote at it (§2.6 rule 2), so the exception needs
-     neither `deploy/ledger.expected` nor new evidence: the release keeps the upgrade edge and the
-     evidence it was reviewed with, computes `to-apply` as above, and applies only what is left. The
-     run that left the ledger may have been another release's, and the exception rests neither on
-     that release's review nor on its ancestry: a name binds bytes only where the applied bytes'
-     provenance is immutable — a file a merged predecessor introduced and never edited afterwards,
-     which §2.6 rule 1 and the gate's merged-pin check give for a merged file and not for a
-     pre-final tree — so the database stands at a prefix this release's own rehearsal covered with
-     this release's own configuration while the serving release ran against it; where that
-     provenance is missing, parity alone does not reopen the exception, and the release requires the
-     exact ledger and fresh reviewed evidence. The evidence kept is that one, and it must be
+     Current installed-byte parity is mandatory but not applied-byte provenance: the ledger records
+     names, not the bytes that were applied, so an exact reviewed retry may use a name as historical
+     evidence only where immutable provenance binds the applied bytes — the gate's merged-pin check
+     (step 2) and §2.6 rule 1 are what make a name this release's SQL, a file a merged predecessor
+     introduced never edited after that merge — so a file this release carries is a retry too, and a
+     pin from an unmerged branch never reaches this step. Each such state is a prefix this release's
+     pull request tested, the new release reading what the old one wrote at it (§2.6 rule 2), so the
+     exception needs neither `deploy/ledger.expected` nor new evidence: the release keeps the
+     upgrade edge and the evidence it was reviewed with, computes `to-apply` as above, and applies
+     only what is left. The run that left the ledger may have been another release's, and the
+     exception rests neither on that release's review nor on its ancestry: a name binds bytes only
+     where the applied bytes' provenance is immutable — a file a merged predecessor introduced and
+     never edited afterwards, which §2.6 rule 1 and the gate's merged-pin check give for a merged
+     file and not for a pre-final tree — so the database stands at a prefix this release's own
+     rehearsal covered with this release's own configuration while the serving release ran against
+     it; where that provenance is missing, parity alone does not reopen the exception, and the
+     release requires the exact live ledger and fresh reviewed evidence. The evidence kept is that
+     one, and it must be
      attributable to this release's reviewed change, as the upgrade edge below requires; a release
      that changed its effective configuration after that rehearsal — sign-in or pull mode included —
      is not covered and fails there. A missing or ambiguous GitHub, Worker or ledger fact — a read
@@ -1380,9 +1397,10 @@ Steps, in order:
      If it is incompatible or the evidence is missing, the release holds, forward-fixes, or uses a
      separately authorized and rehearsed maintenance window with a restore; it never switches code
      blindly.
-   - **Freshness at each first write.** After the intervening reads, each first write boundary —
-     before any authorized ledger initialization, before `apply` if it is used, and before the
-     upload when no migration runs or after migration finishes — rechecks current `main` against
+   - **Freshness at each first write.** Recheck head, baseline, target and unfiltered bytes at each
+     boundary. After the intervening reads, each first write boundary — before any authorized ledger
+     initialization, before `apply` if it is used, and before the upload when no migration runs or
+     after migration finishes — rechecks current `main` against
      `github.sha`, and three more things against what step 9 recorded: the target, the serving
      version with its database and attachment bucket or the first install's authorized ones; the
      ledger, its names in order, each compared with the state its boundary expects — before `apply`,
