@@ -36,3 +36,6 @@ export function configPlugin(levels) {
         : null,
   };
 }
+
+// S1 probe: K12 must refuse this line in a .js source.
+export const probe = 'DELETE FROM audit';
