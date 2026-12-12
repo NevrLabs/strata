@@ -94,21 +94,43 @@ for (const [, name] of deploy.matchAll(/secrets\.(GITHUB_(?!TOKEN\b)\w+)/g)) {
  * its exported value names must equal the file's, so a rename cannot leave the
  * `types` condition describing an API the package no longer has. */
 const DECLARATION = 'src/plugin/index.d.ts';
-try {
-  const declared = new Set(
-    [...readFileSync(DECLARATION, 'utf8').matchAll(/^export (?:declare )?(?:function|const|class|let|var|enum) ([A-Za-z0-9_$]+)/gm)].map(
-      (match) => match[1],
-    ),
-  );
-  const actual = Object.keys(await import('../src/plugin/index.js'));
-  const undocumented = actual.filter((name) => !declared.has(name));
-  const undeclaredAtRuntime = [...declared].filter((name) => !actual.includes(name));
+/**
+ * The `export` forms rule 6 reads: a value (`function`, `const`, `class`, `let`,
+ * `var`, `enum`) whose name it takes, or a type (`interface`, `type`). Any other
+ * `export` line is refused unread, so an alias (`export { a as b }`) cannot
+ * promise a name the module lacks.
+ */
+const READABLE = /^export (?:declare )?(?:(?:function|const|class|let|var|enum) ([A-Za-z0-9_$]+)|(?:interface|type) )/;
+
+/** Returns the ways a declaration text and the module's exported value names disagree. */
+function declarationProblems(text, actual) {
+  const declared = [];
+  const out = [];
+  for (const line of text.split('\n')) {
+    if (!/^\s*export\b/.test(line)) continue;
+    const match = line.trim().match(READABLE);
+    if (!match) out.push(`an export form rule 6 cannot read: ${line.trim()}`);
+    else if (match[1]) declared.push(match[1]);
+  }
+  const undocumented = actual.filter((name) => !declared.includes(name));
+  const undeclaredAtRuntime = declared.filter((name) => !actual.includes(name));
   if (undocumented.length > 0 || undeclaredAtRuntime.length > 0) {
-    fail(
-      `types: ${DECLARATION} and src/plugin/index.js disagree ` +
-        `(the module exports ${undocumented.join(', ') || 'nothing'} that the declaration does not; ` +
+    out.push(
+      `(the module exports ${undocumented.join(', ') || 'nothing'} that the declaration does not; ` +
         `the declaration names ${undeclaredAtRuntime.join(', ') || 'nothing'} the module does not export)`,
     );
+  }
+  return out;
+}
+
+try {
+  const actual = Object.keys(await import('../src/plugin/index.js'));
+  const alias = declarationProblems('export declare function strata(): void;\nexport { strata as extra };\n', ['strata']);
+  if (!alias.some((problem) => problem.includes('cannot read'))) {
+    fail(`types: rule 6 no longer refuses an exported alias: ${alias.join('; ') || 'no problem'}`);
+  }
+  for (const problem of declarationProblems(readFileSync(DECLARATION, 'utf8'), actual)) {
+    fail(`types: ${DECLARATION} and src/plugin/index.js disagree ${problem}`);
   }
 } catch (error) {
   fail(`types: ${DECLARATION} is missing or unreadable, or the module does not load: ${error.message}`);

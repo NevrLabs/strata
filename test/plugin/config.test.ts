@@ -68,6 +68,8 @@ describe('the request middleware is registered by the plugin (design v0.7 §2.3)
     const { middlewares } = run();
     expect(middlewares).toHaveLength(1);
     expect(middlewares[0].order).toBe('pre');
+    // A URL, as Astro documents the option: a plain string with the same text would pass the line below.
+    expect(middlewares[0].entrypoint).toBeInstanceOf(URL);
     expect(String(middlewares[0].entrypoint)).toMatch(/src\/plugin\/middleware\.ts$/);
   });
 });

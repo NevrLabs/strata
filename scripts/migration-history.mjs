@@ -16,7 +16,14 @@
  *    changed is refused (it would change an already merged path, as two pull
  *    requests adding the same path do);
  * 3. every path under `migrations/` the base carries is compared by path, blob
- *    and file type; the only additions permitted are new regular files.
+ *    and file type; the only additions permitted are new regular files;
+ * 4. a merge that conflicts is refused: its tree is a diagnostic, not a
+ *    candidate.
+ *
+ * The head is the pull request's tip, never the merge commit a pull request
+ * checkout is made of. That commit merged an older base; merged with the
+ * current base again, it can carry the pull request's edit into a path the
+ * base has since moved (review, PR #28).
  *
  * Usage:
  *   node scripts/migration-history.mjs --base origin/main [--head HEAD]
@@ -57,27 +64,37 @@ function entries(cwd, treeish, prefix) {
   return map;
 }
 
-/** Paths changed between two revisions under `prefix`; both sides of a rename. */
+/**
+ * Paths that differ between two revisions under `prefix`. A rename appears as
+ * its destination alone (its source only when that lies under `prefix` too),
+ * which is why rule 1 reads the whole tree and rule 3 the old paths.
+ */
 function changedPaths(cwd, from, to, prefix) {
   const out = git(cwd, 'diff', '--name-only', '-z', '-M', from, to, '--', prefix);
   return new Set(out.split('\0').filter(Boolean));
 }
 
-/** The merge candidate's tree: what the pull request would actually merge. */
+/** The merge candidate's tree: what the pull request would actually merge.
+ *  A conflicting merge writes a diagnostic tree; its paths come back as `conflicts`. */
 function candidateTree(cwd, base, head) {
-  const merge = spawnSync('git', ['merge-tree', '--write-tree', base, head], {
+  const merge = spawnSync('git', ['merge-tree', '--write-tree', '-z', base, head], {
     cwd,
-    encoding: 'utf8',
+    encoding: 'latin1',
     maxBuffer: 64 * 1024 * 1024,
   });
-  // 0: merged; 1: written with conflicts, which the comparison below still reads
-  // (a conflicting add/add shows up as a changed blob on a path the base carries).
+  // 0: merged. 1: conflicts; the records after the tree name them, two per path.
   if (merge.status !== 0 && merge.status !== 1) {
     throw new Error(`git merge-tree failed (${merge.status}): ${merge.stderr.trim()}`);
   }
-  const tree = merge.stdout.split('\n')[0].trim();
+  const records = merge.stdout.split('\0');
+  const tree = records[0].trim();
   if (!/^[0-9a-f]{40,64}$/.test(tree)) throw new Error(`git merge-tree wrote no tree: ${merge.stdout.slice(0, 200)}`);
-  return tree;
+  const conflicts = new Set();
+  for (const record of records.slice(1)) {
+    if (record === '') break;
+    conflicts.add(record.slice(record.indexOf('\t') + 1));
+  }
+  return { tree, conflicts: [...conflicts] };
 }
 
 /** Returns the refusal reasons; empty means the history is intact. */
@@ -85,8 +102,22 @@ export function check(cwd, base, head = 'HEAD') {
   const problems = [];
   const mergeBase = git(cwd, 'merge-base', base, head).trim();
   const baseTree = git(cwd, 'rev-parse', `${base}^{tree}`).trim();
-  const tree = candidateTree(cwd, base, head);
   const handled = new Set();
+
+  // 2. A base that moved under the candidate on a path the candidate changed.
+  //    Read before the merge: two pull requests adding one path is both this and
+  //    a conflict, and this names the path.
+  const baseMoved = changedPaths(cwd, mergeBase, base, DIR);
+  const headMoved = changedPaths(cwd, mergeBase, head, DIR);
+  for (const path of headMoved) {
+    if (!baseMoved.has(path)) continue;
+    handled.add(path);
+    problems.push(
+      `stale base: ${shown(path)} changed on the base after the merge base and in this pull request`,
+    );
+  }
+
+  const { tree, conflicts } = candidateTree(cwd, base, head);
 
   // 1. Renames, unfiltered, with rename detection on. `-z`: the status, then
   //    each path, as NUL-terminated raw strings, so a destination that Git
@@ -111,17 +142,6 @@ export function check(cwd, base, head = 'HEAD') {
     );
   }
 
-  // 2. A base that moved under the candidate on a path the candidate changed.
-  const baseMoved = changedPaths(cwd, mergeBase, base, DIR);
-  const headMoved = changedPaths(cwd, mergeBase, head, DIR);
-  for (const path of headMoved) {
-    if (!baseMoved.has(path)) continue;
-    handled.add(path);
-    problems.push(
-      `stale base: ${shown(path)} changed on the base after the merge base and in this pull request`,
-    );
-  }
-
   // 3. Every path the base carries: same path, same blob, same file type.
   const before = entries(cwd, baseTree, DIR);
   const after = entries(cwd, tree, DIR);
@@ -140,6 +160,12 @@ export function check(cwd, base, head = 'HEAD') {
     if (!REGULAR.has(entry.mode)) problems.push(`addition is not a regular file: ${shown(path)} (${entry.mode})`);
   }
 
+  // 4. A conflicting merge is no candidate: the tree is Git's diagnostic.
+  for (const path of conflicts) {
+    if (handled.has(path)) continue;
+    problems.push(`merge conflict in ${shown(path)}: the candidate has no exact tree`);
+  }
+
   return problems;
 }
 
@@ -153,6 +179,7 @@ const FIXTURES = [
   'a changed blob under a name UTF-8 cannot decode',
   'rename out of the subtree',
   'stale base',
+  'a pull request tip whose stale merge commit passes',
 ];
 
 function repoAt(root) {
@@ -184,8 +211,16 @@ function fixtures() {
     const dir = join(root, name.replace(/[^a-z]+/g, '-'));
     mkdirSync(dir, { recursive: true });
     const { dir: repo, run } = repoAt(dir);
-    const expected = setup(repo, run);
-    cases.push({ name, repo, expected });
+    const wanted = setup(repo, run);
+    // A string is the refusal expected of `candidate`; an object also names the
+    // ref that must NOT be refused for it, when the fixture is about which
+    // commit is the head.
+    cases.push({
+      name,
+      repo,
+      expected: typeof wanted === 'string' ? wanted : wanted.expected,
+      contrast: typeof wanted === 'string' ? undefined : wanted.contrast,
+    });
   };
 
   build('changed blob', (repo, run) => {
@@ -255,6 +290,29 @@ function fixtures() {
     return 'rename out';
   });
 
+  // Review (PR #28): a pull request checkout is GitHub's merge of an OLD base
+  // and the tip. Merged with the new main again, that commit passes while the
+  // tip's edit is carried into a migration the base moved: only the tip is
+  // refused, so only the tip may be the head.
+  build('a pull request tip whose stale merge commit passes', (repo, run) => {
+    write(repo, 'docs/q', 'A\n');
+    commit(run, 'ancestor');
+    run('checkout', '-q', '-b', 'candidate');
+    write(repo, 'docs/q', 'B\n');
+    write(repo, 'unrelated.txt', 'x\n');
+    commit(run, 'the pull request edits docs/q');
+    run('checkout', '-q', 'main');
+    write(repo, 'docs/q', 'B\n');
+    commit(run, 'the old main makes the same edit');
+    run('checkout', '-q', '-b', 'merged');
+    run('merge', '-q', '--no-ff', '--no-edit', 'candidate');
+    run('checkout', '-q', 'main');
+    run('rm', '-q', 'docs/q');
+    write(repo, 'migrations/0002_new.sql', 'A\n');
+    commit(run, 'the new main moves the file into the migration history');
+    return { expected: 'changed blob', contrast: 'merged' };
+  });
+
   build('stale base', (repo, run) => {
     write(repo, 'README.md', 'base\n');
     commit(run, 'merge base');
@@ -269,10 +327,18 @@ function fixtures() {
   });
 
   let failed = false;
-  for (const { name, repo, expected } of cases) {
+  for (const { name, repo, expected, contrast } of cases) {
     const problems = check(repo, 'main', 'candidate');
     const refusal = problems.find((problem) => problem.includes(expected));
-    if (refusal) console.log(`- ✅ ${name}: refused — ${refusal}`);
+    if (refusal && contrast) {
+      // The fixture is about which commit is the head: the other one must still pass.
+      if (check(repo, 'main', contrast).some((problem) => problem.includes(expected))) {
+        console.log(`- ❌ ${name}: \`${contrast}\` is refused as well, so the fixture no longer shows why the tip is the head`);
+        failed = true;
+        continue;
+      }
+    }
+    if (refusal) console.log(`- ✅ ${name}: refused — ${refusal}${contrast ? ` (\`${contrast}\`, the merge with the old base, is not)` : ''}`);
     else {
       console.log(`- ❌ ${name}: NOT refused (got ${problems.length === 0 ? 'a pass' : problems.join('; ')})`);
       failed = true;
@@ -307,5 +373,6 @@ if (argv.includes('--fixtures')) {
     process.exit(1);
   }
   const count = entries(process.cwd(), `${base}^{tree}`, DIR).size;
-  console.log(`migration history: ok (${count} path(s) under ${DIR}/ compared with ${base})`);
+  const headId = git(process.cwd(), 'rev-parse', '--short', head).trim();
+  console.log(`migration history: ok (${count} path(s) under ${DIR}/ compared with ${base}, head ${headId})`);
 }

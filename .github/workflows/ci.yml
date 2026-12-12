@@ -32,11 +32,23 @@ jobs:
 
       # The exact tree this pull request would merge, against the protected base
       # as it is at run time — not the base as it was when the branch was cut.
+      # The head is the pull request's tip from the event, never the checkout: a
+      # pull request checkout is GitHub's merge of an older base and that tip,
+      # and merged with the current base again it can carry the tip's edit into
+      # a path the base has since moved.
       - name: Compare the merge candidate with the protected base
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
-          node scripts/migration-history.mjs --base origin/main
+          if [ -n "${PR_HEAD:-}" ]; then
+            # The checkout must be the merge of a base and that very tip.
+            test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+            node scripts/migration-history.mjs --base origin/main --head "$PR_HEAD"
+          else
+            node scripts/migration-history.mjs --base origin/main
+          fi
 
   build:
     runs-on: ubuntu-latest
@@ -119,9 +131,7 @@ jobs:
       - name: Copy the fixture outside the repository
         run: |
           set -euo pipefail
-          scratch="$RUNNER_TEMP/consumer"
-          rm -rf "$scratch"
-          mkdir -p "$scratch"
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/consumer.XXXXXX")
           cp -R test/fixtures/consumer/. "$scratch/"
           mv nevrlabs-strata-0.0.0.tgz "$scratch/"
           echo "SCRATCH=$scratch" >> "$GITHUB_ENV"
@@ -162,22 +172,46 @@ jobs:
           pnpm exec astro preview --port 4400 > preview.log 2>&1 &
           preview=$!
           trap 'kill "$preview" 2>/dev/null || true' EXIT
+          url=http://localhost:4400/docs/
           code=000
           for _ in $(seq 1 60); do
-            code=$(curl -sS -o page.html -D page.hdr -w '%{http_code}' http://localhost:4400/docs/ || true)
+            code=$(curl -s -o page.html -D page.hdr -w '%{http_code}' "$url" || true)
             [ "$code" = 200 ] && break
             sleep 1
           done
           if [ "$code" != 200 ]; then
             tail -40 preview.log
-            echo "::error::/docs/ answered $code"
+            echo "::error::$url answered $code"
             exit 1
           fi
-          grep -q 'served from' page.html
+          # One complete, successful transfer is the evidence. A poll that ended
+          # mid-transfer kept its 200 and is not.
+          curl --silent --show-error --fail --output page.html --dump-header page.hdr "$url"
+          head -1 page.hdr | tr -d '\r' | grep -q ' 200'
+          # The page is the seeded one: the whole sentence, not a phrase another page could carry.
+          sentence='by Strata and rendered through Starlight'
+          grep -q "$sentence" page.html
           echo "- ✅ /docs/ renders the seeded D1 page ($(wc -c < page.html) bytes)"
-          grep -qi '^cache-control: private, no-store' page.hdr
+          # K5: the whole value, so a prefix such as no-storeX cannot pass.
+          cache=$(tr -d '\r' < page.hdr | grep -i '^cache-control:' | sed 's/^[^:]*: *//' | tr '[:upper:]' '[:lower:]')
+          test "$cache" = "private, no-store"
           echo "- ✅ Cache-Control: private, no-store (K5)"
+          # §8: the whole policy, hashes in script-src alone, then each inline
+          # script's hash in that directive. Each check proves its own refusals first.
           header=$(tr -d '\r' < page.hdr | grep -i '^content-security-policy:' | sed 's/^[^:]*: //')
-          echo "$header" | grep -q "script-src 'self'"
-          echo "- ✅ the §8 CSP is on the page"
+          node "$GITHUB_WORKSPACE/scripts/csp-policy.mjs" --selftest
+          node "$GITHUB_WORKSPACE/scripts/csp-policy.mjs" "$header"
+          node node_modules/@nevrlabs/strata/scripts/csp-hashes.mjs --selftest
           node node_modules/@nevrlabs/strata/scripts/csp-hashes.mjs "$header" page.html
+          # Control: a page that is not the seed has the same headers and not the sentence.
+          curl --silent --show-error --output missing.html --dump-header missing.hdr "${url}nothing-here"
+          head -1 missing.hdr | tr -d '\r' | grep -q ' 404'
+          if grep -q "$sentence" missing.html; then
+            echo "::error::a missing page carries the seed sentence"
+            exit 1
+          fi
+          missing_cache=$(tr -d '\r' < missing.hdr | grep -i '^cache-control:' | sed 's/^[^:]*: *//' | tr '[:upper:]' '[:lower:]')
+          test "$missing_cache" = "private, no-store"
+          missing_csp=$(tr -d '\r' < missing.hdr | grep -i '^content-security-policy:' | sed 's/^[^:]*: //')
+          test "$missing_csp" = "$header"
+          echo "- ✅ a 404 carries the same Cache-Control and CSP, and not the sentence"
