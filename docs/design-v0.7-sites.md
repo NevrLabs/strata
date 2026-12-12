@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8ad, answer the automated reviewer's passes on `8ca8f6f`
-through `02e9956`.
+TypeScript. The fix rounds after it, 8b to 8ae, answer the automated reviewer's passes on `8ca8f6f`
+through `9e48b94`.
 
 ## 0. Where each decision comes from
 
@@ -1805,9 +1805,22 @@ settles both.
   before it fails at the server. S3 does not merge until both runs are recorded in its pull request
   (§3). The probe exercises the input, not the head check, which is a second change to the same
   contract: no run there publishes. That one is exercised by a real call from the supported ref
-  before a source moves (§5): a caller of the new pin is dispatched by hand on the source's `main`,
-  with the source's own token, and what it publishes is read back against that head before the
-  source's own caller changes pin; for a new source the first sync of step 9 is that call.
+  before a source moves (§5). A new source makes it with the first sync of step 9, which runs from
+  `main`'s head. An existing source cannot: its only caller is push-triggered (§5's block), so no
+  dispatch of it reaches the new pin. It adds a temporary caller instead, a second workflow file in
+  its own repository, merged to `main` by a reviewed pull request: `on: workflow_dispatch` only; the
+  real caller's `strata-sync` concurrency group with `cancel-in-progress: false` and `queue: max`, a
+  group scoped to the repository
+  (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax,
+  `concurrency`), so the probe queues behind a sync in progress and a push queued after it waits,
+  and no revision is applied out of order; `uses: NevrLabs/strata/.github/workflows/sync.yml@<S>`
+  with the source's own `docs-dir` and `path-prefix`; `environment: sync` once the source's token is
+  the environment's, and nothing while it is still a repository secret; and a job-level `if:
+  github.ref == 'refs/heads/main'`, since a dispatch chooses its ref and the called workflow refuses
+  any other. The operator dispatches it once, the run must succeed, and what it published is read
+  back against `main`'s head. The pull request that changes the real caller's pin then removes the
+  temporary caller in the same commit and records both the dispatch and the readback, so no second
+  dispatch path outlives the move.
 
 ### 12.2 Named gates
 
