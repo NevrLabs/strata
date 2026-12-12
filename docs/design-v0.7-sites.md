@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8ai, answer the automated reviewer's passes on `8ca8f6f`
-through `8681081`.
+TypeScript. The fix rounds after it, 8b to 8aj, answer the automated reviewer's passes on `8ca8f6f`
+through `e195de5`.
 
 ## 0. Where each decision comes from
 
@@ -309,10 +309,13 @@ them; its first sync of step 9 is the publishing call.
   repository>`, read back as `disabled_manually`: a disabled workflow is triggered by nothing, and
   none of its runs can be re-run while it is disabled
   (https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows).
-  This comes before the temporary caller's dispatch of §12.1 and before any drain.
+  This comes before any drain, and the temporary caller's dispatch of §12.1 comes after the drain.
 - **Drain.** No run of that workflow is in a nonterminal state, read across its revisions as §4.4
   reads a workflow file; disabling does not cancel a run already started, and a run in flight
-  already holds the old token. One that is waiting is cancelled, not waited for.
+  already holds the old token. One that is waiting is cancelled, not waited for. Only then does the
+  temporary caller of §12.1 publish once and read back: a legacy run started before the disable can
+  still hold the old token and publish later, so the verified publication must follow the drain, not
+  precede it, or it would not be the last write before the token changes.
 - **Revoke and re-issue.** `DELETE /_strata/admin/sync-sources/<id>`, then the `POST` of step 9 with
   the same name and prefix, which keeps the id and answers `rotated`
   (`src/plugin/routes/sync-sources.ts:49-55`, `:65-69`). The new value is installed with `gh secret
@@ -322,9 +325,14 @@ them; its first sync of step 9 is the publishing call.
   token was lost before GitHub stored it, the old credential is already invalid, the new plaintext
   is not recoverable from the server, which keeps only its hash, and a repeat of the `POST` is
   refused with 409 because the source is live (`src/plugin/routes/sync-sources.ts:49-55`). So the
-  caller stays disabled, the inaccessible replacement is revoked with the same `DELETE`, the `POST`
-  is made again, the new value installed, and the move goes on to the fifth step. It is not complete
-  until that proof, whatever was recorded before.
+  caller stays disabled, the inaccessible replacement is revoked with the same `DELETE`, and the
+  `POST` is made again. A `DELETE` that answers 404 is ambiguous, since an already-revoked source
+  and a wrong operator token both answer it, so the state is read by the `POST` that follows:
+  `rotated` says the revocation held and the move goes on; 409 says the source is still live, and
+  the `DELETE` is repeated; 404 says the operator token is wrong, and nothing has changed
+  (`src/plugin/routes/sync-sources.ts:21`, `:40-58`, `:65-69`). The new value is installed, and the
+  move returns to the fourth step, the pin change, as if nothing had happened. It is not complete
+  until the fifth step's proof, whatever was recorded before.
 - **Change the pin.** The workflow is enabled again, `gh workflow enable sync.yml -R <the source's
   repository>`, and then the pull request of §12.1 merges; the merge's own push is what runs the
   real caller. Between the two a re-run of the old pin can start, and fails at the server, because
@@ -1733,13 +1741,14 @@ The window is controlled as one merge:
 3. **Hold, freeze, drain, then record.** The order is §4.4's, because a production job approved
    before the window, outside `deploy.yml`, could otherwise finish after the capture and leave a
    stale rollback target. So first the hold: the `production` environment's required reviewers
-   approve no other run, and whoever holds an account token deploys nothing, from here until the
-   checks of step 5 pass. Then `STRATA_DEPLOY_FREEZE` is set. Then the drain of §4.4: the legacy
-   workflow's runs by the five statuses, read at step 2 and read again here; `production`'s
-   deployments to a terminal state; every nonterminal run in the repository, judged by the files at
-   its own SHAs; a run already waiting cancelled or denied first; failing closed on anything
-   unreadable. Only when all of it is quiet is the serving baseline captured, with the receipt
-   fields of §4.4. It is the rollback target that a failure after the merge uses.
+   approve no run from here until the checks of step 5 pass, except the one dispatch of step 5, by
+   its exact merge SHA, which is the release this window exists for; and whoever holds an account
+   token deploys nothing in the same window. Then `STRATA_DEPLOY_FREEZE` is set. Then the drain of
+   §4.4: the legacy workflow's runs by the five statuses, read at step 2 and read again here;
+   `production`'s deployments to a terminal state; every nonterminal run in the repository, judged
+   by the files at its own SHAs; a run already waiting cancelled or denied first; failing closed on
+   anything unreadable. Only when all of it is quiet is the serving baseline captured, with the
+   receipt fields of §4.4. It is the rollback target that a failure after the merge uses.
 4. **One merge.** Merge only the authorized S3 PR. Read back its exact merge SHA and verify it is
    still `main` and carries the caller; authorize no different SHA. If the head changes, stop; do
    not deploy a successor against the S3 baseline.
@@ -1809,23 +1818,27 @@ request produces neither context, deployment stays frozen and the operator asks 
    production credentials and no deploy until this policy and that boundary are proven. If your
    account or workflow arrangement cannot enforce the environment boundary, either hold the rollout
    or explicitly designate every workflow author production-trusted; choosing that changes the
-   security claim, not just where the secret is stored. The same decision names who enforces
-   workflow identity: the environment gives its secrets to any approved job on `main`, so either
-   every approved production-environment job is trusted to deploy, with the Code Owners' review of
-   the workflow files and of what else runs on the runner with the token as the control, or
-   credential release must be bound to the intended workflow, which a GitHub environment cannot do
-   (§4.1). The default is the first, stated as such. **Third, separate decision:** must a
-   build-to-deploy boundary exist before the first production deploy — a second job that deploys an
-   uploaded artifact on a fresh runner (§4.1)? Recommend no for the wiki in v0.7, whose allowlist is
-   empty today (`package.json:1-31`, no `pnpm-workspace.yaml`, at `65024ec`), so pnpm runs no
-   dependency build, and whose lockfile is reviewed, and yes, before any site whose lockfile admits
-   one deploys through this caller. 8. **Q4.** Analytics (§7): is per-page traffic counting
-   acceptable on a classified wiki, and at what granularity? Default: no per-page or per-reader
-   counting in v0.7. 9. **S3's emergency exception.** After restoring and verifying the compatible
-   Worker, may the operator temporarily remove **both** required check contexts for **one named,
-   reviewed S3 revert**, with every other merge held, the review requirement retained, and both
-   checks restored before the forward-fix merge? Default: no standing waiver — leave Deploy disabled
-   and ask at the event if this has not been explicitly approved (§10).
+   security claim, not just where the secret is stored. The same decision names the production trust
+   model, and it is taken before any credential is installed: the environment gives its secrets to
+   any approved job on `main`, while the pin, freeze, migration and binding checks run only inside
+   `site-deploy.yml`, so an approved job outside it would deploy without them. Either every approved
+   production-environment job is trusted to deploy, with the Code Owners' review of the workflow
+   files and of what else runs on the runner with the token as the control, or credential release
+   must be bound to the intended workflow, which a GitHub environment cannot do (§4.1) and which
+   must therefore be built and proven first. The default is the first, stated as such. The second
+   holds the rollout until that mechanism exists. Either way the owner's answer is recorded on this
+   document before §5 step 7 installs anything. **Third, separate decision:** must a build-to-deploy
+   boundary exist before the first production deploy — a second job that deploys an uploaded
+   artifact on a fresh runner (§4.1)? Recommend no for the wiki in v0.7, whose allowlist is empty
+   today (`package.json:1-31`, no `pnpm-workspace.yaml`, at `65024ec`), so pnpm runs no dependency
+   build, and whose lockfile is reviewed, and yes, before any site whose lockfile admits one deploys
+   through this caller. 8. **Q4.** Analytics (§7): is per-page traffic counting acceptable on a
+   classified wiki, and at what granularity? Default: no per-page or per-reader counting in v0.7. 9.
+   **S3's emergency exception.** After restoring and verifying the compatible Worker, may the
+   operator temporarily remove **both** required check contexts for **one named, reviewed S3
+   revert**, with every other merge held, the review requirement retained, and both checks restored
+   before the forward-fix merge? Default: no standing waiver — leave Deploy disabled and ask at the
+   event if this has not been explicitly approved (§10).
 
 The editor (§8) and the landing mockup (§1, S5) are the owner's too; each has its own lane.
 
@@ -1899,11 +1912,11 @@ settles both.
   back against `main`'s head. The pull request that changes the real caller's pin then removes the
   temporary caller in the same commit and records both the dispatch and the readback, so no second
   dispatch path outlives the move. The readback that pull request records is the probe's, made with
-  the pre-rotation credential. The old pin's authority is ended and the move proved afterwards, in
-  the five steps §5 gives: the old caller disabled before this dispatch, then drained, its token
-  revoked and re-issued, then the pin changed, then one more sync of `main`'s head with the rotated
-  token and a body-and-clearance readback. Until that last readback is recorded the source is not
-  moved, whatever the probe showed.
+  the pre-rotation credential. The old pin's authority is ended and the move proved around this
+  dispatch, in the five steps §5 gives: the old caller disabled, the legacy runs drained, and only
+  then this dispatch and its readback; then the token revoked and re-issued, the pin changed, and
+  one more sync of `main`'s head with the rotated token and a body-and-clearance readback. Until
+  that last readback is recorded the source is not moved, whatever the probe showed.
 
 ### 12.2 Named gates
 
