@@ -360,10 +360,13 @@ them; its first sync of step 9 is the publishing call.
   secret write can carry, so the name is the fence there: an install that follows an unanswered one,
   by the same operator or a successor, goes to an environment of its own, `sync-<n>`, `<n>` being
   the generation the `POST` answered, given the `sync` environment's deployment branch rule before
-  the value is installed
-  (https://docs.github.com/en/rest/deployments/environments#create-or-update-an-environment,
-  https://docs.github.com/en/rest/deployments/branch-policies#create-a-deployment-branch-policy),
-  and named by the pin change of step 4. A write that lands late then reaches an environment whose
+  the value is installed, and that rule read back from it first: without the read the move stops,
+  because an environment that does not exist yet is created without protection rules when a workflow
+  first names it
+  (https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments;
+  https://docs.github.com/en/rest/deployments/environments#create-or-update-an-environment;
+  https://docs.github.com/en/rest/deployments/branch-policies#create-a-deployment-branch-policy). It
+  is named by the pin change of step 4. A write that lands late then reaches an environment whose
   value is revoked and which the caller no longer names. The new value is installed, and the move
   returns to the fourth step, the pin change, as if nothing had happened. It is not complete until
   the fifth step's proof, whatever was recorded before.
