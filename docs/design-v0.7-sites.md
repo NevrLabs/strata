@@ -1983,21 +1983,30 @@ off. To the first request only the fresh-source answer is accepted:
 `201`, which the route returns for a new source; `200` is a rotation of a revoked one and `409` a
 live conflict (`src/plugin/routes/sync-sources.ts:40-55`), and either, any other status or an
 ambiguous response stops here — the status is read, never piped on. A `201` whose answer was lost is
-a state of its own: the source exists and is live, and its token reached nobody. It is not repeated
-in the hope of a `201` — the repeat answers `409` — and no replacement is installed over it. The
-list is read, `GET /_strata/admin/sync-sources`, which shows every push source and whether it is
-revoked (`src/store/sync.ts:361-365`); the new row is revoked with `DELETE
-/_strata/admin/sync-sources/<id>`, whose stock revoke clears the hash (`:380-400`) and leaves no
-page to lose; that is read back as revoked in the list; and only then is the `POST` made again. That
-repeat is the one place a `200` is accepted, and only with `rotated: true` and the id of the row
-just read back as revoked: the route answers `200` for a rotation and `201` for a new source
+a state of its own: the source exists and is live, and its token reached nobody, so installation
+stops here and the source is recovered under one record — the recorded fresh attempt, the exact key
+and the operator who made it. It is not repeated in the hope of a `201` — the repeat answers `409` —
+and no replacement is installed over it. On the same target, the new live row is uniquely attributed
+to that recorded attempt before any revoke: the exact key, its stable id and the creation evidence,
+read under that one authorized operator; a `409`, a list entry alone or any inference from the
+status is no attribution of identity or permission. If attribution, authorization or the unused,
+uninstalled state cannot be verified, stop without revoking.
+
+The list is read, `GET /_strata/admin/sync-sources`, which shows every push source and whether it is
+revoked (`src/store/sync.ts:361-365`); revoke only that id with `DELETE
+/_strata/admin/sync-sources/<id>`, whose stock revoke clears the hash (`:380-400`) and leaves pages
+intact — the recovery is for the newly created, unused row only, and its unused, uninstalled state
+is verified above rather than assumed of the delete — and read the same row back as revoked in the
+list, verifying that it is the row the same key will rotate. Then repeat once, under that same
+recovery record and only once: the route answers `200` for a rotation and `201` for a new source
 (`src/plugin/routes/sync-sources.ts:51`), and the store returns that id and that flag with the token
-(`src/store/sync.ts:298,357`); the source keeps its id, so no second row is created. On this repeat
-a `201`, a `200` without both, any other status or an ambiguous body stops here, as above. A repeat
-whose answer is lost is the same state once more — the source is live and its token reached nobody —
-and the same steps recover it: the list is read, that live row is revoked and read back as revoked,
-and the `POST` is made again; a list that does not show the expected row, live or revoked, stops
-here, and nothing is installed before a `200` with both was received. The returned token goes
+(`src/store/sync.ts:298,357`), so the repeat accepts only `200` with `rotated: true`, the same
+expected id and a valid returned token. On that repeat a `201`, an id mismatch, a missing field,
+another status or ambiguity stops before any value is installed, and the source keeps its id, so no
+second row is created. A repeat whose answer is lost is the same state once more and opens a new
+record with the same steps — attribute the live row, revoke it, read it back as revoked, repeat —
+and a list that does not show the expected row, live or revoked, stops here: nothing is installed
+before a `200` with both was received. The returned token goes
 straight into `gh secret set STRATA_SYNC_TOKEN --env sync -R NevrLabs/strata-site`, and `STRATA_URL`
 = `https://strata.nevrlabs.com` the same way. The token is not a repository secret: any workflow
 that a same-repository pull request runs can read one of those before its merge, and the push
