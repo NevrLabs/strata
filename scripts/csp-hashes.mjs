@@ -21,7 +21,7 @@ const hashOf = (body) => `'sha256-${createHash('sha256').update(body, 'utf8').di
 function problems(header, html) {
   const script = String(header)
     .split(';')
-    .find((part) => part.trim().startsWith('script-src'));
+    .find((part) => /^script-src(\s|$)/.test(part.trim()));
   if (script === undefined) return ['no script-src directive in the header'];
   if (/'unsafe-inline'/.test(script)) return ["script-src still allows 'unsafe-inline'"];
   const inline = [...html.matchAll(INLINE)].map((match) => match[1]);
