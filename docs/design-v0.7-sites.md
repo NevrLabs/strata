@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8u, answer the automated reviewer's passes on `8ca8f6f`
-through `b62e935`.
+TypeScript. The fix rounds after it, 8b to 8v, answer the automated reviewer's passes on `8ca8f6f`
+through `159dffd`.
 
 ## 0. Where each decision comes from
 
@@ -839,42 +839,48 @@ Steps, in order:
      owner, a release that merely carries the file into `main` was reviewed as no first install, and
      so may write nothing to the database, not even the first file of an empty one. A revert that
      removed the file and a later pull request that added it again change nothing: both are younger
-     than the left the ledger. If `main` moved before that release served — the freshness check
-     below stops it, and a stopped release can no longer retry — that handoff is the only way on,
-     written where the authorization is: its `deploy/first-install` — four `Key: value` lines,
-     `Worker: <name>`, `Account: <account id>`, `D1: <database id>` and `Bucket: <the attachment
-     bucket's name> @ <its jurisdiction>`, `default` when the config sets none, to which a handoff
-     adds two — also holds `Resumes: <full SHA of the interrupted release> at <its Strata commit>` —
-     one SHA twice on the wiki — and `Ledger: <the applied names, comma-separated, in Wrangler's
-     order>`, the observed ledger, with nothing after the colon when it is empty. The run requires
-     that list to equal the live ledger's names in order, and every run of the named release's
-     commit to have ended (`gh run list -R ${GITHUB_REPOSITORY} --commit <SHA> --json status`
-     answers `completed` for each), so that nothing applies after the snapshot was taken. The named
-     release's own file, read at its SHA (`gh api "repos/${GITHUB_REPOSITORY}/contents/<the site's
-     path to it>?ref=<SHA>"`), must declare the same `Worker:`, `Account:`, `D1:` and `Bucket:` as
-     this release's, so that a handoff cannot move the install to another Worker, database or
-     bucket. Its Strata commit is not the successor's to choose: on the wiki it is the named SHA
-     itself, and on an installed site it is the commit the named release's `pnpm-lock.yaml` records
-     for `@nevrlabs/strata` (`contents/pnpm-lock.yaml?ref=<SHA>`), which the `Resumes:` line must
+     than the owner's commit, which stays the oldest entry. If `main` moved before that release
+     served — the freshness check below stops it, and a stopped release can no longer retry — that
+     handoff is the only way on, written where the authorization is: its `deploy/first-install` —
+     four `Key: value` lines, `Worker: <name>`, `Account: <account id>`, `D1: <database id>` and
+     `Bucket: <the attachment bucket's name> @ <its jurisdiction>`, `default` when the config sets
+     none, to which a handoff adds two — also holds `Resumes: <full SHA of the interrupted release>
+     at <its Strata commit>` — one SHA twice on the wiki — and `Ledger: <the applied names,
+     comma-separated, in Wrangler's order>`, the observed ledger, with nothing after the colon when
+     it is empty. The run requires that list to equal the live ledger's names in order, and every
+     run of the named release's commit to have ended (`gh run list -R ${GITHUB_REPOSITORY} --commit
+     <SHA> --json status` answers `completed` for each), so that nothing applies after the snapshot
+     was taken. The named release's own file, read at its SHA (`gh api
+     "repos/${GITHUB_REPOSITORY}/contents/<the site's path to it>?ref=<SHA>"`), and this release's,
+     must each declare the same `Worker:`, `Account:`, `D1:` and `Bucket:` as the file of the
+     release that owns the install, the oldest entry of the listing: authority over the target comes
+     from that one authorization and from nothing since. A handoff that changes any of the four is
+     refused, and a later handoff that carries or repeats the change is refused with it, so a
+     handoff cannot move the install to another Worker, account, database or bucket. Its Strata
+     commit is not the successor's to choose: on the wiki it is the named SHA itself, and on an
+     installed site it is the commit the named release's own lockfile records for `@nevrlabs/strata`
+     — `sites/<name>/pnpm-lock.yaml`, the file that release installed from, never the repository
+     root's (`contents/sites/<name>/pnpm-lock.yaml?ref=<SHA>`) — which the `Resumes:` line must
      repeat. The named release must be the last one authorized for the install: the newest entry of
-     that listing older than this release — a handoff that modified the file is one such entry —
-     whose own migration list holds the live ledger as an ordered prefix, so that a new handoff
-     cannot name an earlier release and pass over the one that last touched the ledger; any other
-     name stops the gate. Every release that may write to the database is in that listing, because a
-     successor writes only under a handoff, which modifies the file. That list is read at the named
-     Strata commit, as every list is, and the live ledger must be an ordered prefix of the package's
-     `migrations/` at that commit and at this release's: a ledger the named release's own list
-     cannot contain was not left by it. The named Strata commit must be contained in this release's
-     (`gh api repos/NevrLabs/strata/compare/<named>...<this release's>` answering `ahead` or
-     `identical`), so that by rule 1 the interrupted release's files are an ordered prefix of the
-     target's; then the empty baseline admits the live ledger as above and the release applies what
-     is left. A handoff is adopted once, on that exact ledger; one that itself stopped after
-     applying files is not retried, because nothing can tell its progress from another release's —
-     it is named by a new handoff, with the ledger it left, and the gate checks that it is named.
-     The file is deleted in the first release after a receipt shows a serving version: a release
-     that carries it afterwards finds a Worker with deployments and is an ordinary one. On the empty
-     baseline `added` is every file in the package's `migrations/` at this release's commit, and the
-     upgrade-edge check does not apply.
+     that listing older than this release whose file declares the owner's four values — a handoff
+     that modified the file is one such entry; one that changed the target never acquired authority
+     and is passed over — and whose own migration list holds the live ledger as an ordered prefix,
+     so that a new handoff cannot name an earlier release and pass over the one that last touched
+     the ledger; any other name stops the gate. Every release that may write to the database is in
+     that listing, because a successor writes only under a handoff, which modifies the file. That
+     list is read at the named Strata commit, as every list is, and the live ledger must be an
+     ordered prefix of the package's `migrations/` at that commit and at this release's: a ledger
+     the named release's own list cannot contain was not left by it. The named Strata commit must be
+     contained in this release's (`gh api repos/NevrLabs/strata/compare/<named>...<this release's>`
+     answering `ahead` or `identical`), so that by rule 1 the interrupted release's files are an
+     ordered prefix of the target's; then the empty baseline admits the live ledger as above and the
+     release applies what is left. A handoff is adopted once, on that exact ledger; one that itself
+     stopped after applying files is not retried, because nothing can tell its progress from another
+     release's — it is named by a new handoff, with the ledger it left, and the gate checks that it
+     is named. The file is deleted in the first release after a receipt shows a serving version: a
+     release that carries it afterwards finds a Worker with deployments and is an ordinary one. On
+     the empty baseline `added` is every file in the package's `migrations/` at this release's
+     commit, and the upgrade-edge check does not apply.
    - **Two comparisons, named.** *Live ledger ahead of the serving release* is an interrupted
      upgrade. *Live ledger containing a file outside the target* is a revert or a deployment on
      an older pin. They are checked differently, and neither is a set comparison.
