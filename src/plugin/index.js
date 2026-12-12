@@ -50,6 +50,8 @@ export function strata({ levels = DEFAULT_LEVELS } = {}) {
               // PROBE (reverted by the next commit): the registration is removed
               // here only to record the red run of the two assertions that cover
               // it — test/plugin/config.test.ts and the clean-site job's request.
+              // `void` keeps lint quiet so the two assertions are what fail.
+              void addMiddleware;
               // addMiddleware({ entrypoint: new URL('./middleware.ts', import.meta.url), order: 'pre' });
               // F13: the one ladder the runtime sees is this list, as a virtual
               // module (`src/levels.ts` re-exports it).
