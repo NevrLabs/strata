@@ -587,14 +587,16 @@ happened to install.
   condition, `./src/plugin/index.d.ts`, beside the `default`, and S1 writes that declaration by hand
   next to the file, describing the exports the file has; because nothing else checks a hand-written
   declaration, S1 adds one test assertion that the declaration's exported names equal the file's —
-  names only, not the signatures, whose proof is the two gates below.
+  names only, not the signatures.
 
 Two gates, named separately: **the package's sources pass the root check** (U7, S1), and **a clean
 consumer passes `astro check` and a rendered request** — the S1 tarball fixture and the S2 fixture
-builds, and after S3 the wiki in its own directory — which proves the exported declarations and the
-runtime together. The git-installed site check of §5.1 is a third, different check, not this one.
-Including site types in a check has never proved the package's sources, and this document stops
-implying it.
+builds, and after S3 the wiki in its own directory — which bound the proof of the declarations: the
+root check reads the implementation through its JSDoc, and the clean consumer checks its own typed
+usage of the declarations and the rendered request. Neither compares every public signature, and no
+type-equality test is added. The git-installed site check of §5.1 is a third, different check, not
+this one. Including site types in a check has never proved the package's sources, and this document
+stops implying it.
 
 ## 3. Every file that moves, is added or is deleted
 
@@ -640,8 +642,8 @@ Paths: the repository root is `./`; the wiki site, if Q-W keeps it here, is `sit
 | `.github/workflows/sync.yml` | gains two optional inputs: `environment` (string, default empty), which its job sets as `environment: ${{ inputs.environment }}`, and `main-head-only` (boolean, default `false`), the opt-in of §1. A caller that passes neither must be unaffected, head check and all — U12, unverified before S3 and proved by a disposable probe before S3 ships it (§12.1). Only an opted-in caller's publishing job gains, as its first step and on every attempt, the check of §1: exactly one valid `refs/heads/main` SHA equal to `github.sha`, and its own ref `refs/heads/main`, or the job ends before its first write. An existing caller — by a mutable ref or by a direct dispatch — passes nothing and keeps the behaviour it has (§1) | the example site's sync token sits behind a `main`-restricted environment (§5 step 9): a repository secret is readable by any same-repository pull-request run |
 | `.github/workflows/ci.yml` | below; §2.6 rule 1's check is already in it from S1 (the S1 table above) and is not changed here | — |
 | `scripts/smoke.sh` | addresses its inputs from its own location: `ROOT=$(cd "$(dirname "$0")/.." && pwd)`, then `$ROOT/test/fixtures/seed.sql` and `$ROOT/scripts/csp-hashes.mjs` (`scripts/smoke.sh:15,213` are relative paths today); A1's `--persist-to` isolation stays; its Wrangler commands name the D1 database `strata-wiki` and the R2 bucket `strata-wiki-files` (`:15,19,194`), which are the names behind the Worker's `DB` and `FILES` bindings (`wrangler.jsonc`), so the move keeps both names in one place; every Wrangler command keeps A1's `--persist-to` | every existing assertion is kept; CI calls `bash ../../scripts/smoke.sh` from `sites/wiki`; and A1's two later checks, a port taken from `STRATA_SMOKE_PORT` and a who-answers probe before any check (`docs/design.md:311-322` at the pin), which A1 adds to the script before S3 (§10's order) and S3 carries; the script at `65024ec` has neither (`scripts/smoke.sh:8`, `:29-32`) |
-| `scripts/guards.mjs` | `sources` (`:24`) becomes one site-owned scope when S3 gives the guard a site root as an argument (§5.1): every script file under `sites/<name>/` — the whole site, because a page can import a module from anywhere in it (`src/pages/x.astro` from `../../lib/db.ts`) — except `node_modules`, `dist`, `.astro`, `.wrangler`, `.worker-snapshot` and `public`, the site's `astro.config.mjs` included as the root's is; the K1 scan's path predicate (`:73`, `path.startsWith('src/')`) becomes `/^(src\|sites\/[^/]+)\//`, with the exceptions of `:72` kept for `src/` only; the K12 scan's extension filter (`:39`, `ts\|mjs\|astro`) becomes every script extension of `eslint.config.mjs:16` plus `astro`; a new self-check runs both predicates over three fixtures read as site paths (`test/fixtures/site-k1.astro` as `sites/wiki/src/pages/k1.astro`, `test/fixtures/site-k12.js` as `sites/wiki/src/k12.js`, `test/fixtures/site-k1-outside.ts` as `sites/wiki/lib/db.ts` — a module outside `src` that reads `env.DB`) and fails unless all are reported, the outside one by the guard for its own rule and by the site lint of §5.1 for `no-restricted-imports` — each fails it for its own rule, and neither is accepted as proof of the other; the K1 frontmatter scan gains a predicate that fails any import from `cloudflare:workers`, with `test/fixtures/site-k1-alias.astro` as its negative | the K1 fixture proof (`:47-69`) unchanged; the new self-check is the negative fixture for site code |
-| `eslint.config.mjs` | `files` (`:52`) adds `sites/**/*.${EXT}` — the whole site tree, not `src/**` alone, because a page can import a module from anywhere in the site; ignores (`:25-34`) add `sites/*/public/**`, `sites/*/dist/**`, `sites/*/.astro/**`, `sites/*/.wrangler/**`, `sites/*/.worker-snapshot/**`, `sites/*/worker-configuration.d.ts`; its K1 block (`K1`, `D1_SYNTAX`, `ENV_IMPORT`, `:4-21`) is not in this file any more: S1 moved it to `eslint.k1.mjs` (the S1 table above), which this config imports and the package exports and packs as `./eslint/k1`, so a site imports `@nevrlabs/strata/eslint/k1` (§2.1, §2.4) | K1's lint rules then apply to all of a site's code, wherever a page imports it from (§5.1) |
+| `scripts/guards.mjs` | `sources` (`:24`) becomes one site-owned scope when S3 gives the guard a site root as an argument (§5.1): every script file under that root, site-relative — the whole site, for the root install (`src/` under the repository root), the wiki (`sites/<name>/`) and a standalone site (`../site`) alike, because every path is normalized against the verified root before any predicate tests it — except the one named exclusion set, `node_modules`, `dist`, `.astro`, `.wrangler`, `.worker-snapshot`, `public` and the generated declarations (`worker-configuration.d.ts`), which the lint below reads as its ignores; the site's `astro.config.mjs` included as the root's is, its frontmatter scanned as every `.astro` file's is; the K1 scan's path predicate (`:73`, `path.startsWith('src/')`) is applied to the site-relative path, never to the spelled path, with the exceptions of `:72` kept for `src/` only; the K12 scan's extension filter (`:39`, `ts\|mjs\|astro`) becomes every script extension of `eslint.config.mjs:16` plus `astro`, and that scan carries A2's scan of the publication table and A5's whole-file `INSERT INTO audit` rule over the site scope, whole-file as they are here (admin §12.11, the A2 and A5 rows); a new self-check runs both predicates over three fixtures read as site paths (`test/fixtures/site-k1.astro` as `sites/wiki/src/pages/k1.astro`, `test/fixtures/site-k12.js` as `sites/wiki/src/k12.js`, `test/fixtures/site-k1-outside.ts` as `sites/wiki/lib/db.ts` — a module outside `src` that reads `env.DB`) and fails unless all are reported, the outside one by the guard for its own rule and by the site lint of §5.1 for `no-restricted-imports` — each fails it for its own rule, and neither is accepted as proof of the other; the K1 frontmatter scan gains a predicate that fails any import from `cloudflare:workers`, with `test/fixtures/site-k1-alias.astro` as its negative | the K1 fixture proof (`:47-69`) unchanged; the new self-check is the negative fixture for site code |
+| `eslint.config.mjs` | `files` (`:52`) adds `sites/**/*.${EXT}` — the whole site tree, not `src/**` alone, because a page can import a module from anywhere in the site; ignores (`:25-34`) add the same named exclusion set, site-relative — `sites/*/public/**`, `sites/*/dist/**`, `sites/*/.astro/**`, `sites/*/.wrangler/**`, `sites/*/.worker-snapshot/**`, `sites/*/worker-configuration.d.ts`, `node_modules` being ESLint's own default — the one set the guard reads, so neither scans what the other excepts; its K1 block (`K1`, `D1_SYNTAX`, `ENV_IMPORT`, `:4-21`) is not in this file any more: S1 moved it to `eslint.k1.mjs` (the S1 table above), which this config imports and the package exports and packs as `./eslint/k1`, so a site imports `@nevrlabs/strata/eslint/k1` (§2.1, §2.4) | K1's lint rules then apply to every script file of that scope, wherever a page imports it from (§5.1) |
 | new `scripts/check-site.mjs`, `scripts/deploy-preflight.mjs` | `scripts/deploy-preflight.mjs` is packed (`files`, §2.4), because the deploy's preflight runs from the installed package (§4.1 step 7); `scripts/check-site.mjs` is not packed, because it runs from the Strata checkout that the `site-checks` job makes (§1, §5.1) | the S5 canary runs both end to end on a fresh install; neither runs in the root's `test` |
 | `AGENTS.md` | layout block (`AGENTS.md:15-27`) updated; `src/pages/_strata/` (`:24`) was already wrong (routes live in `src/plugin/routes/`) | — |
 | `README.md` | adds "Make a site" pointing at `NevrLabs/strata-site` | — |
@@ -729,17 +731,17 @@ enforce, and this design says so rather than implying a control GitHub does not 
 under `.github/workflows/` that adds or edits a job naming `production` is a deploy change and is
 reviewed as one, and the repository's ruleset requires the Code Owners' review for that path and for
 everything else that executes or selects tooling under the Cloudflare token, as §5 step 4 lists it
-before any credential is installed: `scripts/deploy-preflight.mjs` and `scripts/check-site.mjs` with
-the modules they import, the selected workspace and site manifests (`package.json`,
-`pnpm-workspace.yaml`, `sites/*/package.json`), the tool configuration (`astro.config.mjs`,
-`eslint.config.mjs`, `eslint.k1.mjs`) and the lockfiles (`pnpm-lock.yaml`,
-`sites/*/pnpm-lock.yaml`), which select the Wrangler and the adapter the steps call — a script-only
-change can alter credential handling or a binding check as surely as a new job can, and so can a
-lockfile. An administrator's read again, named beside the bypass-list read in step 2. The token's
-least privilege (U6) bounds what such a change could do; it does not make that change this workflow.
-The code that is deployed receives the Worker secrets at run time whatever the path rule says; it is
-trusted by the review every change to `main` receives, as all deployed code is. Cloudflare bootstrap
-credentials stay separate (§5 step 2).
+before any credential is installed: the `CODEOWNERS` file itself, `scripts/deploy-preflight.mjs` and
+`scripts/check-site.mjs` with the modules they import, the selected workspace and site manifests
+(`package.json`, `pnpm-workspace.yaml`, `sites/*/package.json`) — the site-local configuration
+included — the tool configuration (`astro.config.mjs`, `eslint.config.mjs`, `eslint.k1.mjs`) and the
+lockfiles (`pnpm-lock.yaml`, `sites/*/pnpm-lock.yaml`), which select the Wrangler and the adapter
+the steps call — a script-only change can alter credential handling or a binding check as surely as
+a new job can, and so can a lockfile. An administrator's read again, named beside the bypass-list
+read in step 2. The token's least privilege (U6) bounds what such a change could do; it does not
+make that change this workflow. The code that is deployed receives the Worker secrets at run time
+whatever the path rule says; it is trusted by the review every change to `main` receives, as all
+deployed code is. Cloudflare bootstrap credentials stay separate (§5 step 2).
 
 **One job, and what that does not buy.** The build (steps 3–6) and the steps that hold the
 production credentials (7–11) run on one runner. Step-local secret scope keeps a value out of a
@@ -849,7 +851,9 @@ Steps, in order:
      is `true`: on a pull request `github.sha` is the merge commit of that pull request, and a dry
      run does not need to be the head of anything
 (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows,
-     `pull_request`). A private repository would need a read-only token, which Q-B decides.
+     `pull_request`). A private repository would need a read-only token, which Q-B decides; its
+     default keeps a private deploy off until that token is approved and the environment controls
+     are proven (§11).
    - Any failure ends the job with nothing installed, no production secret read and no Cloudflare
      mutation. `github.repository` is the site's repository: for the wiki that is this
      repository, for `strata-site` it is that one.
@@ -1031,17 +1035,17 @@ Steps, in order:
      handoff first fetches the first-parent line whole under an explicit refspec,
      `git fetch --unshallow origin refs/heads/main:refs/remotes/origin/main`, with the credential
      passed to that one command and never persisted in the checkout, which step 1 keeps free of one:
-     for a private repository that is the read-only token Q-B agrees, and a public one needs none.
-     It validates the ref before it traverses any history — the tip it fetched equals the `main`
-     head this step re-read, and the repository is no longer shallow
-     (`git rev-parse --is-shallow-repository` answers `false`) — and holds
-     `refs/remotes/origin/main` immutable for the step; nothing fetches into it again.
-     Before that history is used at all, `main` is verified to be append-only by rule: an enforced
-     rule against force-pushes and deletion on `main`, read by an administrator together with its
-     empty bypass list (§4.1 step 2), because a complete fetched ref proves neither that no rewrite
-     happened before the fetch nor that an authorized marker was not replaced — or, where that
-     cannot be verified, an expressly authorized, persistent recovery record naming the owner and
-     the target. Then the fixed marker is looked for in the tree of every commit on the fetched
+     for a private repository that is the read-only token Q-B agrees — by Q-B's default a private
+     deploy stays off until it is approved (§11) — and a public one needs none. It validates the ref
+     before it traverses any history — the tip it fetched equals the `main` head this step re-read,
+     and the repository is no longer shallow (`git rev-parse --is-shallow-repository` answers
+     `false`) — and holds `refs/remotes/origin/main` immutable for the step; nothing fetches into it
+     again. Before that history is used at all, `main` is verified to be append-only by rule: an
+     enforced rule against force-pushes and deletion on `main`, read by an administrator together
+     with its empty bypass list (§4.1 step 2), because a complete fetched ref proves neither that no
+     rewrite happened before the fetch nor that an authorized marker was not replaced — or, where
+     that cannot be verified, an expressly authorized, persistent recovery record naming the owner
+     and the target. Then the fixed marker is looked for in the tree of every commit on the fetched
      first-parent line and in the tree of that commit's first parent, where `<path>` is the site's
      fixed path to the marker: `deploy/first-install` at a root install,
      `sites/<name>/deploy/first-install` in the workspace. Each tree is read as a tree — the entry's
@@ -1779,40 +1783,52 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     operator reads what serves and continues only while it is the public-only version; a different
     version ends the cleanup, and the removal is planned again. Every secret deletion, here and in
     §10's pull retirement, is an account-side write under the writer hold and follows one clause. A
-    durable **pre-request** record is written first — the target account and Worker, the baseline
-    deployment and version ids, the expected name and the established operator identity — because
-    `wrangler secret delete` calls the Worker secrets DELETE, prints success and no id, and a secret
-    put "creates a new version of the Worker and deploys it immediately"
-    (https://developers.cloudflare.com/workers/configuration/secrets/, as §4.1 says of
-    `wrangler secret put`; `wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`): the freeze
-    stops workflow deploys, not that, so it is the window's authorized write and nothing else is.
-    After the deletion, a same-target
+    durable **pre-request** record is written before each deletion — the target account, Worker and
+    config, the baseline deployment and version ids, the name to delete, the established operator
+    identity and the request time. It is written because `wrangler secret delete` calls the Worker
+    secrets DELETE and prints success and no id
+    (`wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`), and a secret, put or deleted,
+    "creates a new version of the Worker and deploys it immediately"
+    (https://developers.cloudflare.com/workers/configuration/secrets/, which says it of the delete
+    as §4.1 says of the put): the freeze stops workflow deploys, not that, so these deletions are
+    the window's only account writes and nothing else is. After the deletion, a same-target
     `wrangler deployments list --json --name <worker> --config <config>` must show the baseline
-    still in its list, exactly one successor after it, and that successor's provenance — author,
-    source and time (`wrangler/src/versions/deployments/list.ts:59-66` prints the returned
-    deployments as JSON; its text leaves the deployment id out on purpose, `:104`) — and
+    still in its list and exactly one successor after it, that successor attributable to the
+    recorded request and identity under the hold — author, source and time
+    (`wrangler/src/versions/deployments/list.ts:59-66` prints the returned deployments as JSON; its
+    text leaves the deployment id out on purpose, `:104`) — and
     `wrangler versions view <it> --name <worker> --config <config> --json`
     (`wrangler/src/versions/view.ts:67-70`) must show it created after the recorded baseline, under
     the operator identity the record established (`metadata.created_on`, `metadata.author_email`,
     which need not name a particular human for every token or session), with `resources.bindings`
-    equal to the baseline's except that the deleted name is gone. Equal bindings are a necessary
-    test, not the proof: they do not make two versions the same code or secret values. Adoption is
+    equal to the baseline's except that the deleted name is gone. The successor must also be the
+    serving version — `deployments status --json --name <worker> --config <config>` on the same
+    target shows it at 100 percent — carrying the binding change the record expected and the mode
+    the cleanup is for, public-only here and push-only in §10. Equal bindings are a necessary test,
+    not the proof: they do not make two versions the same code or secret values. Adoption is
     conditional on unambiguous provenance under the hold; an absent author, baseline or history,
     more than one successor, or any uncertainty means stop, not a guess, and an in-flight or
     unanswered deployment change is not made safe by one read. A resumed cleanup adopts an
     unrecorded serving version by the same test — never for being what serves — and goes on with the
-    names `wrangler secret list` still shows. A version that fails the test ends the cleanup, which
-    is planned again. The gate of each deletion is the absent-name readback that follows it —
-    `wrangler secret list` no longer naming it — never the delete command's exit status. The
-    operator then reads back the actual binding-name set and re-runs this acceptance before calling
-    the site public-only complete. From then on a version older than the public-only release is not
-    a rollback target (§4.4 path (a)): it signs in with the client and session bindings just
-    removed. The receipt marks those versions signed-in-retired; rolling back to one is a new
-    transition that first restores the client and those bindings and reads them back, and after any
-    rollback the readback of §4.3 tests the mode the target serves. Omitting a name from
-    `--secrets-file` is not deletion (§4 step 10), and removal first would break code that is still
-    serving signed-in. If the removal and its readback cannot be done under the approved transition,
-    the site is not claimed "only `OPERATOR_TOKEN`" and the rollout is not completed silently.
+    names the same-target `wrangler secret list` still shows. A version that fails the test ends the
+    cleanup, which is planned again. No uncertain successor, unreadable history, unfinished request
+    or failed absence read authorizes another deletion. The gate of each deletion is the absent-name
+    readback that follows it — a successful
+    `wrangler secret list --name <worker> --config <config> --format json` in the recorded account,
+    which takes the Worker by name, resolves the account from the config and prints JSON by default
+    (`wrangler/src/secret/index.ts:319-330,347-378`), and no longer names it — never the delete
+    command's exit status. A GitHub environment secret is another kind of deletion and makes no
+    Worker version: its readback is the same repository's exact environment secret-name list,
+    `gh secret list --env <environment> -R <repository>`, and nothing else. The operator then reads
+    back the actual binding-name set and re-runs this acceptance before calling the site public-only
+    complete. From then on a version older than the public-only release is not a rollback target
+    (§4.4 path (a)): it signs in with the client and session bindings just removed. The receipt
+    marks those versions signed-in-retired; rolling back to one is a new transition that first
+    restores the client and those bindings and reads them back, and after any rollback the readback
+    of §4.3 tests the mode the target serves. Omitting a name from `--secrets-file` is not deletion
+    (§4 step 10), and removal first would break code that is still serving signed-in. If the removal
+    and its readback cannot be done under the approved transition, the site is not claimed "only
+    `OPERATOR_TOKEN`" and the rollout is not completed silently.
 
 In order (👤 = a person in a browser or a console):
 
@@ -1827,16 +1843,17 @@ In order (👤 = a person in a browser or a console):
 3. 👤 **Sign-in (signed-in branch only).** The application and project above; client id and project id go into `wrangler.jsonc` vars.
 4. **Repository.** The owner creates `NevrLabs/strata-site`, public as `NevrLabs/strata` is — the
    anonymous `ls-remote` of §4.1 step 2 depends on that; a private one needs the read-only token Q-B
-   decides and, on the Free, Pro and Team plans, loses the required reviewers of step 7, which exist
-   there for public repositories only — and turns on branch protection for `main` (Q-B); this lane
-   creates nothing. Before the deploy arm is turned on, the operator reads back for both
-   repositories — `NevrLabs/strata` and `NevrLabs/strata-site` — and records in the site's first
-   pull request: the caller's own Actions policy (`repos/{owner}/{repo}/actions/permissions`, not
-   the producer's `/access` endpoint), the required checks' actual context names, source and a
-   successful run on a test merge commit, and the active rules on `main`
-   (`repos/{owner}/{repo}/rules/branches/main`) with the applicable rulesets' bypass lists read by
-   an administrator. None of it is inferred from today's settings, from an org-wide default, or from
-   `ref_protected`.
+   decides — its default is that a private deploy stays off until that token is approved and the
+   environment controls are proven (§11) — and, on the Free, Pro and Team plans, loses the required
+   reviewers of step 7, which exist there for public repositories only — and turns on branch
+   protection for `main` (Q-B); this lane creates nothing. Before the deploy arm is turned on, the
+   operator reads back for both repositories — `NevrLabs/strata` and `NevrLabs/strata-site` — and
+   records in the site's first pull request: the caller's own Actions policy
+   (`repos/{owner}/{repo}/actions/permissions`, not the producer's `/access` endpoint), the required
+   checks' actual context names, source and a successful run on a test merge commit, and the active
+   rules on `main` (`repos/{owner}/{repo}/rules/branches/main`) with the applicable rulesets' bypass
+   lists read by an administrator. None of it is inferred from today's settings, from an org-wide
+   default, or from `ref_protected`.
 
    Before any credential is installed (step 7), the same record carries the production trust model
    as a named decision row — Q-B's choice, with its owner, its date and the acceptance evidence that
@@ -1846,28 +1863,38 @@ In order (👤 = a person in a browser or a console):
    "CODEOWNERS file location"), covering itself and every path that executes or selects tooling
    under the token (§4.1: `.github/CODEOWNERS` and `.github/workflows/**`, the privileged scripts
    and the modules they import, the selected workspace and site manifests, the tool configuration,
-   the lockfiles); and an enforced review rule with Code Owners review required and self-review
-   prevented. Neither the file nor the rule exists in the product tree today: at `65024ec` there is
-   no `CODEOWNERS` under `.github/`, in the root or under `docs/`. The default of Q-B is usable only
-   after both are installed and proven on `NevrLabs/strata` and `NevrLabs/strata-site`: the operator
-   records the actual base-branch ownership of those paths and exercises two pull requests on each
-   repository before provisioning — a workflow-only change and a preflight-only change — and
-   requires the Code Owners' review to be demanded of each.
+   the lockfiles); and an enforced review rule that requires the Code Owners' review. Those are two
+   controls and are named apart: the branch rule demands that review of the change; preventing
+   self-review is the `production` environment's own setting (step 7), and a ruleset has no such
+   switch. The `production` environment's policy is verified independently of the file and the rule
+   — restricted to `main`, its required reviewers, **Prevent self-review** on, no admin bypass.
+   Neither the file nor the rule exists in the product tree today: at `65024ec` there is no
+   `CODEOWNERS` under `.github/`, in the root or under `docs/`. The default of Q-B is usable only
+   after the file, the rule and the environment's policy are installed and proven on
+   `NevrLabs/strata` and `NevrLabs/strata-site`, and before either repository installs a credential
+   or moves a production value: the operator records the actual base-branch ownership of those paths
+   and exercises two pull requests on each repository on the exact candidate — a workflow-only
+   change and a preflight-only change — and requires the Code Owners' review to be demanded of each
+   and each required check to be produced there. A context with no producer is never required.
 
 5. **D1 and R2.** In a checkout of the site with its dependencies installed, so the pinned Wrangler runs, the operator, authenticated to the account of step 1, runs `pnpm exec wrangler d1 create strata-nevrlabs` — it "provides the binding and UUID that you will put in your config file" (https://developers.cloudflare.com/d1/wrangler-commands/) — and `pnpm exec wrangler r2 bucket create strata-nevrlabs-files` (https://developers.cloudflare.com/r2/buckets/create-buckets/).
 6. **First commit: only what runs.** `package.json`, `pnpm-lock.yaml`, `tsconfig.json`, `eslint.config.mjs`, `.gitignore`, `astro.config.mjs`, `wrangler.jsonc` with the real D1 id, `src/worker.ts`, `src/env.d.ts`, `src/content.config.ts`, `public/_headers`, the landing page and its CSS and assets once the mockup is approved, and `deploy.yml` with the `pull_request` trigger only. No `docs/` and no `sync.yml` yet. The pull request's dry run (§4 steps 1–6) must pass; `wrangler.jsonc` is committed and on `main` before any deploy.
-7. **Environment secrets.** `gh secret set --env production -R NevrLabs/strata-site` for
-   `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `OPERATOR_TOKEN` and, on the signed-in branch,
-   `OIDC_CLIENT_SECRET` and `SESSION_SECRET` (`openssl rand -base64 32`; at least 32 characters,
-   `src/auth/config.ts:30,37`). Each value is piped from where it is made, never printed. The
-   `production` environment is restricted to `main`, requires an approval with **Prevent
-   self-review** selected — without it a required reviewer may approve a run they triggered; the
-   page is
-   https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments,
-   "Required reviewers" — and has no admin bypass; "independent approval" below means that setting
-   on; `pull-request` holds no secret (§4.1, Q-B). Then read back that none of the mapped names
-   exists at repository or organisation level (`gh secret list -R NevrLabs/strata-site`, and the
-   organisation's list under an administrator); one that does reaches the pull-request arm.
+7. **Environment policy, then environment secrets.** The `production` environment is created first
+    with its policy and read back before any value is placed in it, as step 9 does for `sync`,
+    because an environment that does not exist yet is created without protection rules when a
+    workflow first names it
+    (https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments):
+    it is restricted to `main`, requires an approval with **Prevent self-review** selected — without
+    it a required reviewer may approve a run they triggered; the page is
+    https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments,
+    "Required reviewers" — and has no admin bypass; "independent approval" below means that setting
+    on; `pull-request` holds no secret (§4.1, Q-B). It is read back as well that none of the mapped
+    names exists at repository or organisation level (`gh secret list -R NevrLabs/strata-site`, and
+    the organisation's list under an administrator); one that does reaches the pull-request arm.
+    Only then `gh secret set --env production -R NevrLabs/strata-site` for `CLOUDFLARE_API_TOKEN`,
+    `CLOUDFLARE_ACCOUNT_ID`, `OPERATOR_TOKEN` and, on the signed-in branch, `OIDC_CLIENT_SECRET` and
+    `SESSION_SECRET` (`openssl rand -base64 32`; at least 32 characters,
+    `src/auth/config.ts:30,37`). Each value is piped from where it is made, never printed.
 8. **Deploy.** A second commit adds the `push` and `workflow_dispatch` triggers to `deploy.yml`,
    `deploy/first-install` (§4.1 step 9) among them; its merge runs the first deploy. The log shows
    every package migration with ✅ (0002 seeds one
@@ -1965,11 +1992,14 @@ acceptance. The product's own `docs/` tree is not pushed as public content until
 `65024ec`, `docs/design.md:129` still carries a Warden example. The inventory is not re-checked by
 the sync: `level: 1` is read from frontmatter on every later push, and the push endpoint takes it.
 What stands behind it is the docs repository's own rule: the sync runs from a push to its `main`,
-and Q-B's branch protection is asked for that repository too, with its stale approvals dismissed on
-push, so that every later file and every replacement body arrives through a pull request reviewed on
-the revision that merged: an approval given to an earlier revision is dismissed by the next push and
-carries nothing, where a ruleset that keeps stale approvals would let a later, unreviewed body
-publish under it. The sync does not check that itself: an administrator's read of that setting —
+and Q-B's protection is asked for that repository too, in the form a docs-only repository can prove
+— enforced pull-request review on the merged revision, no bypass actor, and stale approvals
+dismissed on push — and not in the two deploy contexts, `site / site` and `site-checks`, which a
+repository without a deploy workflow does not produce and is not asked for. So every later file and
+every replacement body arrives through a pull request reviewed on the revision that merged: an
+approval given to an earlier revision is dismissed by the next push and carries nothing, where a
+ruleset that keeps stale approvals would let a later, unreviewed body publish under it. The sync
+does not check that itself: an administrator's read of that setting —
 `dismiss_stale_reviews_on_push`, a ruleset parameter (https://docs.github.com/en/rest/repos/rules) —
 is a precondition of registering the source, as the bypass-list read is of arming deploy (§4.1 step
 2); the active rules of a branch are readable with Metadata, which the run token has; that read does
@@ -1998,54 +2028,66 @@ negatives and require them to fail.
 
 - **Resolution.** Reads `<site-dir>`'s installed `@nevrlabs/strata` and refuses anything but the checked-out commit — a `link:` into this checkout or a git resolution naming `strata-commit`; a registry tarball or another commit fails, so the checks cannot silently run against a different package.
 - **Guards.** One concrete site-owned module scope is scanned, and every check below scans it: the
-  whole site tree under `<site-dir>`, with `node_modules`, `dist`, `.astro`, `.wrangler`,
-  `.worker-snapshot` and `public` excepted — the site's `astro.config.mjs` included, as the root's
-  is (`scripts/guards.mjs:24`) — never `src/**` alone, because a page can import a module from
-  anywhere in the site (`src/pages/x.astro` from `../../lib/db.ts`). The runner invokes
-  `scripts/guards.mjs` from the Strata checkout with that scope as one argument, the site directory
-  as a path relative to the guard's own working directory (`../site` in §1's `site-checks` job,
-  whose two checkouts sit side by side); the guard has no site-root mode at `65024ec` — it takes no
-  argument, walks `'src'` from its working directory (`:24`) and stats each entry relative to it
-  (`:18-22`, `statSync` at `:21`) — and S3 adds that argument. So K1's `.astro` scan and K12's
-  audit-write scan apply to the site's own code exactly as they apply here (§3, §9). A static scan
-  is a guardrail, not an import boundary: it proves what the selected paths contain, and `public`,
+  whole site tree under `<site-dir>`, with the one named exclusion set excepted — `node_modules`,
+  `dist`, `.astro`, `.wrangler`, `.worker-snapshot`, `public` and the generated declarations
+  (`worker-configuration.d.ts`) — which the lint below reads as its ignores, the site's
+  `astro.config.mjs` included, as the root's is (`scripts/guards.mjs:24`) — never `src/**` alone,
+  because a page can import a module from anywhere in the site (`src/pages/x.astro` from
+  `../../lib/db.ts`). The runner invokes `scripts/guards.mjs` from the Strata checkout with that
+  scope as one argument, the site directory as a path relative to the guard's own working directory
+  (`../site` in §1's `site-checks` job, whose two checkouts sit side by side); the guard has no
+  site-root mode at `65024ec` — it takes no argument, walks `'src'` from its working directory
+  (`:24`) and stats each entry relative to it (`:18-22`, `statSync` at `:21`, which follows a
+  symlink) — and S3 adds that argument with one normalization: every path the guard sees is made
+  relative to the verified site root before any predicate tests it, so the same site-relative scope
+  serves the root install (`src/` under the repository root), the wiki (`sites/<name>/`) and a
+  standalone site (`../site`) alike, and no predicate is written against the spelled path. So K1's
+  `.astro` scan and K12's audit-write scan apply to the site's own code exactly as they apply here
+  (§3, §9), and the K12 scan carries A2's scan of the publication table and A5's whole-file
+  `INSERT INTO audit` rule, whole-file as they are here (§10, what S3 lands on). A static scan is a
+  guardrail, not an import boundary: it proves what the selected paths contain, and `public`,
   generated or excluded directories, linked or external sources and import forms the scanners cannot
   read are not proven by it. Reviewed dependencies are a stated trust boundary — what the lockfile
   admits is what the build runs. For reviewed site-owned server code one isolated check closes the
-  rest: after the build, the runner compares the first-party modules the server bundle actually
-  contains with the scanned scope and fails on any that lies outside it, so an ignored, generated,
-  linked or out-of-tree source never becomes a first-party server input; its fixtures are a page
-  importing a module from a gitignored directory, from a generated one, through a symlink to a file
-  outside the site and from under `public`, and each must fail it. The scanners are line predicates
-  and miss an alias — `import { env as runtime } from 'cloudflare:workers'`, then `runtime.DB` — so
-  the runner also lints the site's own scripts with the package's two K1 ESLint rules
-  (`eslint.config.mjs:5-21`, applied at `:54-55`: `no-restricted-syntax` and
-  `no-restricted-imports`, which see the imported name, alias or not), over the same scope. The
-  site's own manifest therefore carries `eslint` and `typescript-eslint` at the package's ranges
-  (`package.json:25,27`), because the site's scripts are `.ts`, which ESLint's default parser cannot
-  read. Its `eslint.config.mjs` has four entries: the site's ignores — the same six exceptions —
-  `...tseslint.configs.recommended`, which gives `.ts` files the TypeScript parser, as
-  `eslint.config.mjs:36` does here; the root's `**/*.d.ts` exception (`eslint.config.mjs:43-48`:
-  `@typescript-eslint/triple-slash-reference` is off, because the site's `src/env.d.ts` hands types
-  over by a reference directive and the recommended preset reports it); and the two K1 rules over
-  every script file of that scope, `no-restricted-syntax` with the package's `D1_SYNTAX` and
-  `no-restricted-imports` with its `ENV_IMPORT` (`eslint.config.mjs:49-57`), both imported from
-  `@nevrlabs/strata/eslint/k1`, the package's export (§3). The lint runs from the site's install —
-  the one the `site-checks` job already makes (§1) — with the site as its working directory. Its
-  proof is the package's own TypeScript negative, by ESLint's Node API: `lintText` selects the
-  configuration by the `filePath` it is given (https://eslint.org/docs/latest/integrate/nodejs-api,
-  `eslint.lintText(code, options)`), so the runner instantiates `ESLint` with the site as its `cwd`
-  and its config and passes `test/fixtures/k1-violation.ts` as the site path
-  `<site-dir>/src/k1-violation.ts` and `test/fixtures/site-k1-outside.ts` as `<site-dir>/lib/db.ts`;
-  every `// expect:` line of both must be reported with that `ruleId` at that line, as
-  `scripts/guards.mjs:47-69` requires here — a parser error, an empty result or an ignored-file
-  warning is a failure, never a pass. The existing fixture carries the `env` import and the
-  tagged-syntax cases (`test/fixtures/k1-violation.ts:1-15`); the aliased import is a separate
-  assertion: the outside fixture gains one such line,
-  `import { env as runtime } from 'cloudflare:workers'` tagged `// expect: no-restricted-imports`,
-  the alias a line predicate misses. The `.astro` frontmatter scan gains a second predicate for the
-  same rule: a frontmatter that imports from `cloudflare:workers` at all fails, alias or not — no
-  `.astro` file of the package imports it at `65024ec` — and `test/fixtures/site-k1-alias.astro`
+  rest: the runner verifies the resolved first-party server build-input graph — every module the
+  build resolves as a server input, recorded by the build before tree shaking and before output
+  filtering and each followed to its real module identity — against the scanned scope, and fails on
+  any input that lies outside it or whose provenance is unknown, so an ignored, generated, `public`,
+  linked or out-of-tree source, or a link that resolves outside the site, never becomes a
+  first-party server input. Its fixtures are a page importing a module from an ignored directory,
+  from a generated one, through a symlink to a file outside the site and from under `public`; all
+  four must fail it, and the ignored one is ignored by the scope's own named exclusions, not by a
+  Git ignore alone, which leaves a directory inside the stated scope. This is a build-input check,
+  not isolation from reviewed dependencies. The scanners are line predicates and miss an alias —
+  `import { env as runtime } from 'cloudflare:workers'`, then `runtime.DB` — so the runner also
+  lints the site's own scripts with the package's two K1 ESLint rules (`eslint.config.mjs:5-21`,
+  applied at `:54-55`: `no-restricted-syntax` and `no-restricted-imports`, which see the imported
+  name, alias or not), over the same scope. The site's own manifest therefore carries `eslint` and
+  `typescript-eslint` at the package's ranges (`package.json:25,27`), because the site's scripts are
+  `.ts`, which ESLint's default parser cannot read. Its `eslint.config.mjs` has four entries: the
+  site's ignores — the same six exceptions — `...tseslint.configs.recommended`, which gives `.ts`
+  files the TypeScript parser, as `eslint.config.mjs:36` does here; the root's `**/*.d.ts` exception
+  (`eslint.config.mjs:43-48`: `@typescript-eslint/triple-slash-reference` is off, because the site's
+  `src/env.d.ts` hands types over by a reference directive and the recommended preset reports it);
+  and the two K1 rules over every script file of that scope, `no-restricted-syntax` with the
+  package's `D1_SYNTAX` and `no-restricted-imports` with its `ENV_IMPORT`
+  (`eslint.config.mjs:49-57`), both imported from `@nevrlabs/strata/eslint/k1`, the package's export
+  (§3). The lint runs from the site's install — the one the `site-checks` job already makes (§1) —
+  with the site as its working directory. Its proof is the package's own TypeScript negative, by
+  ESLint's Node API: `lintText` selects the configuration by the `filePath` it is given
+  (https://eslint.org/docs/latest/integrate/nodejs-api, `eslint.lintText(code, options)`), so the
+  runner instantiates `ESLint` with the site as its `cwd` and its config and passes
+  `test/fixtures/k1-violation.ts` as the site path `<site-dir>/src/k1-violation.ts` and
+  `test/fixtures/site-k1-outside.ts` as `<site-dir>/lib/db.ts`; every `// expect:` line of both must
+  be reported with that `ruleId` at that line, as `scripts/guards.mjs:47-69` requires here — a
+  parser error, an empty result or an ignored-file warning is a failure, never a pass. The existing
+  fixture carries the `env` import and the tagged-syntax cases
+  (`test/fixtures/k1-violation.ts:1-15`); the aliased import is a separate assertion: the outside
+  fixture gains one such line, `import { env as runtime } from 'cloudflare:workers'` tagged
+  `// expect: no-restricted-imports`, the alias a line predicate misses. The `.astro` frontmatter
+  scan gains a second predicate for the same rule: a frontmatter that imports from
+  `cloudflare:workers` at all fails, alias or not — no `.astro` file of the package imports it at
+  `65024ec` — and `test/fixtures/site-k1-alias.astro`
   (`import { env as runtime } from 'cloudflare:workers'`, `const db = runtime.DB`, `db[method](…)`)
   is its negative. The runner refuses, before it runs the smoke, a site whose effective source root
   is not `<root>/src` — the site contract fixes it there — including an out-of-tree or excluded
@@ -2063,11 +2105,15 @@ negatives and require them to fail.
   `persistState` and every local Wrangler operation point at one unique state path taken from an
   environment variable: the runner exports `STRATA_LOCAL_STATE` to that path before the preview
   starts — as A1's `run` does (`docs/design.md:285,322` at the pin) — passes that same path to every
-  Wrangler `--persist-to`, the migrations and the seed's D1 and R2 commands included, and the canary
-  asserts the configured state (§5.1's canary: the preview serves the rows the seed wrote to that
-  path and nothing else), so two runs never share a database and neither falls back to a default
-  shared one. A signed-in fixture config, if that mode is tested, is staged under a marked name and
-  always removed. It exits non-zero on the first failed check and prints the failing check's name.
+  Wrangler `--persist-to`, the migrations and the seed's D1 and R2 commands included, and, before
+  any assertion is made on `STRATA_LOCAL_STATE`, the run's own seeded responder is read back: the
+  seed writes one row unique to the run, and the preview must answer with that row, so a preview
+  serving the familiar fixture rows from a default shared state proves nothing and fails first. The
+  canary asserts the configured state (§5.1's canary: the preview serves the rows the seed wrote to
+  that path and nothing else), so two runs never share a database and neither falls back to a
+  default shared one. A signed-in fixture config, if that mode is tested, is staged under a marked
+  name and always removed. It exits non-zero on the first failed check and prints the failing
+  check's name.
 
 **The canary is separate and comes first.** Before any production trigger is added, the S5 author
 and the operator prove a fresh, disposable, git-installed site end to end: the same deploy and
@@ -2183,7 +2229,7 @@ Constraint: **Markdown is the stored form and the interchange with git.** The sy
 
 | ID | After this work |
 |---|---|
-| K1 | Unchanged rule. S1 moves the middleware to `src/plugin/middleware.ts` and the lint exception that lets it import `env` moves with it (`eslint.config.mjs:68`). S3 widens lint to site code (`eslint.config.mjs:52`) and the guard's path predicate (`scripts/guards.mjs:72-73`) to the whole site tree with its six named exceptions (§3, §5.1), with negative fixtures at site paths (§3). |
+| K1 | Unchanged rule. S1 moves the middleware to `src/plugin/middleware.ts` and the lint exception that lets it import `env` moves with it (`eslint.config.mjs:68`). S3 widens lint to site code (`eslint.config.mjs:52`) and the guard's path predicate (`scripts/guards.mjs:72-73`) to one site-relative scope — the whole site tree under its verified root, with one named exclusion set for both, the generated declarations included (§3, §5.1) — with negative fixtures at site paths (§3). |
 | K2 | Unchanged for pages. `/` is the redirect endpoint or the site's landing page (§6). With `signIn: false` every route §5 lists as off is not injected and answers the one 404 body, byte-identical to an unmatched path, every route §5 lists as on answers as today, and the `SocialIcons` override renders no Sign in or Sign out control (J). Smoke runs from `sites/wiki`. The landing page renders no D1 content. |
 | K3 | Unchanged. |
 | K4 | Unchanged for stored pages. A site's own `.astro` pages are code the site owner writes, reviewed in their repository. |
@@ -2194,7 +2240,7 @@ Constraint: **Markdown is the stored form and the interchange with git.** The sy
 | K9 | Unchanged. |
 | K10 | Unchanged: the attachment route sets its own headers on every attachment (`src/plugin/routes/files.ts:28-39`); `public/_headers` is not part of K10. |
 | K11 | Unchanged. |
-| K12 | Unchanged rule. S3 widens the guard's scan to the whole site tree with its six named exceptions and its extension filter (`scripts/guards.mjs:39`) to every script extension, with a negative fixture at a site path (§3). |
+| K12 | Unchanged rule. S3 widens the guard's scan to the whole site tree under the same site-relative scope and exclusion set, and its extension filter (`scripts/guards.mjs:39`) to every script extension, carrying A2's and A5's whole-file checks over it, with a negative fixture at a site path (§3). |
 | K13 | Unchanged. |
 | K14 | Unchanged. |
 | K15 | Unchanged in code. `OPERATOR_TOKEN` lives per site, in that site's `production` environment and its Worker; `secrets.required` lists it in both Q3 branches, so a deploy without it fails at §4 step 7. |
@@ -2236,45 +2282,30 @@ requires A2's **deployed** ledger, evidenced by A2's own run receipt rather than
 and the ledger it was applied to is the exact frozen ordered one step 9 reads. Its pull request runs
 the whole CI with the wiki in `sites/wiki`, including the smoke and the required dry run.
 
-**What the wiki keeps (pull compatibility).** The wiki uses `./worker/pull` (§2.5) and keeps its
-`triggers.crons` (`wrangler.jsonc:22`), its D1 and R2 bindings, its three `GITHUB_*` Worker secrets
-and their `STRATA_GH_*` names, which the caller maps by name and whose values live in the
-repository's `production` environment (§3, §4 step 8). When the owner retires pull (Q-P): one
-reviewed change does all of it; preflight counts what the candidate takes, not what the environment
-retains (§4.1 steps 7–8), so the push-only release passes while the three values are still in the
-environment: the shim switches to `./worker`; `triggers` becomes `{ "crons": [] }`, because an
-absent `crons` leaves the deployed schedule in place and only an empty list removes it
-(`wrangler@4.172.1 deploy-helpers/src/triggers/deploy.ts:385-392`); and the caller's three
-`STRATA_GH_*` mappings go in that same pull request. Until that release has deployed and been read
-back, the older Worker can still run its scheduled pull with the secrets it holds. Then the operator
-deletes the three Worker secrets with `wrangler secret delete` (a deploy's secrets file never
-removes them, §4 step 10) and the three environment secrets. That deletion follows the public-only
-transition's discipline (§5), clause by clause. The writer hold of §4.1 step 9 is taken and its full
-drain is made **before** the readback that authorizes the retirement — not from that readback — and
-it then holds through each deletion to the final readback: `STRATA_DEPLOY_FREEZE` set, no rollback,
-and the authorized secret deletions are the only account-side writes in that window. The
-authoritative mode and baseline read — the serving version, the cron trigger and the bindings — is
-repeated after the full drain and before the first destructive action, and before each one after it,
-and the operator continues only while they are the push-only release's, or the successor version a
-`wrangler secret delete` made and the operator proved to be so by §5's deletion clause, which
-governs each of these deletions too: the pre-request record, the same-target list with the baseline
-and exactly one successor, and provenance or a stop; the gate of each is the absent-name readback,
-never the delete command's exit status. The hold is released only after the cleanup's own readback.
-
-**No pull source is retired with work undone.** The scheduler's run does at most fifty units of work
-per source (`src/store/sync.ts:25`, `:21`). A run that stops at the cap saves a cursor and resumes
-from it at the next tick (`src/sync/reconcile.ts:313-314`, `:380`, `:297-298`); one that reaches the
-end of the tree clears it and records the head (`src/store/sync.ts:233-235`). After the retirement
-there is no next tick, so a clearance change not yet applied, or a removed page not yet archived,
-would stay as it was for good. No route lists a pull source's cursor: `GET
-/_strata/admin/sync-sources` returns push sources only (`:361-365`). So before the retiring change
-merges the operator reads the rows from the database itself, `wrangler d1 execute <the database>
---remote --command "SELECT id, repo, branch, last_applied_sha, cursor FROM sync_sources WHERE branch
-IS NOT NULL"`, and lets the scheduler run until every pull source shows no cursor and the head of
-its branch. One that cannot, because its tree changes faster than one run applies, and any source
-whose branch moves between that read and the release, is dispositioned instead: the pages from its
-cursor on are listed against the tree, each is accepted as it stands or withdrawn by hand, and the
-list is recorded on the retiring change.
+**No pull source is retired with work undone.** Before the pull writer is switched off — before the
+retiring change below merges — an immutable final snapshot is agreed for every pull source: the full
+SHA of each source's branch head, recorded on the retiring change. The pull writer is left running
+until each source is reconciled to its snapshot, and that is verified, not assumed. The scheduler's
+run does at most fifty units of work per source (`src/store/sync.ts:25`, `:21`); a run that stops at
+the cap saves a cursor and resumes from it at the next tick (`src/sync/reconcile.ts:313-314`,
+`:380`, `:297-298`), and one that reaches the end of the tree clears the cursor and records the head
+(`src/store/sync.ts:233-235`). Those two rows are supporting evidence only: the cursor and the last
+applied SHA are recorded separately (`src/store/sync.ts:85-89,228-236`), a run can stop on a
+failure, and a source is skipped when the shared budget is spent (`src/sync/reconcile.ts:402-417`),
+so an empty cursor alone says nothing about the source's final contents. So for each source the
+operator requires all three. First, no pending cursor and a last applied SHA equal to the
+snapshot's, read from the database itself because no route lists a pull source's cursor:
+`GET /_strata/admin/sync-sources` returns push sources only (`src/store/sync.ts:361-365`), so the
+read is `wrangler d1 execute <the database> --remote --command` with the query
+`"SELECT id, repo, branch, last_applied_sha, cursor FROM sync_sources WHERE branch IS NOT NULL"`.
+Second, the tree of the snapshot compared with what the pages hold, every file of it applied. Third,
+a readback of each page's expected body and clearance, and of the withdrawals: a page the snapshot
+no longer carries is archived. A source that cannot be brought to its snapshot, because its branch
+moves faster than one run applies, and every page left unapplied or refused, are not read as
+completion: the owner's explicit disposition for each is recorded on the retiring change, accepted
+as it stands or withdrawn by hand. If either proof is missing — the reconciliation against the
+snapshot with its readback, or the owner's disposition of what remains — pull is not retired. No
+existing push caller changes.
 
 **And not onto another source.** A page belongs to the source that created it: a synced file that
 lands on a page another source owns is refused and never overwritten, archived or not
@@ -2284,33 +2315,73 @@ the change §1 leaves to a separate design; until it exists, retiring pull means
 pages are kept as they are or withdrawn one by one, and Q-P's default, to keep it, stands for the
 wiki's own.
 
-**S3 release.** Preconditions: the owner's answer to Q-W and Q-T's confirmation; branch protection
-on `main` (Q-B) with a `required_status_checks` rule naming `site / site` and `site-checks` and a
-`pull_request` rule with a required review and no bypass actor — the rules read back from
-`repos/{owner}/{repo}/rules/branches/main` (§4 step 2), and each applicable ruleset's bypass list
-read back by hand, by an administrator, on the ruleset settings page or with
+**What the wiki keeps (pull compatibility).** The wiki uses `./worker/pull` (§2.5) and keeps its
+`triggers.crons` (`wrangler.jsonc:22`), its D1 and R2 bindings, its three `GITHUB_*` Worker secrets
+and their `STRATA_GH_*` names, which the caller maps by name (§3, §4 step 8). Whether the wiki pulls
+today is not said here, because that would mean reading secret values: today's workflow takes the
+whole trio or none of it (`.github/workflows/deploy.yml:60-81`). So before the mapping pull request
+runs, S3 verifies the wiki's actual posture: that the values its candidate needs resolve from the
+`production` environment and from no repository or organisation fallback, and whether the App trio
+is active and authorized there. If it is, it is proven in `production` and the pull behaviour is
+preserved as it is; if the trio is absent, S3 stops before that pull request and asks the owner,
+rather than turning pull on to satisfy the preflight or dropping it by accident. When the owner
+retires pull (Q-P) — on the owner's answer, and only after the two proofs the paragraphs above
+require are on record — one reviewed change does all of it; preflight counts what the candidate
+takes, not what the environment retains (§4.1 steps 7–8), so the push-only release passes while the
+three values are still in the environment: the shim switches to `./worker`; `triggers` becomes
+`{ "crons": [] }`, because an absent `crons` leaves the deployed schedule in place and only an empty
+list removes it (`wrangler@4.172.1 deploy-helpers/src/triggers/deploy.ts:385-392`); and the caller's
+three `STRATA_GH_*` mappings go in that same pull request. Until that release has deployed and been
+read back, the older Worker can still run its scheduled pull with the secrets it holds. Then the
+operator deletes the three Worker secrets with `wrangler secret delete` (a deploy's secrets file
+never removes them, §4 step 10) and the three environment secrets. That deletion follows the
+public-only transition's discipline (§5), clause by clause: the pre-request record before each
+Worker-secret deletion, and, for a GitHub environment secret, the same repository's environment
+secret-name list as its only readback, since it makes no Worker version. The writer hold of §4.1
+step 9 is taken and its full drain is made **before** the readback that authorizes the retirement —
+not from that readback — and it then holds through each deletion to the final readback:
+`STRATA_DEPLOY_FREEZE` set, no rollback, and the authorized secret deletions are the only
+account-side writes in that window. The authoritative mode and baseline read — the serving version,
+the cron trigger and the bindings — is repeated after the full drain and before the first
+destructive action, and before each one after it, and the operator continues only while they are the
+push-only release's, or the successor version a `wrangler secret delete` made and the operator
+proved to be so by §5's deletion clause, which governs each of these deletions too: the pre-request
+record, the same-target list with the baseline and exactly one successor, and provenance or a stop;
+the gate of each is the absent-name readback — the same-target `wrangler secret list` for a Worker
+secret, the environment's secret list for a GitHub one — never the delete command's exit status. The
+hold is released only after the cleanup's own readback.
+
+**S3 release.** Preconditions: the owner's answer to Q-W and Q-T's confirmation; the recorded trust
+decision with its owners, date and proof, the Code Owners file, the review rule and the `production`
+environment's policy proven as §5 step 4 says, all before any production value moves; branch
+protection on `main` (Q-B) with a `required_status_checks` rule naming `site / site` and
+`site-checks` and a `pull_request` rule with a required review and no bypass actor — the rules read
+back from `repos/{owner}/{repo}/rules/branches/main` (§4 step 2), and each applicable ruleset's
+bypass list read back by hand, by an administrator, on the ruleset settings page or with
 `gh api repos/{owner}/{repo}/rulesets/{id}` under an administrator's own login, because no workflow
 token can read it; and a deploy only from a merged pull request that an approval covers, which the
-gate reads on every deploy — the repository is unprotected today (`gh api
-repos/NevrLabs/strata/branches/main` → `"protected": false`, no rulesets, read 2026-12-11); A2's
-deployed ledger, evidenced by its run receipt; **no pending migration and no `apply`** — S3's caller
-passes `migrate: false`, and step 9 reads the exact frozen ordered ledger and requires zero pending,
-failing instead of applying, which is what makes S3 schema-neutral; and the serving deployment and
-version recorded with `deployments status --json --name <worker> --config <config>` together with
-that config path, the account, the D1 ID, the attachment bucket and its jurisdiction, and the two
-full SHAs, with deploys frozen (§4.4). The wiki's production values are set in its `production`
-environment and the repository-level secrets of those names are deleted (`gh secret delete`, which
-errors on a name that is not there — the App trio was not there on 2026-12-11 — and prints success
-alone; the gate of each deletion is the absent-name readback that follows it, never the command's
-exit status), both read back again afterwards and the organisation's list for the wiki read as §5
-step 7 has it, before the pull request that adds the mapping caller first runs: its own check run
-maps the names on the pull-request arm, and a repository-level copy is what a same-repository pull
-request's `${{ secrets.NAME }}` resolves there. Today's workflow reads its Cloudflare credentials
-and the App trio as repository secrets (`.github/workflows/deploy.yml:20-21`,
-`scripts/guards.mjs:86-87`), and until those copies are gone the pull-request arm receives them and
-the boundary of §4.1 does not hold for the wiki. From that deletion until S3 merges — for as long as
-that pull request stays open, so it is opened when its merge is planned — the legacy workflow cannot
-deploy, its values being gone: nothing deploys in that interval, by design.
+gate reads on every deploy — the repository is unprotected today
+(`gh api repos/NevrLabs/strata/branches/main` → `"protected": false`, no rulesets, read 2026-12-11);
+A2's deployed ledger, evidenced by its run receipt; **no pending migration and no `apply`** — S3's
+caller passes `migrate: false`, and step 9 reads the exact frozen ordered ledger and requires zero
+pending, failing instead of applying, which is what makes S3 schema-neutral; and the serving
+deployment and version recorded with `deployments status --json --name <worker> --config <config>`
+together with that config path, the account, the D1 ID, the attachment bucket and its jurisdiction,
+and the two full SHAs, with deploys frozen (§4.4). The wiki's production values are set in its
+`production` environment — verified to resolve from there and from no repository or organisation
+fallback, as the paragraph above requires — and the repository-level secrets of those names are
+deleted (`gh secret delete`, which errors on a name that is not there — the App trio was not there
+on 2026-12-11 — and prints success alone; the gate of each deletion is the absent-name readback that
+follows it, never the command's exit status), both read back again afterwards and the organisation's
+list for the wiki read as §5 step 7 has it, before the pull request that adds the mapping caller
+first runs: its own check run maps the names on the pull-request arm, and a repository-level copy is
+what a same-repository pull request's `${{ secrets.NAME }}` resolves there. Today's workflow reads
+its Cloudflare credentials and the App trio as repository secrets
+(`.github/workflows/deploy.yml:20-21`, `scripts/guards.mjs:86-87`), and until those copies are gone
+the pull-request arm receives them and the boundary of §4.1 does not hold for the wiki. From that
+deletion until S3 merges — for as long as that pull request stays open, so it is opened when its
+merge is planned — the legacy workflow cannot deploy, its values being gone: nothing deploys in that
+interval, by design.
 
 The window is controlled as one merge:
 
@@ -2419,41 +2490,54 @@ operator asks for a new decision. §11 carries this question with its default.
 5. **Q2.** Which Cloudflare account owns `strata.nevrlabs.com`? Default: the account that holds the
    active `nevrlabs.com` zone, confirmed by its operator's readback (U5); no resource creation
    without that readback, and no inference from DNS or from the wiki's account.
-6. **Q-P.** Keep the wiki's legacy pull sync (cron and GitHub App secrets) or retire it? Default: keep it until you retire it; §10 says how.
+6. **Q-P.** Keep the wiki's legacy pull sync (cron and GitHub App secrets) or retire it? Default:
+   keep it until you retire it; retiring it needs your answer, and §10 says what the retirement must
+   prove first — every pull source reconciled to an agreed final snapshot and read back, and your
+   disposition of every page left or refused — before the pull writer is switched off.
 7. **Q-B.** Approve enforcing pull requests, a required review with no bypass actor, and the two
    checks the gate reads, `site / site` and `site-checks`, on the branch that deploys, `main`, in
-   both `NevrLabs/strata` and `NevrLabs/strata-site`, and on `main` of each site's docs repository,
-   which the sync runs from (§5)? Recommend yes, holding deployments until each context's actual
-   name, source and a successful run are recorded on a test merge commit in each repository, and
-   until each applicable ruleset's bypass list is read back by an administrator: the active rules
-   are readable with Metadata, which the run token has, and a bypass list is not; `contents: read`,
-   `pull-requests: read`, `actions: read` and `deployments: read` are the four grants both deploy
-   callers need. The example site's sync token is its `sync` environment's, restricted to `main` (§5
-   step 9); no existing caller is asked to move a token or change a pin here (§1). A required
-   approval with self-review prevented has a cost: every production deploy waits for a named person
-   who did not trigger it, so agents that merge to `main` on their own cannot deploy unattended.
-   **Second, separate decision:** should all workflow authors be treated as production operators?
-   Recommend no: a caller-repository protected `production` environment, restricted to `main`, with
-   a required approval, self-review prevented, and no admin bypass, holds the deploy credentials and
-   Worker secrets, and the called job references it only on the validated deploy arm (§4.1).
-   Default: no production credentials and no deploy until this policy and that boundary are proven.
-   If your account or workflow arrangement cannot enforce the environment boundary, either hold the
-   rollout or explicitly designate every workflow author production-trusted; choosing that changes
-   the security claim, not just where the secret is stored. The same decision names the production
-   trust model, and it is taken before any credential is installed: the environment gives its
-   secrets to any approved job on `main`, while the pin, freeze, migration and binding checks run
-   only inside `site-deploy.yml`, so an approved job outside it would deploy without them. Either
-   every approved production-environment job is trusted to deploy, with the Code Owners' review of
-   the workflow files and of what else runs on the runner with the token as the control, or
-   credential release must be bound to the intended workflow, which a GitHub environment cannot do
-   (§4.1) and which must therefore be built and proven first. The default is the first, stated as
-   such. The second holds the rollout until that mechanism exists. Either way the owner's answer is
-   recorded on this document as a named decision row — the model chosen, its owner, its date and the
-   acceptance evidence — before §5 step 7 installs anything, and the row names the owners: a
-   base-branch `CODEOWNERS` file covering itself and every path that executes or selects tooling
-   under the token (§5 step 4 lists them), and an enforced review rule with Code Owners review
-   required and self-review prevented. Neither the file nor the rule exists in the product tree
-   today, so the recommended default is usable only after both are installed and proven on
+   both `NevrLabs/strata` and `NevrLabs/strata-site` — and, on `main` of each site's docs
+   repository, which the sync runs from (§5), its own enforced review on the merged revision, no
+   bypass actor and stale reviews dismissed on push, the two deploy contexts excepted because a
+   docs-only repository does not produce them? Recommend yes, holding deployments until each
+   context's actual name, source and a successful run are recorded on a test merge commit in each
+   deploying repository, and until each applicable ruleset's bypass list is read back by an
+   administrator: the active rules are readable with Metadata, which the run token has, and a bypass
+   list is not; `contents: read`, `pull-requests: read`, `actions: read` and `deployments: read` are
+   the four grants both deploy callers need. The example site's sync token is its `sync`
+   environment's, restricted to `main` (§5 step 9); no existing caller is asked to move a token or
+   change a pin here (§1). **Default for a private deploy:** the deploy path is public repositories
+   only; a private deploy stays off until its read-only authentication is approved and separately
+   authorized and the equivalent environment controls are proven — the required reviewers of §5 step
+   7 exist, on the Free, Pro and Team plans, for public repositories only. A private docs
+   repository's sync is not that decision: its caller-scoped read-only credential (§1) provisions no
+   deploy credential. A required approval with self-review prevented has a cost: every production
+   deploy waits for a named person who did not trigger it, so agents that merge to `main` on their
+   own cannot deploy unattended. **Second, separate decision — the production trust model.** Three
+   answers exist and are named apart: (a) every workflow author is treated as a production operator;
+   (b) only reviewed, approved jobs in the protected `production` environment deploy — a
+   caller-repository environment, restricted to `main`, with a required approval, self-review
+   prevented and no admin bypass, holding the deploy credentials and Worker secrets, which the
+   called job references only on the validated deploy arm (§4.1), with the Code Owners' control over
+   the workflow files and over what else runs on the runner with the token as what makes a job
+   trusted; and (c) credential release is bound to the intended workflow, a build-workflow-bound
+   release. Recommend (b). No production credential is installed and no deploy runs before an actual
+   choice is recorded and proven, whichever it is. If your account or workflow arrangement cannot
+   enforce the environment boundary, (b) is not available to you: either hold the rollout, or choose
+   (a) explicitly; (a) changes the security claim, not just where the secret is stored, and (c)
+   holds the rollout until that mechanism exists. The same decision names the production trust
+   model, and it is taken before any credential is installed: the environment gives its secrets to
+   any approved job on `main`, while the pin, freeze, migration and binding checks run only inside
+   `site-deploy.yml`, so an approved job outside it would deploy without them — which is why (b)
+   rests on the Code Owners' control and (a) does not, and why (c) is what a GitHub environment
+   cannot do (§4.1) and must be built and proven first. Either way the owner's answer is recorded on
+   this document as a named decision row — the model chosen, its owner, its date and the acceptance
+   evidence — before §5 step 7 installs anything, and the row names the owners: a base-branch
+   `CODEOWNERS` file covering itself and every path that executes or selects tooling under the token
+   (§5 step 4 lists them), and an enforced review rule that requires the Code Owners' review;
+   self-review is prevented by the environment's own setting, a separate control (§5 steps 4 and 7).
+   Neither the file nor the rule exists in the product tree today, so the recommended default is
+   usable only after the file, the rule and the environment's policy are installed and proven on
    `NevrLabs/strata` and `NevrLabs/strata-site`; until then no credential is installed. **Third,
    separate decision:** must a build-to-deploy boundary exist before the first production deploy — a
    second job that deploys an uploaded artifact on a fresh runner (§4.1)? Recommend no for the wiki
