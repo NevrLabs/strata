@@ -92,3 +92,92 @@ jobs:
             echo "- $size"
             echo "- build: $(grep -oE 'built in [0-9.]+s' deploy.log | tail -1)"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  consumer:
+    name: package installs into a clean site
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.5
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Pack the package
+        run: |
+          set -euo pipefail
+          pnpm pack
+          test -f nevrlabs-strata-0.0.0.tgz
+
+      # The proof is a clean site: outside the repository, no workspace, the
+      # tarball and nothing else from it.
+      - name: Copy the fixture outside the repository
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/consumer"
+          rm -rf "$scratch"
+          mkdir -p "$scratch"
+          cp -R test/fixtures/consumer/. "$scratch/"
+          mv nevrlabs-strata-0.0.0.tgz "$scratch/"
+          echo "SCRATCH=$scratch" >> "$GITHUB_ENV"
+
+      - name: Install the tarball and the peers
+        working-directory: ${{ env.SCRATCH }}
+        run: pnpm install --no-frozen-lockfile
+
+      - name: The package loads natively, through the exports map
+        working-directory: ${{ env.SCRATCH }}
+        run: node -e "import('@nevrlabs/strata').then(m => { if (typeof m.strata !== 'function') process.exit(1) })"
+
+      - name: Generate the site's Worker types
+        working-directory: ${{ env.SCRATCH }}
+        run: pnpm exec wrangler types
+
+      - name: The site type-checks against the package's declarations
+        working-directory: ${{ env.SCRATCH }}
+        run: |
+          set -euo pipefail
+          pnpm exec astro sync
+          pnpm exec astro check
+
+      - name: Build the site
+        working-directory: ${{ env.SCRATCH }}
+        run: pnpm exec astro build
+
+      - name: Apply the package's migrations to the site's own local D1
+        working-directory: ${{ env.SCRATCH }}
+        run: pnpm exec wrangler d1 migrations apply DB --local --config wrangler.jsonc --persist-to .wrangler/consumer
+
+      # The registered middleware is the proof: it builds the Reader and sets the
+      # §8 headers on a site that has no src/middleware.ts of its own (K5).
+      - name: The request to /docs/ carries the page and the headers
+        working-directory: ${{ env.SCRATCH }}
+        run: |
+          set -euo pipefail
+          pnpm exec astro preview --port 4400 > preview.log 2>&1 &
+          preview=$!
+          trap 'kill "$preview" 2>/dev/null || true' EXIT
+          code=000
+          for _ in $(seq 1 60); do
+            code=$(curl -sS -o page.html -D page.hdr -w '%{http_code}' http://localhost:4400/docs/ || true)
+            [ "$code" = 200 ] && break
+            sleep 1
+          done
+          if [ "$code" != 200 ]; then
+            tail -40 preview.log
+            echo "::error::/docs/ answered $code"
+            exit 1
+          fi
+          grep -q 'served from' page.html
+          echo "- ✅ /docs/ renders the seeded D1 page ($(wc -c < page.html) bytes)"
+          grep -qi '^cache-control: private, no-store' page.hdr
+          echo "- ✅ Cache-Control: private, no-store (K5)"
+          header=$(tr -d '\r' < page.hdr | grep -i '^content-security-policy:' | sed 's/^[^:]*: //')
+          echo "$header" | grep -q "script-src 'self'"
+          echo "- ✅ the §8 CSP is on the page"
+          node node_modules/@nevrlabs/strata/scripts/csp-hashes.mjs "$header" page.html
