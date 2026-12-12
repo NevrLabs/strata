@@ -357,11 +357,12 @@ outstanding work settles, a successful current-head rerun with the inventory and
 recovery evidence, not a fence. A sync that failed or was cancelled is therefore re-run from the
 current head before anything else is published, and the rerun's own success line is not the proof:
 the finish rounds and the reader readback of §5 item 10 are repeated for it, and a page the
-inventory no longer lists is withdrawn by nothing this design runs: the product has no operator
-withdrawal for a repo-owned page (below), so where the rerun leaves such a page readable the
-withdrawal stops, and the same withdrawal stop applies where a nonempty rerun leaves pages still
-readable. The owner's acceptance of this residual is recorded before the first production source
-is created, or that source is left off (§5 step 9, §11 Q-R).
+inventory no longer lists may remain readable: a nonempty finish can archive it, and nothing else
+this design runs withdraws it — the product has no operator withdrawal for a repo-owned page (below)
+— and a completed job alone does not prove the archive, so where the rerun leaves such a page
+readable the withdrawal stops, and the same withdrawal stop applies where a nonempty rerun leaves
+pages still readable. The owner's acceptance of this residual is recorded before the first
+production source is created, or that source is left off (§5 step 9, §11 Q-R).
 
 **An empty inventory is a withdrawal the product has no operation for.** The source is created
 without `allow_empty`, so it refuses an empty tree: the client's finish request carries an empty
@@ -1337,13 +1338,16 @@ Steps, in order:
      identity: the `D1:` line of `deploy/first-install` is matched against the account and the
      `database_id` the config resolves, and that exact database is read on that account — the
      scoped catalog read above — before any command that can create the ledger runs. Second its
-     own provisioning evidence: the recorded receipt of the `wrangler d1 create` that made it —
-     the UUID it prints and writes into the config (`wrangler@4.172.1
-     wrangler/src/d1/create.ts:128-152`), and the database's `created_at` read back for the same
-     account and ID
-     (https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/get/) —
-     must name the same ID, and a first-install retry re-reads that record instead of reading the
-     Worker baseline or a missing ledger as freshness; neither Worker state nor a missing ledger
+     own provisioning evidence: the UUID in the configuration snippet Wrangler prints when
+     `wrangler d1 create` made it — writing the config is conditional, on an editable JSON config
+     and a confirmation or an option that stands in for it
+     (`wrangler@4.172.1 wrangler/src/d1/create.ts:147-157`,
+     `wrangler/src/utils/add-created-resource-config.ts:57-66,107-119`) — matched to the authorized
+     provisioning receipt, the recorded run of that command, and to the same-account, same-ID
+     database readback of `created_at`
+     (https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/get/): the
+     three must name the same ID, and a first-install retry re-reads that record instead of reading
+     the Worker baseline or a missing ledger as freshness; neither Worker state nor a missing ledger
      proves the database is new. The table's expected state is recorded with the ledger: before
      initialization the scoped catalog read must show the table absent, and an indeterminate
      catalog read is not that absence.
@@ -1735,17 +1739,20 @@ by §4.4.
     census of §4.1 step 9, by its reads and its classification, for the site's own repository and
     environment: every nonterminal run in the repository, whatever its file and revision — the
     legacy workflow's id carried across the revisions of its file — and every `production`
-    deployment, each read by its current status and not its history. A run already waiting for
-    approval — other than the recorded dispatch, whose pending deployment is exempt with it — would
-    never empty that census while the hold stands, since no reviewer may approve it, so each one is
-    cancelled first, `gh run cancel <run id> -R <site repo>`, or its deployment review rejected; a
-    deployment of `production` waiting for approval, read through the pending-deployment read, is
-    treated the same. Only when all of it is quiet is the baseline recorded, and only then is the
-    freeze lifted for the recorded dispatch and its approval given — the baseline first, the lifted
-    freeze second, the approval third — and the same census comes before path (a), so that no writer
-    is approved or in flight between a drain and the capture, because a separately approved
-    production job could otherwise replace the recorded baseline or supersede the restored version
-    after its readback.
+    deployment, each read by its current status and not its history. Under that census the waiting
+    competitors and unclassified writers are denied, cancelled and drained, known non-writers are
+    left alone, and only the hold's documented exemptions apply to jobs and their deployments. One
+    already waiting for approval — other than the recorded dispatch, whose pending deployment is
+    exempt with it — would never empty that census while the hold stands, since no reviewer may
+    approve it, so each one is cancelled first, `gh run cancel <run id> -R <site repo>`, or its
+    deployment review rejected; a deployment of `production` waiting for approval, read through the
+    pending-deployment read, is treated the same. Only when all of it is quiet — every competing and
+    unclassified writer at a terminal state — is the baseline recorded, and only then is the freeze
+    lifted for the recorded dispatch and its approval given — the baseline first, the lifted freeze
+    second, the approval third — and the same census comes before path (a), so that no writer is
+    approved or in flight between a drain and the capture, because a separately approved production
+    job could otherwise replace the recorded baseline or supersede the restored version after its
+    readback.
     If the recorded dispatch fails its checks, the freeze is re-set and that census repeated
     before either recovery path — path (a)'s exact-baseline rollback or path (b)'s reviewed revert
     — and, where a return of the legacy workflow is possible, that workflow is disabled and read
@@ -2109,12 +2116,16 @@ is the bound §10 already waits, the longest a scheduled invocation may run on t
 a scheduled invocation, so here the number is a margin the design chooses and the list read is the
 evidence. A revoke that answered `200` needs no wait: the route answers only after the statement has
 run (`src/plugin/routes/sync-sources.ts:65-69`, `src/store/sync.ts:389-398`). A returned token is
-proved before it is installed: `POST /_strata/sync/push` with a non-JSON body answers `400` for a
-live token (`src/plugin/routes/push.ts:61-66`) and `404` for a dead one (`:48-50`), and the first
-sync after the recovery is read as that proof. A token that proves dead fails closed — nothing is
-published with it — and is the same state once more, recovered by the same steps; it is inside the
-residual Q-R asks the owner to accept (§11). The returned token then goes straight into `gh secret
-set STRATA_SYNC_TOKEN --env sync -R NevrLabs/strata-site`, and `STRATA_URL` =
+proved before it is installed, by a small non-JSON probe: `POST /_strata/sync/push` with a non-JSON
+body answers `400` for a live token (`src/plugin/routes/push.ts:61-66`) and `404` for a dead one
+(`:48-50`); the `400` is required before the installation, and a `404` or an indeterminate result —
+another status or a lost answer — stops the installation, nothing being installed or published with
+that token, and is the same state once more, recovered by the same steps. The probe proves only that
+moment: a revoke that outlives the margin above can still clear the token after it, which is inside
+the residual Q-R asks the owner to accept (§11). The first sync after the recovery is a separate
+check, made after the installation and read as item 10 reads it; it is not the proof the
+installation rests on. The returned token then goes straight into
+`gh secret set STRATA_SYNC_TOKEN --env sync -R NevrLabs/strata-site`, and `STRATA_URL` =
 `https://strata.nevrlabs.com` the same way. The token is not a repository secret: any workflow that
 a same-repository pull request runs can read one of those before its merge, and the push endpoint
 authenticates the token, not the reviewed merge. It is the `sync` environment's, restricted to
@@ -2182,13 +2193,17 @@ path and bytes that are not those of that tree: a body is tied to it only when `
   difference between the two accepted inventories: a page that only an unaccepted attempt published
   — one that failed before its finish round — is withdrawn by the next head's finish as well. The
   set is every page of the previous accepted inventory and of the selection record of each
-  unaccepted attempt since, that the new inventory does not list, and each of them reads withdrawn
-  once the last round ends `0 remaining`. The archived counts are accounting, not a gate: the finish
-  lines of every attempt are kept, and their sum may fall short of the set — a page an attempt never
-  reached was never published, and the archive batch of a finish round (`src/store/sync.ts:212-226`)
-  can commit without its answer — or exceed the difference between the accepted inventories, by a
-  page only an unaccepted attempt published. One count is still a condition: the rerun's own
-  archived count may not exceed the size of the set, since a larger one archived a page that no
+  unaccepted attempt since, that the new inventory does not list; the last round must end
+  `0 remaining`, and each of them is then read back withdrawn once known outstanding work has
+  settled (§1). Removed pages may remain readable, and neither job completion nor a count is proof:
+  a page of the set that still reads, or whose withdrawn state cannot be verified, is the withdrawal
+  stop of §1, and acceptance is not recorded. The archived counts are accounting, not a gate: the
+  finish lines of every attempt are kept, and their sum may fall short of the set — a page an
+  attempt never reached was never published, and the archive batch of a finish round
+  (`src/store/sync.ts:212-226`) can commit without its answer — or exceed the difference between the
+  accepted inventories, by a page only an unaccepted attempt published. One count is still a
+  condition: the rerun's own archived count may not exceed the size of the set, since a larger one
+  archived a page that no
   record accounts for. Conflicts do not fail the client (`:105`), which is why they are read from
   its lines and never from its exit status. An identical rerun may report `unchanged` instead of
   `applied` and must still end at 0 conflicts, 0 errors and 0 archived. The run's SHA is then read
@@ -2253,16 +2268,16 @@ reviews the revision, not the bytes the runner reads, and the first-publication 
 10 comes after the write. So before the first production source is created, the client gains an
 opt-in switch — passed by the opted-in `sync` caller, the one that sets `main-head-only: true`, and
 by nobody else — under which it refuses a symlinked entry, any entry whose real path leaves the
-synced directory, a selection in which two files map to one page, and a body whose `git hash-object
---no-filters` is not the blob id of its tree entry at the agreed SHA
-(https://git-scm.com/docs/git-hash-object, `--no-filters`) or that is not valid UTF-8 — the client
-reads each file with Node's `utf8` decoder (`scripts/strata-sync.mjs:115`), which turns an invalid
-byte into U+FFFD, so the bytes sent would not be the reviewed blob — compared for every selected
-file before the first request, with a non-zero exit before its first request. A caller that does not
-pass the switch keeps today's behaviour, as §1 promises the existing callers: the wiki's own
-workflow runs the client from its workflow revision (`.github/workflows/sync.yml:76`). The switch is
-a change to the package's own client, with a fixture in the product's tests, and it is recorded
-under U12 before the rollout.
+synced directory, an entry that is not a regular file of the tree at the executed SHA, a selection
+in which two files map to one page, and a body whose `git hash-object --no-filters` is not the blob
+id of that file's tree entry at that SHA (https://git-scm.com/docs/git-hash-object, `--no-filters`)
+or that is not valid UTF-8 — the client reads each file with Node's `utf8` decoder
+(`scripts/strata-sync.mjs:115`), which turns an invalid byte into U+FFFD, so the bytes sent would
+not be the reviewed blob — compared for every selected file before the first request, with a
+non-zero exit before its first request. A caller that does not pass the switch keeps today's
+behaviour, as §1 promises the existing callers: the wiki's own workflow runs the client from its
+workflow revision (`.github/workflows/sync.yml:76`). The switch is a change to the package's own
+client, with a fixture in the product's tests, and it is recorded under U12 before the rollout.
 
 The source checks are factored out of the root-only guard entry point; the example caller is not
 required to have the wiki's three optional mappings. If the job runs the existing root guard fixture
@@ -2718,12 +2733,14 @@ classification (§4.1 step 9) is made for this repository — the contract §4.4
 procedure — carrying the legacy workflow's id across the revisions of the file the merge edits, so
 no separate legacy query is made once the repository-wide inventory is shown to carry that id;
 disabling does not cancel a run already started, which is why those runs are drained rather than
-assumed gone, and a run already waiting is cancelled or denied first, read through the
-   pending-deployment read. At each boundary this window has — the merge readback, the dispatch's
-   record and check, the approval and the rollback — the same classified census is repeated in
-   full, because each of them depends on nothing else writing. Only when the census is quiet is
-   the serving baseline captured, with the receipt fields of §4.4. It is the rollback target that
-   a failure after the merge uses.
+   assumed gone, and the waiting competitors and unclassified writers of that census are denied,
+   cancelled and drained first — known non-writers are left alone, and only that contract's
+   exemptions apply to jobs and their deployments — each read through the pending-deployment read.
+   At each boundary this window has — the merge readback, the dispatch's record and check, the
+   approval and the rollback — the same classified census is repeated in full, because each of them
+   depends on nothing else writing. Only when the census is quiet — every competing and unclassified
+   writer at a terminal state — is the serving baseline captured, with the receipt fields of §4.4.
+   It is the rollback target that a failure after the merge uses.
 4. **One merge.** Merge only the authorized S3 PR. Read back its exact merge SHA and verify it is
    still `main` and carries the caller; authorize no different SHA. If the head changes, stop; do
    not deploy a successor against the S3 baseline.
