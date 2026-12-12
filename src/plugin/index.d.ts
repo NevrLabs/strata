@@ -18,5 +18,3 @@ export interface StrataOptions {
  * `[...slug]` and an identical pattern would lose the tie. See docs/decisions/0001-routing.md.
  */
 export function strata(options?: StrataOptions): StarlightPlugin;
-
-export { strata as extra };
