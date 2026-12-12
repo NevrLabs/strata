@@ -16,7 +16,8 @@ TypeScript. The fix rounds after it, 8b to 8ax, answer the automated reviewer's 
 through `624382e`. Fix round 9 answers closure review R6 (REVISE) and the owner's decision on it: it
 removes the move of an existing sync source and the server change that move needed from this
 document, and corrects the rest of that review's list. A second commit of that round answers the
-automated reviewer's pass on `f00a442`.
+automated reviewer's pass on `f00a442`. Fix round 10 carries closure review R7 (REVISE): its nine
+clause replacements, the one structure defect and the two defaults Q-B lacked.
 
 ## 0. Where each decision comes from
 
@@ -277,53 +278,77 @@ concurrency: { group: strata-sync, cancel-in-progress: false, queue: max }
 jobs:
   sync:
     uses: NevrLabs/strata/.github/workflows/sync.yml@<S>
-    with: { docs-dir: docs/, path-prefix: strata/, environment: sync }
+    with: { docs-dir: docs/, path-prefix: strata/, environment: sync, main-head-only: true }
     secrets:
       STRATA_URL: ${{ secrets.STRATA_URL }}
       STRATA_SYNC_TOKEN: ${{ secrets.STRATA_SYNC_TOKEN }}
 ```
 
-A sync runs only for `main`'s head. The called workflow's publishing job reads the caller's `main`
-head, as §4.1 step 2 does, as its first step and on every attempt — `git ls-remote` of
-`refs/heads/main`, with a read-only credential where the caller's repository is private, since the
-anonymous read of step 2 needs a public one — requires its own ref to be `refs/heads/main`, since
-another branch, a tag or a pull request can point at the same commit, and ends before its first
-write unless that head equals `github.sha`. The check cannot be a caller's prerequisite job:
-re-running a failed job does not re-run one that passed, and an older attempt would then publish
-after a newer sync. So a re-run of an older push cannot restore an earlier body or clearance, and
+A new-source caller opts in to the protected `sync` path, and only a caller that does gets the head
+check. The opt-in is one boolean input of the called workflow, `main-head-only`, default `false`: a
+caller opts in by passing `main-head-only: true`, and a caller that passes nothing keeps the
+workflow as it stands, head check and all. So only new-source callers opt in; existing caller paths,
+selectors, pins, credentials and storage are not changed, a caller that follows a mutable ref and a
+legacy direct dispatch of `sync.yml` included — `.github/workflows/sync.yml:7-33` at `65024ec` has
+both entry points. Nothing incompatible is shipped at a ref an existing caller can select: the
+change is the opt-in itself, on the same workflow, so no separately selectable workflow is needed;
+and no server change is part of this lane.
+
+On every attempt of an opted-in caller's publishing job, the job reads the caller's `main` head as
+its first step, as §4.1 step 2 does: `git ls-remote --exit-code` of `refs/heads/main`, with a
+caller-scoped read-only credential where the caller's repository is private, since the anonymous
+read of step 2 needs a public one. It requires exactly one answer — one line whose ref is exactly
+`refs/heads/main`, since another branch, a tag or a pull request can point at the same commit,
+carrying one valid 40-hex SHA — and that SHA equal to `github.sha`; its own ref must be
+`refs/heads/main` as well. A read that fails, no line at all (`--exit-code` exits 2 when no ref
+matches, https://git-scm.com/docs/git-ls-remote), more than one line, a malformed SHA or a mismatch
+refuses the job before its first write. The check cannot be a caller's prerequisite job: re-running
+a failed job does not re-run one that passed, and an older attempt would then publish after a newer
+sync. So a re-run of an older push cannot restore an earlier body or clearance. Admission observes a
+moment: the comparison is made when the job starts, and it is not a guarantee that `main` cannot
+advance while an admitted job runs or that any request already sent is ordered.
+
 `concurrency` holds the repository's syncs to one at a time, so two jobs never write at once — a
 guarantee about jobs only: a request a job has already sent is not stopped when that job ends, and
-the receiver orders nothing (below). The called workflow's own group stays as it stands,
-`strata-sync-<repository>` with nothing cancelled (`.github/workflows/sync.yml:49-51` at `65024ec`),
-so a direct dispatch and a caller that names no group are serialized too. The caller's group keeps
-the waiting sync: GitHub replaces a group's pending run whenever another run is queued in it, a
-re-run included, so a stale re-run would otherwise leave the current content unpublished after its
-refusal. `queue: max` lets the waiting runs queue instead, first-in-first-out by the time each
-started waiting, an order GitHub does not guarantee, which is why the head check stays. The queue
-holds at most one hundred waiting runs, and a run that finds it full is cancelled; should that be
-the current head's own, the current content stays unpublished until that run is re-run or the next
-push comes, which §5 item 10's acceptance shows
+the stock receiver orders no requests (below). Each concurrency group has its own limit, and neither
+changes the other. The called workflow's own group stays as it stands, `strata-sync-<repository>`
+with nothing cancelled (`.github/workflows/sync.yml:49-51` at `65024ec`), so a direct dispatch and a
+caller that names no group are serialized too; it keeps its default single pending slot — at most
+one run pending, and a run queued in it cancels and replaces the one waiting there, a direct
+dispatch or a groupless caller included
 (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax,
-`concurrency.queue`). `actionlint` 1.7.7 rejects the `queue` key (`rhysd/actionlint#657`), so the
-lint allows that one key alone, by name, and GitHub's own validation of the workflow is the check
-that counts.
+`concurrency.queue`). The caller's group keeps the waiting sync: GitHub replaces a group's pending
+run whenever another run is queued in it, a re-run included, so a stale re-run would otherwise leave
+the current content unpublished after its refusal. `queue: max` lets the waiting runs queue instead,
+first-in-first-out by the time each started waiting, an order GitHub does not guarantee, which is
+why the head check stays. That queue holds at most one hundred waiting runs, and a run that finds it
+full is cancelled. The caller group's max queue does not change the callee's existing single pending
+slot: it does not promise that a run queued at the callee's group survives a direct dispatch or one
+from a caller that names no group. A lost or cancelled head stays unpublished until a valid
+current-head run succeeds: should the cancelled run be the current head's own, the current content
+stays unpublished until that run is re-run or the next push comes. §5 item 10's acceptance verifies
+the run that exists; it shows neither a queue overflow nor a stale-ref refusal. `actionlint` 1.7.7
+rejects the `queue` key (`rhysd/actionlint#657`), so the lint allows that one key alone, by name —
+the waiver suppresses only that exact unsupported-key diagnostic, and the linter neither understands
+the key nor skips it on its own — and GitHub's own validation of the workflow is the check that
+counts, made on the same YAML the lint read, unchanged.
 
-The refusal changes the contract for every caller, with or without the input: the workflow as it
-stands publishes whichever ref it runs on, a push to any branch or a manual dispatch of one, and the
-pinned one publishes `main`'s head only. So a caller takes this pin only with a trigger on `main`'s
-head; one that syncs from another ref keeps the previous pin until its trigger moves, because with
-this one its syncs end before the first write and the served copy stays as it was. The push route is
-unchanged and so is the stock receiver: it enforces no order between two requests that reach it, and
-this document does not claim it does. The head check orders jobs, which is what a site's own syncs
-need; it is not an ordering protocol for requests already sent. So one exposure stays, and this
-design records its choice: it bounds that exposure, it does not fence it. A request of a job that
-ended — one that timed out or was cancelled after sending it — can still write after a newer run has
-published, and the page it replaced stays stale until the next sync, which sends that file again
-because the copy the server holds no longer matches the tree. On a repository that syncs on every
-push that is the next push; an operator who cancels a sync re-runs it or waits for one.
+The refusal changes the contract only for a caller that opts in: the workflow as it stands publishes
+whichever ref it runs on, a push to any branch or a manual dispatch of one, and the opted-in one
+publishes `main`'s head only. A caller that does not opt in — every existing one, by a mutable ref
+or by a direct dispatch — is unaffected, and no existing source is moved by this design (below). The
+push route is unchanged and so is the stock receiver: it enforces no order between two requests that
+reach it, and this document does not claim it does. The head check orders jobs, which is what a
+site's own syncs need; it is not an ordering protocol for requests already sent. So one exposure
+stays, and this design records its choice: it bounds that exposure, it does not fence it. A request
+of a job that ended — one that timed out or was cancelled after sending it — can still write after a
+newer run has published, and the page it replaced stays stale until the next sync, which sends that
+file again because the copy the server holds no longer matches the tree. On a repository that syncs
+on every push that is the next push; an operator who cancels a sync re-runs it or waits for one.
 
-A new source needs nothing more. Its token is installed in a `main`-restricted environment whose
-rule is read back first (§5 step 9), and its first sync, made from `main`'s head, is proved against
+A new source opts in and needs nothing more. Its token is installed in a `main`-restricted
+environment whose rule is read back first, its caller passes `main-head-only: true` beside
+`environment: sync` (both §5 step 9), and its first sync, made from `main`'s head, is proved against
 the approved inventory and read back (§5 item 10).
 
 **An existing source is not moved by this design.** A caller already on the previous pin — the
@@ -518,8 +543,7 @@ one at a time, so a failure leaves the earlier ones applied
 4. **Additive DDL is a technique, not the criterion.** Expand and contract across releases is sound
    and is preferred. A new constraint, a trigger, a backfill or a new meaning for an existing column
    can break the old code while only adding. This document adds none: its slices add no migration of
-   their own, and the two they depend on are the admin design's (`0009`, `0010`). A trigger that
-   would fence a sync source's revoke is deliberately left out, with the move that needed it (§1).
+   their own, and the two they depend on are the admin design's (`0009`, `0010`).
 5. **A release that adds no migration applies none.** It verifies the ledger instead and fails on
    any pending file (`migrate: false`, §4 step 9) — Wrangler's `apply` is never its path.
 6. The set a release adds is derived at implementation time from `migrations/`, not from this
@@ -607,7 +631,7 @@ Paths: the repository root is `./`; the wiki site, if Q-W keeps it here, is `sit
 | new `sites/wiki/package.json` | `"@nevrlabs/strata": "workspace:*"`, the three peers, `wrangler`, `@astrojs/check`, `typescript`; scripts `dev`, `build`, `check`, `types` | — |
 | `.github/workflows/deploy.yml` | the wiki's caller: `uses: ./.github/workflows/site-deploy.yml`, `site: sites/wiki`, `strata-commit: ${{ github.sha }}`, `deploy` from the named facts, `migrate: false` (§2.6 rule 5), the three required names — their values from the repository's `production` environment (§4.1) — and the three `STRATA_GH_*` by name; with `permissions: { contents: read, pull-requests: read, actions: read, deployments: read }`, the four the called workflow states, since a called workflow can only narrow its caller's grant and a caller that grants fewer blocks its own deploy, and a pull-request-only `site-checks` job running the wiki's full CI path under that name (B). A local reference runs "from the same commit as the caller" (https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows), which is not a reason to deploy: the caller passes `deploy: true` explicitly and the called workflow still gates it (§4.1) | guard 5 (`scripts/guards.mjs:85-91`) reads `deploy.yml` and requires the three `STRATA_GH_*` mappings now; S3 extends it to verify both the caller mappings and the callee's named translation, and Q-P retires the expectation with the feature |
 | new `.github/workflows/site-deploy.yml` | §4 | — |
-| `.github/workflows/sync.yml` | gains an optional `environment` input (string, default empty); its job sets `environment: ${{ inputs.environment }}`. A caller that passes nothing must be unaffected — U12, proved by a disposable probe before S3 ships it (§12.1). Its publishing job also gains, as its first step and on every attempt, the check of §1: its own ref must be `refs/heads/main`, and the caller's `main` head must equal `github.sha`, or the job ends before its first write. A caller takes the pin only with a trigger on `main`'s head; an existing caller keeps the pin it has (§1) | the example site's sync token sits behind a `main`-restricted environment (§5 step 9): a repository secret is readable by any same-repository pull-request run |
+| `.github/workflows/sync.yml` | gains two optional inputs: `environment` (string, default empty), which its job sets as `environment: ${{ inputs.environment }}`, and `main-head-only` (boolean, default `false`), the opt-in of §1. A caller that passes neither must be unaffected, head check and all — U12, unverified before S3 and proved by a disposable probe before S3 ships it (§12.1). Only an opted-in caller's publishing job gains, as its first step and on every attempt, the check of §1: exactly one valid `refs/heads/main` SHA equal to `github.sha`, and its own ref `refs/heads/main`, or the job ends before its first write. An existing caller — by a mutable ref or by a direct dispatch — passes nothing and keeps the behaviour it has (§1) | the example site's sync token sits behind a `main`-restricted environment (§5 step 9): a repository secret is readable by any same-repository pull-request run |
 | `.github/workflows/ci.yml` | below; §2.6 rule 1's check is already in it from S1 (the S1 table above) and is not changed here | — |
 | `scripts/smoke.sh` | addresses its inputs from its own location: `ROOT=$(cd "$(dirname "$0")/.." && pwd)`, then `$ROOT/test/fixtures/seed.sql` and `$ROOT/scripts/csp-hashes.mjs` (`scripts/smoke.sh:15,213` are relative paths today); A1's `--persist-to` isolation stays; its Wrangler commands name the D1 database `strata-wiki` and the R2 bucket `strata-wiki-files` (`:15,19,194`), which are the names behind the Worker's `DB` and `FILES` bindings (`wrangler.jsonc`), so the move keeps both names in one place; every Wrangler command keeps A1's `--persist-to` | every existing assertion is kept; CI calls `bash ../../scripts/smoke.sh` from `sites/wiki`; and A1's two later checks, a port taken from `STRATA_SMOKE_PORT` and a who-answers probe before any check (`docs/design.md:311-322` at the pin), which A1 adds to the script before S3 (§10's order) and S3 carries; the script at `65024ec` has neither (`scripts/smoke.sh:8`, `:29-32`) |
 | `scripts/guards.mjs` | `sources` (`:24`) becomes one site-owned scope when S3 gives the guard a site root as an argument (§5.1): every script file under `sites/<name>/` — the whole site, because a page can import a module from anywhere in it (`src/pages/x.astro` from `../../lib/db.ts`) — except `node_modules`, `dist`, `.astro`, `.wrangler`, `.worker-snapshot` and `public`, the site's `astro.config.mjs` included as the root's is; the K1 scan's path predicate (`:73`, `path.startsWith('src/')`) becomes `/^(src\|sites\/[^/]+)\//`, with the exceptions of `:72` kept for `src/` only; the K12 scan's extension filter (`:39`, `ts\|mjs\|astro`) becomes every script extension of `eslint.config.mjs:16` plus `astro`; a new self-check runs both predicates over three fixtures read as site paths (`test/fixtures/site-k1.astro` as `sites/wiki/src/pages/k1.astro`, `test/fixtures/site-k12.js` as `sites/wiki/src/k12.js`, `test/fixtures/site-k1-outside.ts` as `sites/wiki/lib/db.ts` — a module outside `src` that reads `env.DB`) and fails unless all are reported, the outside one by the guard for its own rule and by the site lint of §5.1 for `no-restricted-imports` — each fails it for its own rule, and neither is accepted as proof of the other; the K1 frontmatter scan gains a predicate that fails any import from `cloudflare:workers`, with `test/fixtures/site-k1-alias.astro` as its negative | the K1 fixture proof (`:47-69`) unchanged; the new self-check is the negative fixture for site code |
@@ -1748,51 +1772,70 @@ In order (👤 = a person in a browser or a console):
 exits normally whether or not files are pending (`:91-99` initialises the ledger, `:117-122` prints
 pending), so the operator reads the string, and the workflow parses it rather than trusting the exit
 status.
-9. **Sync source, then sync — the inventory is approved first.** With the operator token, `POST
-    https://strata.nevrlabs.com/_strata/admin/sync-sources` with `{ "name": "strata-site",
-    "path_prefix": "strata/" }` (`README.md:28`); the returned token goes straight into `gh secret
-    set STRATA_SYNC_TOKEN --env sync -R NevrLabs/strata-site`, and `STRATA_URL` =
-    `https://strata.nevrlabs.com` the same way. The token is not a repository secret: any workflow
-    that a same-repository pull request runs can read one of those before its merge, and the push
-    endpoint authenticates the token, not the reviewed merge. It is the `sync` environment's,
-    restricted to `main` by its deployment branches rule: an open or re-synchronised pull request
-    runs from `refs/pull/<n>/merge` and does not match it, and a pull request's merged event runs
-    from the base branch, after its merge. The environment and that rule are created and read back
-    before either value is placed in it, because an environment that does not exist yet is created
-    without protection rules when a workflow first names it
+9. **Sync source, then sync — the inventory is approved first.** With the operator token,
+    `POST https://strata.nevrlabs.com/_strata/admin/sync-sources` with
+    `{ "name": "strata-site", "path_prefix": "strata/" }` (`README.md:28`). Before that request is
+    sent, four things are verified: that the exact source key — this name with this `path_prefix` —
+    is unused on the approved target, revoked or live, since a revoked one is rotated rather than
+    created (`src/store/sync.ts:305-331,357`); the branch and repository rules the source depends on
+    (§4.1 step 2, and the rule of the Content paragraph below); that no repository or organisation
+    secret of either name exists as a fallback (below); and the owner-approved inventory, which the
+    tree is compared with before the commit merges (below). Only the fresh-source answer is
+    accepted: `201`, which the route returns for a new source; `200` is a rotation of a revoked one
+    and `409` a live conflict (`src/plugin/routes/sync-sources.ts:40-55`), and either, any other
+    status or an ambiguous response stops here — the status is read, never piped on. The returned
+    token goes straight into `gh secret set STRATA_SYNC_TOKEN --env sync -R NevrLabs/strata-site`,
+    and `STRATA_URL` = `https://strata.nevrlabs.com` the same way. The token is not a repository
+    secret: any workflow that a same-repository pull request runs can read one of those before its
+    merge, and the push endpoint authenticates the token, not the reviewed merge. It is the `sync`
+    environment's, restricted to `main` by its deployment branches rule: an open or re-synchronised
+    pull request runs from `refs/pull/<n>/merge` and does not match it, and a pull request's merged
+    event runs from the base branch, after its merge. The environment and that rule are created and
+    read back before either value is placed in it, because an environment that does not exist yet is
+    created without protection rules when a workflow first names it
     (https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments),
     and no repository or organization secret of either name may exist beside it. The product's
     `sync.yml` gains an `environment` input for it (§3), and the caller passes `environment: sync`.
-    A third commit adds `sync.yml` (with `path-prefix: strata/`) and `docs/`. The prefix is not
-    optional here: with an empty prefix `docs/index.md` is the page `/`, which the seeded Welcome
-    page owns as a web page (`migrations/0002_seed.sql:2-3`), so the push would be a conflict. A
-    dedicated prefix, or an explicit file list with no `index.md` at the top, avoids it.
+    It passes `main-head-only: true` as well: this caller is a new source, and only a caller that
+    opts in gets the head check of §1. A third commit adds `sync.yml` (with `path-prefix: strata/`,
+    `environment: sync` and `main-head-only: true`) and `docs/`. The prefix is not optional here:
+    with an empty prefix `docs/index.md` is the page `/`, which the seeded Welcome page owns as a
+    web page (`migrations/0002_seed.sql:2-3`), so the push would be a conflict. A dedicated prefix,
+    or an explicit file list with no `index.md` at the top, avoids it.
 
     Before that commit is merged, the actual Markdown tree the caller will scan is compared with the
 owner-approved inventory exactly: any unlisted file, or any intended public file without an explicit
 `level: 1`, is refused — not just a count discrepancy after publication. The inventory is an
 itemised list of every file intended for public reading, each with its canonical URL and the body
-the reviewer expects at that URL. A file with no `level:` would publish at the top level, so the
-approval is over the list and not over whatever the directory happens to contain. Warden is not in
-the list.
+the reviewer expects at that URL. It is recorded in the pull request as that list, because the
+client's log prints no path list (item 10): the list an acceptance compares is this record, or one
+reconstructed from the checkout the run executed. A file with no `level:` would publish at the top
+level, so the approval is over the list and not over whatever the directory happens to contain.
+Warden is not in the list.
 
 10. **Sync acceptance.** The client prints one line per chunk —
     `strata-sync: <n> files: <a> applied, <u> unchanged, <c> conflicts, <e> errors`
     (`scripts/strata-sync.mjs:102-103`) — and one per finish round (`:138`), and it collects
     `**/*.md` under the directory itself, skipping dot entries (`:37-44`). There is no overall
-    N-file line, and a count is not the proof. The acceptance compares the exact inventory the
-    client selects — the sorted path list it builds (`:46-53`), which must equal the approved
-    inventory of step 9, path for path — and, for every chunk, requires
-    `applied + unchanged = sent`, with zero conflicts and zero errors; the chunk lines are summed,
-    and the finish rounds are accounted across all of them: the archived count of each round is
-    summed, and must be 0 on the first sync, with `finish: 0 archived, 0 remaining` on the last.
-    Conflicts do not fail the client (`:105`), which is why they are read from its lines and never
-    from its exit status. An identical rerun may report `unchanged` instead of `applied` and must
-    still end at 0 conflicts, 0 errors and 0 archived. That is the proof of the first publication,
-    stated as what it is: the current-head run accepted the expected inventory with no reported
-    conflicts or errors and finished, and an authorized reader verified a sampled page's expected
-    body and clearance. A sampled read is not full verification; per-path readback is what a full
-    one would take.
+    N-file line, no path list in its log, and a count is not the proof. So the acceptance
+    reconstructs, for the exact checkout the run executed, the path list the client selects — the
+    sorted list it builds (`:46-53`) — from that checkout or from step 9's recorded inventory, and
+    compares it with the approved inventory path for path. It requires the total sent, summed over
+    the chunk lines, to equal that list's length; for every chunk, `applied + unchanged = sent`,
+    with zero conflicts and zero errors; and the finish rounds accounted across all of them: the
+    archived count of each round is summed, and must be 0 on the first sync, with
+    `finish: 0 archived, 0 remaining` on the last. Conflicts do not fail the client (`:105`), which
+    is why they are read from its lines and never from its exit status. An identical rerun may
+    report `unchanged` instead of `applied` and must still end at 0 conflicts, 0 errors and 0
+    archived. The run's SHA is then read against the current head of `main` once more, here at
+    acceptance and not only in the job's own admission. That is the proof of the first publication,
+    stated as what it is: the run of the current head accepted the expected inventory with no
+    reported conflicts or errors and finished. The required readback is a named sample: the record
+    names the pages read, and an authorized reader verifies each one's rendered body and clearance —
+    the rendered body against the body the inventory expects, never rendered HTML against the
+    Markdown byte for byte — with the lower-clearance negative of the next paragraph where the
+    page's clearance matters. It is called full only after the per-path checks of that paragraph
+    have been made for every page of the inventory.
 
     Then each page is fetched at the path the sync derives, not at the file's name:
     `strata/index.md` → `/docs/strata`, `strata/guide/intro.md` → `/docs/strata/guide/intro`, with
@@ -2346,24 +2389,38 @@ which skips supplied names and recommends the file for a Worker that does not ex
 validation, not an account, a domain or the adapter's emitted config; required-secret validation
 establishes neither an actual account's scope nor a successful first install, and the canary of §5.1
 settles both.
-- **U12 — an empty `environment` input leaves a job without one.** `jobs.<job_id>.environment`
-  takes the `inputs` context (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts,
-  "Context availability"), so `sync.yml` can pass its input through. Bounds: not verified — whether
-  an empty string is taken as "no environment" was read on no page. The S5 canary cannot prove it:
-  S5 follows S3 in §10 and runs on the deploy workflow S3 introduces. A disposable probe does,
-  before S3 merges: on a scratch repository, whose default branch is `main` and which has the
-  caller workflow on that branch before the dispatch, a caller workflow that uses the S3 branch's
-  `sync.yml` at its exact SHA is dispatched twice on `main`, with no `environment` input and with
-  `environment: sync`. The scratch repository's `sync` environment carries the selected-branch
-  rule for `main` and two dummy values under the names the caller maps, so each run passes a
-  token the site refuses. The first run must leave no deployment record for that job and the
-  second exactly one, attributable to the job that named the environment, read from the REST
-  deployments and their statuses; both must reach the expected refusal at the server, read from
-  the run's log. S3 does not merge until both runs are recorded in its pull request (§3); a probe
-  that cannot be dispatched, or that ends in any other state, stops S3. The probe exercises the
-  input only. The head check is exercised by a real call: a new source's first sync of §5 step 9,
-  made from `main`'s head and read back by §5 item 10. It needs no temporary caller, because no
-  existing source takes this pin (§1).
+- **U12 — unverified before S3: an empty `environment` input leaves a job without one, and a caller
+  that does not opt in is unaffected.** `jobs.<job_id>.environment` takes the `inputs` context
+  (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts, "Context
+  availability"), so `sync.yml` can pass its input through. Bounds: neither was executed at the time
+  of writing, and whether an empty string is taken as "no environment" was read on no page; both
+  stay unverified until the probe below is recorded. The S5 canary cannot prove them: S5 follows S3
+  in §10 and runs on the deploy workflow S3 introduces. A disposable probe settles both before S3
+  merges. Use a scratch repository whose default branch is `main`, holding the caller workflow on
+  that branch, and on the other ref the first arm is dispatched from, before the dispatch
+  (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows,
+  `workflow_dispatch`: the file must be on the default branch, and once run, a workflow can be
+  dispatched against any branch), the S3 branch's `sync.yml` at its exact candidate SHA, a real
+  Markdown fixture and an isolated rejecting receiver — a disposable target that proves which dummy
+  pair arrived, rejects both deterministically and writes nothing. Map both names in each arm, since
+  the stock client exits before any request when either is missing
+  (`scripts/strata-sync.mjs:25-32`): dummy repository values for the omitted input, and different
+  dummy `sync`-environment values for the named input, in the disposable repository only; the
+  scratch repository's `sync` environment carries the selected-branch rule for `main`, as the real
+  one will, and every arm passes a value the receiver refuses. The first arm passes neither
+  `environment` nor the opt-in and is dispatched from a ref whose head is not `main`'s; the second
+  passes `environment: sync` with `main-head-only: true`, from `main`'s head. Require both attempts
+  to reach the receiver with their designated dummy values and refuse without effects, read from
+  each run's log and from the receiver's own record — the first arm's arrival is also what shows
+  that a caller which does not opt in is unaffected, head check and all, since the head check would
+  have stopped it — and require no attributable deployment for the first and exactly one for the
+  second, joined by actual job/attempt. Before installing the first production source, a disposable
+  current-head call that opts in must succeed, and stale and wrong-ref/same-SHA attempts that opt in
+  must refuse. S3 does not merge until all of it is recorded in its pull request (§3): missing or
+  ambiguous evidence blocks S3, and a probe that cannot be dispatched, or that ends in any other
+  state, stops it. No temporary production caller is added for any of it, and no existing source
+  takes this pin (§1). Lint waives only the exact unsupported `queue` diagnostic; GitHub must
+  validate unchanged YAML.
 
 ### 12.2 Named gates
 
