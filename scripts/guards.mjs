@@ -36,7 +36,7 @@ for (const file of sources.filter((path) => path.endsWith('.astro'))) {
 
 /* 2. K12: audit is append-only in code, not only in the schema. */
 const AUDIT_WRITE = /\b(UPDATE\s+audit|DELETE\s+FROM\s+audit|INSERT\s+INTO\s+audit\s+.*\bON\s+CONFLICT)\b/i;
-for (const file of sources.filter((path) => /\.(ts|mjs|astro)$/.test(path))) {
+for (const file of sources.filter((path) => /\.(ts|mjs|astro|js)$/.test(path))) {
   readFileSync(file, 'utf8')
     .split('\n')
     .forEach((line, index) => {
