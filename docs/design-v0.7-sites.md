@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8ar, answer the automated reviewer's passes on `8ca8f6f`
-through `7c1ae2c`.
+TypeScript. The fix rounds after it, 8b to 8as, answer the automated reviewer's passes on `8ca8f6f`
+through `e7ec608`.
 
 ## 0. Where each decision comes from
 
@@ -289,7 +289,7 @@ refusal. `queue: max` lets the waiting runs queue instead, first-in-first-out by
 started waiting, an order GitHub does not guarantee — which is why the head check stays
 (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax,
 `concurrency.queue`; `actionlint` 1.7.12 does not know the key yet, `rhysd/actionlint#657`, so the
-lint ignores that one key until it does). The push route is unchanged: the refusal is the called workflow's, the one change §3 makes to `sync.yml` besides its `environment` input; the operator's source route takes one change of its own, listed in §3, on which the move's third step depends. That refusal
+lint ignores that one key until it does). The push route's contract is unchanged: the refusal of an old caller is the called workflow's, the one change §3 makes to `sync.yml` besides its `environment` input. Two routes take changes of their own, listed in §3, on which the move depends: the operator's source route, where a revoke and a re-issue name the generation, and the push route, whose writes become conditional on the credential a request authenticated with. That refusal
 changes the contract for every caller, with or without the input: the workflow as it stands
 publishes whichever ref it runs on, a push to any branch or a manual dispatch of one, and the pinned
 one publishes `main`'s head only. So a caller takes this pin only with a trigger on `main`'s head;
@@ -334,63 +334,69 @@ them; its first sync of step 9 is the publishing call.
   a release that does, and 404 on one that does not, where the route ignores the generation and
   revokes by the id alone as it stands at `65024ec` (`src/plugin/routes/sync-sources.ts:65-69`); `0`
   is a miss on both (`src/plugin/http.ts:15-17`), so the probe revokes nothing. A rollback does not
-  undo that reading. Before this step's first request the floor of §2.6 rule 3 is recorded, from a
-  move's first revoke onwards, because a release below A2 revokes by the id alone; and it is
-  recorded when no deploy of the Worker is in progress, a rollback included, read as the drain of
-  the second step reads a run. The new value is installed with `gh secret set STRATA_SYNC_TOKEN
-  --env <environment> -R <the source's repository>` before anything reads it, `<environment>` being
-  `sync` unless an install of the move has gone unanswered, as below. Until the next step nothing
-  can publish for the source and its pages stay as they were. A move interrupted here is resumed
-  here, not restarted, with one branch of its own: if the `POST` answered and its token was lost
-  before GitHub stored it, the old credential is already invalid, the new plaintext is not
-  recoverable from the server, which keeps only its hash, and a repeat of the `POST` is refused with
-  409 because the source is live (`src/plugin/routes/sync-sources.ts:49-55`). So the caller stays
-  disabled, the inaccessible replacement is revoked with the same `DELETE`, naming the generation
-  that `POST` answered, and the `POST` is made again. A `DELETE` that answers 404 is ambiguous,
-  since an already-revoked source, one of another generation and a wrong operator token all answer
-  it, so the state is read by the `POST` that follows: `rotated` says the revocation held and the
-  move goes on; 404 says the operator token is wrong, and nothing has changed; 409 says the source
-  is not as the `POST` named it: live, at a generation `GET /_strata/admin/sync-sources` names, or
-  revoked at another. The list is read; a revoked source is `POST`ed again with the generation just
-  read, and a live one is decided by the record, generation by generation. The credential the move
-  started with is the move's to revoke: its `DELETE` did not land, and is repeated. A generation
-  issued during the move belongs to the operator whose entry on the record says its value was
-  installed: another operator neither revokes it nor re-issues, and the move goes on from it, naming
-  the environment that entry names. Every other live generation is unclaimed, its plaintext having
-  reached nobody, since the server keeps only its hash and the reply that carried it was lost, and
-  whoever the record then names revokes it and repeats the `POST`
-  (`src/plugin/routes/sync-sources.ts:21`, `:40-58`, `:65-69`). A takeover does not wait for an
-  answer that will not come: the two fences of this step hold whatever the delay. Before it changes
-  anything the successor reads the source's `revoked` state and generation from `GET
-  /_strata/admin/sync-sources` (`src/store/sync.ts:360-374`) and the secret's `updatedAt` from `gh
-  secret list --env <the environment the unanswered install named> --json updatedAt -R <the source's
-  repository>` (https://cli.github.com/manual/gh_secret_list); a `DELETE` that went unanswered is
-  repeated with the generation it named. A `POST` of the outgoing operator that was not answered may
-  land after that read and before the successor's own: the successor's `POST` then answers 409, the
-  list is read again, and the rule above retires the unclaimed generation, so a late `POST` cannot
-  stall the move; landing after a `POST` of the successor's, it answers 409 itself and issues
-  nothing (`src/store/sync.ts:305-310`), as it does after any later rotation: a re-issue names the
-  generation it read, and one that has been replaced cannot satisfy it. An install whose request
-  time is not in that answer is treated as lost: its generation is revoked and a new value issued,
-  and neither pending write of the outgoing operator can then do harm. Without the fences they would
-  undo a finished move: a `DELETE` that reached the server and is slow cleared a token issued after
-  it, because the server revoked by the source's id and not by the token it read, and a `gh secret
-  set` still in flight overwrote the installed value with one the server has already refused. GitHub
-  has no condition a secret write can carry, so the name is the fence there: an install that follows
-  an unanswered one, by the same operator or a successor, goes to an environment of its own,
-  `sync-<n>`, `<n>` being the generation the `POST` answered. It is given what the caller reads from
-  `sync`: the deployment branch rule, and `STRATA_URL` with the value §5 step 9 stored, `gh secret
-  set STRATA_URL --env sync-<n> -R <the source's repository>`, without which the client exits before
-  its first write (`scripts/strata-sync.mjs:25-28`). The rule is read back from it first: without
-  the read the move stops, because an environment that does not exist yet is created without
-  protection rules when a workflow first names it
+  undo that reading. Before anything in this step is read, deploys and rollbacks of the Worker are
+  held, in §4.4's order: the `production` environment's required reviewers approve no run until the
+  move is recorded finished or abandoned; whoever holds an account token deploys and rolls back
+  nothing in the window; `STRATA_DEPLOY_FREEZE` is set; and no run of the deploy workflow is in a
+  nonterminal state, read as the drain of the second step reads a run. Under that hold the floor of
+  §2.6 rule 3 is recorded, from a move's first revoke onwards, because a release below A2 revokes by
+  the id alone: nothing can start a rollback between the reading and the revoke, or finish one after
+  it. The new value is installed with `gh secret set STRATA_SYNC_TOKEN --env <environment> -R <the
+  source's repository>` before anything reads it, `<environment>` being `sync` for a source's first
+  install only; every later issuance installs into `sync-<n>`, `<n>` its generation, as below. Until
+  the next step nothing can publish for the source and its pages stay as they were. A move
+  interrupted here is resumed here, not restarted, with one branch of its own: if the `POST`
+  answered and its token was lost before GitHub stored it, the old credential is already invalid,
+  the new plaintext is not recoverable from the server, which keeps only its hash, and a repeat of
+  the `POST` is refused with 409 because the source is live
+  (`src/plugin/routes/sync-sources.ts:49-55`). So the caller stays disabled, the inaccessible
+  replacement is revoked with the same `DELETE`, naming the generation that `POST` answered, and the
+  `POST` is made again. A `DELETE` that answers 404 is ambiguous, since an already-revoked source,
+  one of another generation and a wrong operator token all answer it, so the state is read by the
+  `POST` that follows: `rotated` says the revocation held and the move goes on; 404 says the
+  operator token is wrong, and nothing has changed; 409 says the source is not as the `POST` named
+  it: live, at a generation `GET /_strata/admin/sync-sources` names, or revoked at another. The list
+  is read; a revoked source is `POST`ed again with the generation just read, and a live one is
+  decided by the record, generation by generation. The credential the move started with is the
+  move's to revoke: its `DELETE` did not land, and is repeated. A generation issued during the move
+  belongs to the operator whose entry on the record says its value was installed: another operator
+  neither revokes it nor re-issues, and the move goes on from it, naming the environment that entry
+  names. Every other live generation is unclaimed, its plaintext having reached nobody, since the
+  server keeps only its hash and the reply that carried it was lost, and whoever the record then
+  names revokes it and repeats the `POST` (`src/plugin/routes/sync-sources.ts:21`, `:40-58`,
+  `:65-69`). A takeover does not wait for an answer that will not come: the two fences of this step
+  hold whatever the delay. Before it changes anything the successor reads the source's `revoked`
+  state and generation from `GET /_strata/admin/sync-sources` (`src/store/sync.ts:360-374`) and the
+  secret's `updatedAt` from `gh secret list --env <the environment the unanswered install named>
+  --json updatedAt -R <the source's repository>` (https://cli.github.com/manual/gh_secret_list); a
+  `DELETE` that went unanswered is repeated with the generation it named. A `POST` of the outgoing
+  operator that was not answered may land after that read and before the successor's own: the
+  successor's `POST` then answers 409, the list is read again, and the rule above retires the
+  unclaimed generation, so a late `POST` cannot stall the move; landing after a `POST` of the
+  successor's, it answers 409 itself and issues nothing (`src/store/sync.ts:305-310`), as it does
+  after any later rotation: a re-issue names the generation it read, and one that has been replaced
+  cannot satisfy it. An install whose request time is not in that answer is treated as lost: its
+  generation is revoked and a new value issued, and neither pending write of the outgoing operator
+  can then do harm. Without the fences they would undo a finished move: a `DELETE` that reached the
+  server and is slow cleared a token issued after it, because the server revoked by the source's id
+  and not by the token it read, and a `gh secret set` still in flight overwrote the installed value
+  with one the server has already refused. GitHub has no condition a secret write can carry, so the
+  name is the fence there: an environment is written by one issuance only. A source's first install
+  goes to `sync`; every later issuance, by the same operator or a successor and answered or not,
+  goes to an environment of its own, `sync-<n>`, `<n>` being the generation the `POST` answered. No
+  destination is therefore reused while an earlier write to it can still land, and a write that
+  lands late reaches only a value the caller no longer names. Each such environment is given what
+  the caller reads from `sync`: the deployment branch rule, and `STRATA_URL` with the value §5 step
+  9 stored, `gh secret set STRATA_URL --env sync-<n> -R <the source's repository>`, without which
+  the client exits before its first write (`scripts/strata-sync.mjs:25-28`). The rule is read back
+  from it first: without the read the move stops, because an environment that does not exist yet is
+  created without protection rules when a workflow first names it
   (https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments;
   https://docs.github.com/en/rest/deployments/environments#create-or-update-an-environment;
   https://docs.github.com/en/rest/deployments/branch-policies#create-a-deployment-branch-policy). It
-  is named by the pin change of step 4. A write that lands late then reaches an environment whose
-  value is revoked and which the caller no longer names. The new value is installed, and the move
-  returns to the fourth step, the pin change, as if nothing had happened. It is not complete until
-  the fifth step's proof, whatever was recorded before.
+  is named by the pin change of step 4. The new value is installed, and the move returns to the
+  fourth step, the pin change, as if nothing had happened. It is not complete until the fifth step's
+  proof, whatever was recorded before.
 - **Change the pin.** The workflow is enabled again, `gh workflow enable sync.yml -R <the source's
   repository>`, and then the pull request of §12.1 merges, its caller passing `environment: <the
   environment of the third step>`; the merge's own push is what runs the real caller. Between the
@@ -560,7 +566,7 @@ so every release reads the ledger of the exact database it deploys to and `list`
    because the deploy applies the files before the new Worker is live and Wrangler applies them
 one at a time, so a failure leaves the earlier ones applied
 (`wrangler@4.172.1 wrangler/src/d1/migrations/apply.ts:165-177`, `:222-241`).
-3. **The supported upgrade edges are named.** A deploy from a running release on that list proceeds; a direct upgrade from any other release is refused, and goes either through the supported intermediate release or through a separately approved maintenance window with traffic stopped and a rehearsed restore. Rollback has a floor, for the reason §12.1 gives: a release before A2 revokes by the source's id alone, and an unanswered revoke is never known dead. From the first revoke a move sends, not from its proof, the releases a rollback may restore end at A2. The floor is recorded before that first request, at a moment when no deploy of the Worker is in progress, a rollback included (§12.1, the third step). A restore below A2 afterwards is the separately approved maintenance-window path, traffic stopped, in which no revoke and no rotation is issued. It also fences what was already sent, which stopping new requests does not: the operator token is replaced in the same restore, so a request sent before it is refused on either release, the admin routes answering 404 to a bearer that is not the operator's (`src/store/import.ts:30-41`, `src/plugin/routes/sync-sources.ts:21`).
+3. **The supported upgrade edges are named.** A deploy from a running release on that list proceeds; a direct upgrade from any other release is refused, and goes either through the supported intermediate release or through a separately approved maintenance window with traffic stopped and a rehearsed restore. Rollback has a floor, for the reason §12.1 gives: a release before A2 revokes by the source's id alone, and an unanswered revoke is never known dead. From the first revoke a move sends, not from its proof, the releases a rollback may restore end at A2. The floor is recorded before that first request, at a moment when no deploy of the Worker is in progress, a rollback included (§12.1, the third step). A restore below A2 afterwards is the separately approved maintenance-window path, traffic stopped, in which no revoke and no rotation is issued. It also narrows what was already sent, which stopping new requests does not: the operator token is replaced in the same restore, so a request that reaches an admin route after it is refused on either release, the route answering 404 to a bearer that is not the operator's (`src/store/import.ts:30-41`, `src/plugin/routes/sync-sources.ts:21`). That is the whole of the guarantee. Authorisation is checked once, on entry, and a request that passed it before the restore goes on to its write (`src/store/sync.ts:380-399`); the token does not stop it. So the restore is made with traffic stopped, which keeps that set from growing, and never while a move is open.
 4. **Additive DDL is a technique, not the criterion.** Expand and contract across releases is sound and is preferred. A new constraint, a trigger, a backfill or a new meaning for an existing column can break the old code while only adding.
 5. **A release that adds no migration applies none.** It verifies the ledger instead and fails on any pending file (`migrate: false`, §4 step 9) — Wrangler's `apply` is never its path.
 6. The set a release adds is derived at implementation time from `migrations/`, not from this document (A2 adds `0009`, `0010` and `0011` before S3, §10).
@@ -600,11 +606,11 @@ implying it.
 
 Paths: the repository root is `./`; the wiki site, if Q-W keeps it here, is `sites/wiki/`. Generated files: `.gitignore:1-17` lists `node_modules/`, `dist/`, `.astro/`, `.wrangler/`, `.worker-snapshot/`, `worker-configuration.d.ts`, `.dev.vars`, `preview.log`, `page.html`, `body404.html`, `deploy.log`, `seed.log`, `object.bin`, `*.hdr`, `*.out`, `dist.log` and `public.html`; the patterns are unanchored, so they match under `sites/wiki/` too. They do not cover the smoke script's other outputs — `page404.html`, `import404.html`, `push404.html` and `flip.log` (`scripts/smoke.sh:161-162,172,195,213`) — which S3 adds. ESLint's ignores are rooted (`eslint.config.mjs:25-34`) and need `sites/*/` copies (S3).
 
-**A2 — a revoke names the generation it means (§12.1: the move of an existing source depends on it)**
+**A2 — a revoke, a re-issue and a push name what they mean (§12.1: the move of an existing source depends on them)**
 
 | Path | After | Its tests and guards |
 |---|---|---|
-| new `migrations/0011_sync_source_generation.sql`; `src/store/sync.ts`; `src/plugin/routes/sync-sources.ts` | `generation` on `sync_sources`, `INTEGER NOT NULL DEFAULT 0`; a rotation adds one and its answer carries it; the list carries it; the `DELETE` requires `?generation=<n>`, answers 400 before it reads the id without it, and revokes only that generation, its audit row under the same guard; a re-issue carries the generation it read, `generation` in the `POST` body, required where a revoked source of that name and prefix exists and absent otherwise, and the rotation's update and its audit row are conditional on it: a mismatch answers 409 and issues nothing, so a request from a finished move is not satisfied by a later revocation. A revoke that lands late must not clear a token issued after it. It rides with A2, the release that applies migrations before S3: S3 adds no file, or the zero-pending condition its `migrate: false` gate requires would stop on it (§4 step 9, §10) | `test/http/push.test.ts` gains: a revoke of a stale generation changes nothing and records nothing; a `DELETE` without a generation is 400 and revokes nothing; a rotation carries the generation forward; a `POST` naming a stale generation issues nothing and records nothing. `test/sync/migration.test.ts` gains the default on existing rows |
+| new `migrations/0011_sync_source_generation.sql`; `src/store/sync.ts`; `src/plugin/routes/sync-sources.ts`; `src/plugin/routes/push.ts`; `README.md` | `generation` on `sync_sources`, `INTEGER NOT NULL DEFAULT 0`; a rotation adds one and its answer carries it; the list carries it; the `DELETE` requires `?generation=<n>`, answers 400 before it reads the id without it, and revokes only that generation, its audit row under the same guard; a re-issue carries the generation it read, `generation` in the `POST` body, required where a revoked source of that name and prefix exists and absent otherwise, and the rotation's update and its audit row are conditional on it: a mismatch answers 409 and issues nothing, so a request from a finished move is not satisfied by a later revocation. A push's writes are conditional on the credential it authenticated with: `PushOwner` carries the hash `pushSourceByToken` resolved (`src/store/sync.ts:407-411`; authorisation is that one lookup, `src/plugin/routes/push.ts:35-50`), and every statement a push writes, `upsertRepoPage` (`:150-210`), `archiveRepoPages` (`:212-226`), `saveCursor` (`:229-231`) and `completeSource` (`:233-237`), matches nothing once the source's hash has changed; a request whose first write matches nothing is answered as an unknown source. So a run that authenticated before a rotation cannot publish an older body or clearance, or archive pages, after it. A revoke that lands late must not clear a token issued after it, and a write that lands late must not follow a rotation. `README.md:40` is rewritten with this: a revoke names the generation and the re-issue carries it. It rides with A2, the release that applies migrations before S3: S3 adds no file, or the zero-pending condition its `migrate: false` gate requires would stop on it (§4 step 9, §10) | `test/http/push.test.ts` gains: a revoke of a stale generation changes nothing and records nothing; a `DELETE` without a generation is 400 and revokes nothing; a rotation carries the generation forward; a `POST` naming a stale generation issues nothing and records nothing; a push that authenticated before its source was rotated writes nothing and answers 404. The existing `revoke` helper (`test/http/push.test.ts:63-71`) sends the generation the list or the create answer gave: without it the assertions at `:227`, `:309` and `:312` would answer 400, and they keep their statuses under the new contract. `test/sync/migration.test.ts` gains the default on existing rows |
 
 **S1 — package shape (the root stays the wiki's install)**
 
