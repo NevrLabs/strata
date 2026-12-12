@@ -305,9 +305,11 @@ carrying one valid 40-hex SHA — and that SHA equal to `github.sha`; its own re
 matches, https://git-scm.com/docs/git-ls-remote), more than one line, a malformed SHA or a mismatch
 refuses the job before its first write. The check cannot be a caller's prerequisite job: re-running
 a failed job does not re-run one that passed, and an older attempt would then publish after a newer
-sync. So a re-run of an older push cannot restore an earlier body or clearance. Admission observes a
-moment: the comparison is made when the job starts, and it is not a guarantee that `main` cannot
-advance while an admitted job runs or that any request already sent is ordered.
+sync. The opted-in gate refuses a stale or wrong-ref attempt before it sends anything; it does not
+order already-sent requests, and no refusal recalls a request an earlier attempt of that job already
+sent. Admission observes a moment: the comparison is made when the job starts, and it is not a
+guarantee that `main` cannot advance while an admitted job runs or that any request already sent is
+ordered.
 
 `concurrency` holds the repository's syncs to one at a time, so two jobs never write at once — a
 guarantee about jobs only: a request a job has already sent is not stopped when that job ends, and
@@ -1930,8 +1932,11 @@ that the exact source key — this name with this `path_prefix` — is unused on
 revoked or live, since a revoked one is rotated rather than created
 (`src/store/sync.ts:305-331,357`); the branch and repository rules the source depends on (§4.1 step
 2, and the rule of the Content paragraph below); that no repository or organisation secret of either
-name exists as a fallback (below); and the owner-approved inventory, which the tree is compared with
-before the commit merges (below). To the first request only the fresh-source answer is accepted:
+name exists as a fallback (below); and the owner-approved inventory, which the tree is compared
+with before the commit merges (below). The approved inventory is never a substitute for the
+checkout-bound selection item 10 measures. Q-R (§11) recommends acceptance and requires an explicit
+recorded answer before this first production source `POST`; a refusal or no answer leaves the source
+off. To the first request only the fresh-source answer is accepted:
 `201`, which the route returns for a new source; `200` is a rotation of a revoked one and `409` a
 live conflict (`src/plugin/routes/sync-sources.ts:40-55`), and either, any other status or an
 ambiguous response stops here — the status is read, never piped on. A `201` whose answer was lost is
@@ -1975,11 +1980,12 @@ owner-approved inventory exactly: any unlisted file, or any intended public file
 itemised list of every file intended for public reading, each with its canonical URL and the body
 the reviewer expects at that URL. It is recorded in the pull request as that list, because the
 client's log prints no path list (item 10). At acceptance the exact paths the pinned client selected
-are reconstructed from the checkout the run executed, or taken from a selection record measured on
-that checkout and bound to it — never from the approved list alone — and the two lists are then
-compared. The owner's answer to Q-R (§11) is recorded on this checklist before the first production
-source is created. A file with no `level:` would publish at the top level, so the approval is over
-the list and not over whatever the directory happens to contain. Warden is not in the list.
+are reconstructed from the executed checkout, or taken from a separate selection record measured on
+that checkout and bound to it — the approved inventory is never a substitute for that measurement —
+and the two lists are then compared. The owner's answer to Q-R (§11) is recorded on this checklist
+before the first production source `POST`, as step 9 requires. A file with no `level:` would publish
+at the top level, so the approval is over the list and not over whatever the directory happens to
+contain. Warden is not in the list.
 
 10. **Sync acceptance.** The client prints one line per chunk —
     `strata-sync: <n> files: <a> applied, <u> unchanged, <c> conflicts, <e> errors`
@@ -1987,8 +1993,10 @@ the list and not over whatever the directory happens to contain. Warden is not i
     `**/*.md` under the directory itself, skipping dot entries (`:37-44`). There is no overall
     N-file line, no path list in its log, and a count is not the proof. So the acceptance
     reconstructs, for the exact checkout the run executed, the path list the client selects — the
-    sorted list it builds (`:46-53`) — from that checkout or from step 9's recorded inventory, and
-    compares it with the approved inventory path for path. It requires the total sent, summed over
+    sorted list it builds (`:46-53`) — from the executed checkout, or from a separate selection
+    record measured on that checkout and bound to it; the approved inventory is never a substitute
+    for that measurement. It compares the two lists path for path and keeps the totals, the
+    current-head and authorized-reader checks below. It requires the total sent, summed over
     the chunk lines, to equal that list's length; for every chunk, `applied + unchanged = sent`,
     with zero conflicts and zero errors; and the finish rounds accounted across all of them: the
     archived count of each round is summed, and must be 0 on the first sync, with
@@ -2596,11 +2604,14 @@ operator asks for a new decision. §11 carries this question with its default.
    revert**, with every other merge held, the review requirement retained, and both checks restored
    before the forward-fix merge? Default: no standing waiver — leave Deploy disabled and ask at the
    event if this has not been explicitly approved (§10).
-10. **Q-R.** The publication residual of §1: a request a sync job has already sent can republish an
-    older body or clearance, or archive pages a newer run added, until a later current-head sync,
-    and no fence exists for it. Accept it for the first production source, or leave that source off?
-    Default: accept — the first publication is verified by §5 item 10, and an operator re-runs a
-    failed or cancelled sync — until the separate change §1 names fences it.
+10. **Q-R.** The publication residual of §1: do you accept replacement of an older body or
+    clearance, and the withdrawal of newer pages, for the first production source — with no time
+    bound and no fence? Recommend accepting this residual. An explicit recorded answer is required
+    before that source's first production `POST`, and a refusal or no answer leaves the source off.
+    After known outstanding work settles, a verified successful current-head rerun is recovery
+    evidence, not a guarantee. Default: accept — the first publication is verified by §5 item 10,
+    and an operator re-runs a failed or cancelled sync — until the separate change §1 names fences
+    it.
 
 The editor (§8) and the landing mockup (§1, S5) are the owner's too; each has its own lane.
 
