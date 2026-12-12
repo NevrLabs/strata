@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8al, answer the automated reviewer's passes on `8ca8f6f`
-through `9a84cf3`.
+TypeScript. The fix rounds after it, 8b to 8am, answer the automated reviewer's passes on `8ca8f6f`
+through `6370390`.
 
 ## 0. Where each decision comes from
 
@@ -314,15 +314,17 @@ them; its first sync of step 9 is the publishing call.
   names the operator before this step, each step is written on it as it completes, and only that
   operator issues the disable, the `DELETE` or the `POST` for that source until the pull request
   records the move finished or abandoned. A takeover is recorded there first, before whoever takes
-  it over touches anything.
+  it over touches anything. Every request the move sends, to the server and to GitHub alike, is sent
+  with a sixty-second client timeout and written on the record when it is sent and again with its
+  answer; a timeout is written as a timeout, not as an answer.
 - **Drain.** No run of that workflow is in a nonterminal state, read across its revisions as §4.4
   reads a workflow file; disabling does not cancel a run already started, and a run in flight
   already holds the old token. One that is waiting is cancelled, not waited for. Only then does the
   temporary caller of §12.1 publish once and read back: a legacy run started before the disable can
   still hold the old token and publish later, so the verified publication must follow the drain, not
   precede it, or it would not be the last write before the token changes.
-- **Revoke and re-issue.** `DELETE /_strata/admin/sync-sources/<id>`, then the `POST` of step 9
-  with the same name and prefix, which keeps the id and answers `rotated`
+- **Revoke and re-issue.** `DELETE /_strata/admin/sync-sources/<id>`, then the `POST` of step 9 with
+  the same name and prefix, which keeps the id and answers `rotated`
   (`src/plugin/routes/sync-sources.ts:49-55`, `:65-69`). The new value is installed with `gh secret
   set STRATA_SYNC_TOKEN --env sync -R <the source's repository>` before anything reads it. Until the
   next step nothing can publish for the source and its pages stay as they were. A move interrupted
@@ -339,16 +341,29 @@ them; its first sync of step 9 is the publishing call.
   and the server revokes by the source's id, not by the token meant. So the record decides: if the
   pull request still names this operator, the revocation did not happen and the `DELETE` is
   repeated; if it shows a takeover, the operator stops, because a token someone else installed is
-  not theirs to revoke (`src/plugin/routes/sync-sources.ts:21`, `:40-58`, `:65-69`). The new value
-  is installed, and the move returns to the fourth step, the pin change, as if nothing had happened.
-  It is not complete until the fifth step's proof, whatever was recorded before.
+  not theirs to revoke (`src/plugin/routes/sync-sources.ts:21`, `:40-58`, `:65-69`). A takeover does
+  not begin while a request of the outgoing operator is unanswered. The successor waits until the
+  record shows its answer or the outgoing operator records the request dead; when neither can be
+  had, the successor waits out the settle interval, ten minutes from the last request sent, and then
+  reads both sides before it changes anything: the source's `revoked` state from `GET
+  /_strata/admin/sync-sources` (`src/store/sync.ts:360-373`) and the secret's `UPDATED_AT` from `gh
+  secret list --env sync -R <the source's repository>`. The same interval and the same two reads
+  precede the fifth step's proof, so that nothing sent during the move can land after it. Two
+  pending writes would otherwise undo a finished move: a `DELETE` that reached the server and is
+  slow clears a token issued after it, because the server revokes by the source's id and not by the
+  token it read (`src/store/sync.ts:380-400`), and a `gh secret set` still in flight overwrites the
+  installed value with one the server has already refused. The interval is an operating margin, not
+  a bound either side publishes. The new value is installed, and the move returns to the fourth
+  step, the pin change, as if nothing had happened. It is not complete until the fifth step's proof,
+  whatever was recorded before.
 - **Change the pin.** The workflow is enabled again, `gh workflow enable sync.yml -R <the source's
   repository>`, and then the pull request of §12.1 merges; the merge's own push is what runs the
   real caller. Between the two a re-run of the old pin can start, and fails at the server, because
   the old value is gone.
 - **Prove the move.** That run must succeed, and a page's body and its clearance must be read back
   against `main`'s head. The earlier readback used the pre-rotation credential and proves nothing
-  about this one. Only when both are recorded is the source moved.
+  about this one. Both are read after the settle interval of the third step, with every request of
+  the move answered on the record. Only when both are recorded is the source moved.
 
 Secrets are named, never `inherit`: the called deploy workflow sees only these, not the sync token.
 A caller's `deploy: true` is a request; the called workflow decides (§4). In the wiki's caller, the
