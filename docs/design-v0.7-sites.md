@@ -1209,24 +1209,76 @@ Steps, in order:
      deployments or no Worker, and a deployment or a Worker where there was none ends it the same
      way: nothing is applied at the first boundary, and at the last, after `apply`, the D1 changes
      already made remain, as the freshness check above says. A read cannot see what starts after it,
-     so from step 9's read to step 11's receipt the release is under the all-writer hold of §5: the
-     run reads, with its own token and completely, `production`'s deployments and the repository's
-     nonterminal runs, judges each as §5 judges it, by the workflow files at its own SHAs, and goes
-     on only while every nonterminal deployment of `production` carries the `sha` of this run or of
-     a run so judged, and no job that can resolve to `production` is in flight or waiting outside
-     this run's own concurrency group, `strata-deploy-<repository>-main`, where it cannot start
-     until this run ends. The judgement is by job, not by run, and this run's own jobs are read the
-     same way: a run is left alone only when it cannot write or every job of it that can resolve to
-     `production` sits in that group, and a second such job of this run, or of a queued one, outside
-     the group is a writer like any other. A run that cannot write, a pull-request check or a dry
-     run, is left alone; a writer in another group is waited for, and one waiting for approval is
-     refused. An unreadable page, or a run whose files cannot be read, ends the release before the
-     write. The writers no list shows are held by an acknowledged hold with a start and an end. Its
-     start is the approval that lets this job run: it precedes every step of the release, these
-     reads included, and the required reviewers approve no other deployment of `production` from it
-     while this release's own shows `in_progress` on the environment's page. Its end is the terminal
-     state of that deployment, step 11's receipt or a failure. Whoever holds an account token
-     deploys nothing in the same window.
+     so from step 9's read to step 11's receipt the release is under the writer hold, stated once in
+     the next bullet and held here by its wording: the run reads, with its own token and completely,
+     `production`'s deployments and the repository's nonterminal runs, judges each as that bullet's
+     rules judge it, and goes on only while every nonterminal deployment of `production` is
+     correlated to this run by its job and attempt — never by its SHA alone — and no job that can
+     resolve to `production` is in flight or waiting outside this run's own concurrency group,
+     `strata-deploy-<repository>-main`, where it cannot start until this run ends. The judgement is
+     by job, not by run, and this run's own jobs are read the same way: a run is left alone only
+     when it cannot write or every job of it that can resolve to `production` sits in that group,
+     and a second such job of this run, or of a queued one, outside the group is a writer like any
+     other. A run that cannot write, a pull-request check or a dry run, is left alone; a writer in
+     another group is waited for, and one waiting for approval is refused. An unreadable or capped
+     page, or a run whose files cannot be read, ends the release before the write. The writers no
+     list shows are held by the writer hold: for a release its reservation is the environment's
+     approval, acknowledged in the operator record of the window before it is given; it precedes
+     every step of the release, these reads included, and it ends at the terminal state of that
+     deployment — step 11's receipt or a failure — never at the approval.
+   - **The writer hold, stated once.** Every window in which a release, a capture or a destructive
+     readback depends on nothing else writing — this release's, the rollback of §4.4, the
+     transitions of §5, the S3 window of §10 — is held by one contract, and those places name it
+     instead of restating it. Before any capture or destructive readback, the operator reserves the
+     window with every authorized approver and every account-token writer: an acknowledged
+     reservation, with the operator's name and the time, taken before the approval is given. The
+     window names its one allowed writer — a run, its job and its attempt, or a named operator
+     action — and admits nothing else: the required reviewers approve no other deployment while it
+     stands, account-token holders write nothing, and every other waiting writer is denied or
+     cancelled. The operator then drains every other in-flight and unclassified writer to a terminal
+     state, resolving each to its exact execution identity and its current status from complete
+     result sets: a SHA alone, a displayed status alone, or an unreadable or capped response clears
+     nobody. What a window allows is written with it — a release allows only itself; the S3 window
+     allows only its recorded fresh dispatch and, on failure, the recorded-baseline rollback with
+     its read-only verification (§10) — and it is released only after a serving readback or a
+     verified rollback; on a failure that cannot be reconciled the hold stays and the operator
+     stops.
+   - **Who may approve, and of what.** The environment's required reviewers are named in full in the
+     reservation: the setting is satisfied by one eligible approval and does not serialize approvals
+     (https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments,
+     "Required reviewers"), so every one of them must withhold for the window to hold. An approver
+     approves from the run link and checks what it is — the repository, the workflow and job, the
+     run id and its attempt, the event, the ref and the SHA — against the operator record, never by
+     SHA alone: a second dispatch of the same SHA is another run with another run id, and is not the
+     reserved one.
+   - **How each writer is identified and read.** Jobs are read with the Jobs REST endpoint for the
+     run and its attempt (`repos/{owner}/{repo}/actions/runs/<run id>/attempts/<attempt>/jobs`,
+     https://docs.github.com/en/rest/actions/workflow-jobs, "List jobs for a workflow run attempt").
+     Each job is classified by its concrete event, ref and inputs and by the pinned file and caller
+     evidence — the workflow file at its own SHA and each callee at the `sha` its
+     `referenced_workflows` names: the same job is a writer on a `push` to `main` with
+     `deploy: true` and not one on `pull_request` with `deploy: false`, and a job that can resolve
+     to `production` through its callee is a writer with or without a deployment record. An unknown
+     context, a file that cannot be read or an unresolved callee leaves the run in the held set: it
+     is not a non-writer. Deployment statuses are read current — a deployment's latest status is its
+     state and its earlier ones are history (https://docs.github.com/en/rest/deployments/statuses,
+     "About deployment statuses") — and an unknown or missing status does not clear its writer;
+     `queued`, `in_progress` and `pending` are writers not yet done, and a run waiting for approval
+     is read through the pending-deployment read (`repos/{owner}/{repo}/actions/runs/<run
+     id>/pending_deployments`, https://docs.github.com/en/rest/actions/workflow-runs, "Get pending
+     deployments for a workflow run"), since `waiting` is not a deployment status. A filtered run
+     search answers at most 1,000 runs (same page, "List workflow runs for a repository"): a result
+     at that size, or pages that disagree, is not a census, and the read is partitioned — by
+     workflow, by event or by date — until every partition is under the cap; an empty page is not
+     proof of a complete one. A job safely queued in the run's own concurrency group is kept out of
+     the waiting set — it cannot start until this run ends and must pass the head gate again when it
+     does — and the running job is not required to read a queued same-group writer to a terminal
+     state. The approval-to-terminal read of a deployment and the operator's rollback verification
+     of §4.3 are different reads of different endpoints; neither is inferred from the other.
+   - **What the hold does not see.** A Worker/version or GitHub read is a readback, not a lock
+     across writers: it proves what serves and what runs at the moment of the read, and the
+     reservation of the approvers and the account writers is what holds the rest. The drain is
+     rehearsed before it is relied on for a migration or a retirement.
    - **With `migrate: false` there is a second condition.** Zero pending files, and for S3
      additionally A2's deployed receipt for this same database and its exact frozen ordered ledger,
      before the upload; S3 neither initializes nor applies on it (§10): its `list` is permitted only
@@ -1337,49 +1389,60 @@ by §4.4.
   rollback target. Competing deploys and re-runs are frozen for the window: `STRATA_DEPLOY_FREEZE`
   is set, so step 2 refuses every deploy arm, and no manual dispatch or re-run is started either.
   The freeze stops what has not started; a deploy that passed the gate before it was set runs on.
-  The hold is taken before any read: from the moment the freeze is set the environment's required
-  reviewers approve no other run, and whoever holds an account token deploys nothing, until the end
-  of the rollback's verification. The operator then asks for the active runs, for the site's
-  repository: `gh api --paginate
+  The hold is a different thing: it is the writer hold of §4.1 step 9, taken before any read and by
+  its one wording — the reservation with every authorized approver and account-token writer, path
+  (a) as the window's named operator action, the other waiting writers denied or cancelled, and the
+  drain — and kept until the rollback's verification ends; whoever holds an account token deploys
+  nothing in it except that one recorded-baseline rollback. The operator then asks for the active
+  runs, for the site's repository: `gh api --paginate
   "repos/{owner}/{repo}/actions/workflows/deploy.yml/runs?status=<status>&per_page=100"` for each of
   `requested`, `queued`, `in_progress`, `waiting` and `pending`, every page read, and waits until
   all five answer `total_count: 0` with an empty `workflow_runs` on every page; a page that cannot
   be read, or that lacks either field, is not an empty answer. A run already waiting for approval
   would never empty that list while the hold stands, since no reviewer may approve it, so each one
   is cancelled first, `gh run cancel <run id> -R <site repo>`, or its deployment review rejected; a
-  deployment of `production` in `waiting` is treated the same. The API's nonterminal set includes
-  `requested`, which the four older names miss. A plain list would not do: `gh run list` returns
-  twenty runs at most by default, and a limit returns the newest, so an older deploy could be
-  omitted behind newer pull-request runs. Only then is the baseline recorded, and the same five
-  reads come before path (a). Without them a deploy could land after the baseline was recorded, or
-  after a rollback, and deploy again over it. The window also holds every other writer for the
-  Worker, as §5's rule does: `production`'s deployments are drained to a terminal state and every
-  nonterminal run in the repository is read, before the baseline is recorded and again before path
-  (a), so that no writer is approved or in flight between a drain and the capture, because a
-  separately approved production job could otherwise replace the recorded baseline or supersede the
-  restored version after its readback.
+  deployment of `production` waiting for approval, read through the pending-deployment read, is
+  treated the same, and a deployment whose current status is unknown or missing is a writer, never
+  an empty answer. The API's nonterminal set includes `requested`, which the four older names miss.
+  A plain list would not do: `gh run list` returns twenty runs at most by default, and a limit
+  returns the newest, so an older deploy could be omitted behind newer pull-request runs. Each of
+  those reads is a filtered search that answers at most 1,000 runs
+  (https://docs.github.com/en/rest/actions/workflow-runs, "List workflow runs for a repository"): a
+  result at that size, or pages that disagree, is not a census, so the operator partitions the
+  request — by workflow, by event or by date — until every partition is under the cap, and an empty
+  page is never proof of a complete one. Only then is the baseline recorded, and the same five reads
+  come before path (a). Without them a deploy could land after the baseline was recorded, or after a
+  rollback, and deploy again over it. The window also holds every other writer for the Worker, as
+  the writer hold of §4.1 step 9 does: `production`'s deployments are drained to a terminal state,
+  each read by its current status, and every nonterminal run in the repository is read and
+  classified as that bullet reads and classifies it, before the baseline is recorded and again
+  before path (a), so that no writer is approved or in flight between a drain and the capture,
+  because a separately approved production job could otherwise replace the recorded baseline or
+  supersede the restored version after its readback.
 - **Recovery path (a): an operator's version rollback.**
   `wrangler rollback <version-id> --name <worker> --config <config> --message "…"`, with the account
-  in `CLOUDFLARE_ACCOUNT_ID`, run from the site's directory by a person, outside the workflow, using
-  the version id the run receipt records (§4 step 11) and only after the ledger and data check of
-  step 9 (F): a rollback restores code, and the older code must be able to read and write the ledger
-  as it stands. The target must also be of the site's current mode and path: a version from
+  in `CLOUDFLARE_ACCOUNT_ID`, run from the site's directory by a person, outside the workflow, as
+  the named operator action of the writer hold's window — the one account-token write it allows —
+  using the version id the run receipt records (§4 step 11) and only after the ledger and data check
+  of step 9 (F): a rollback restores code, and the older code must be able to read and write the
+  ledger as it stands. The target must also be of the site's current mode and path: a version from
   before a completed public-only transition signs in with bindings that no longer exist, and a
   version from before a completed pull retirement expects the cron and the App secrets that
-  retirement removed, so neither is one (§5, §10) — even if Cloudflare accepts the switch.
-  Returning to pull is a reviewed restoration, not a rollback: a change that re-establishes the
-  trigger and the credentials, merges through the gate, and whose first pull run is verified.
-  The receipt's separate operator record is then annotated with the rollback and its
-  own readback. Never the form without an id: Wrangler then skips the current deployment and takes
-  the newest older deployment with a version at 100 percent
-  (`wrangler@4.172.1 wrangler/src/versions/rollback/index.ts:170-196`), which can be a secret-only
-  deployment or another intervening one rather than the recorded baseline. Never a historical id
-  from a document as the default target.
+  retirement removed, so neither is one (§5, §10) — even if Cloudflare accepts the switch. Returning
+  to pull is a reviewed restoration, not a rollback: a change that re-establishes the trigger and
+  the credentials, merges through the gate, and whose first pull run is verified. The receipt's
+  separate operator record is then annotated with the rollback and its own readback. Never the form
+  without an id: Wrangler then skips the current deployment and takes the newest older deployment
+  with a version at 100 percent (`wrangler@4.172.1
+  wrangler/src/versions/rollback/index.ts:170-196`), which can be a secret-only deployment or
+  another intervening one rather than the recorded baseline. Never a historical id from a document
+  as the default target.
 - **Recovery path (b): a reviewed revert pull request**, merged through the same gate. There is no
   other path: the called workflow has no input that selects a commit, a dispatch takes the tip of
-  the ref it selects, a re-run keeps its original commit and inputs, and a re-run is therefore
-  never a recovery. The revert merges while the deployment hold stays in force; once it is the
-  exact verified head of `main`, the operator lifts the hold and uses a fresh dispatch. A re-run
+  the ref it selects, a re-run keeps its original commit and inputs, and a re-run is therefore never
+  a recovery. The revert merges while the writer hold of §4.1 step 9 stays in force; once it is the
+  exact verified head of `main`, the operator lifts only the freeze, for one recorded run id and
+  attempt, keeps the hold until that dispatch's readback, and so uses a fresh dispatch. A re-run
   keeps its original commit and ref; whether it re-reads a changed variable is not stated by the
   documentation, so the procedure never relies on one: use a fresh dispatch.
 - A rollback creates a new deployment at 100 percent of the chosen version and keeps the bindings:
@@ -1484,23 +1547,26 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     preserves the previous version's secret bindings on the candidate (§4 step 10): the candidate
     still carries the sign-in bindings, unused, until the cleanup deletes them, after the
     public-only version is verified serving. "Only `OPERATOR_TOKEN`" is that steady state after the
-    cleanup, not the transition. From that check to the end of the cleanup the hold stays in force:
-    the freeze is set and no rollback is run, because a reviewed release or an authorized rollback
-    can put a signed-in version back at 100 percent, and the cleanup would then revoke the client or
-    remove bindings that version needs. The hold covers every writer the trust model of §4.1 admits,
-    not this workflow alone. Before the first destructive step the operator lists `environment:` in
-    every workflow file on `main` and in each reusable workflow those files call, read at its pinned
-    revision, and names every job that can resolve to `production`: a caller without an
-    `environment:` key can still select it through its callee. That record is for whoever reads the
-    hold; the drain does not depend on it, because a workflow file that `main` no longer names, or
-    that has lost its key, can still have an approved run. The drain is by environment, read
-    completely:
+    cleanup, not the transition. From that check to the end of the cleanup the writer hold of §4.1
+    step 9 stays in force, and its window names no allowed writer at all between the check and the
+    end of the cleanup: the freeze is set and no rollback is run, because a reviewed release or an
+    authorized rollback can put a signed-in version back at 100 percent, and the cleanup would then
+    revoke the client or remove bindings that version needs. The hold covers every writer the trust
+    model of §4.1 admits, not this workflow alone. Before the first destructive step the operator
+    lists `environment:` in every workflow file on `main` and in each reusable workflow those files
+    call, read at its pinned revision, and names every job that can resolve to `production`: a
+    caller without an `environment:` key can still select it through its callee. That record is for
+    whoever reads the hold; the drain does not depend on it, because a workflow file that `main` no
+    longer names, or that has lost its key, can still have an approved run. The drain is by
+    environment, read completely:
     `gh api --paginate "repos/{owner}/{repo}/deployments?environment=production&per_page=100"` names
     every deployment `production` has, whatever file and revision created it and however many pages
-    that takes, and each one's `statuses_url` must show a terminal state — `success`, `failure`,
-    `error` or `inactive` — before the cleanup goes on; `queued`, `in_progress`, `waiting` and
-    `pending` are writers not yet done. The deployment list is not every production job's trace,
-    though: a job can take an environment's secrets and variables and create no deployment
+    that takes, and each one's current status, the latest and not its history, must be terminal —
+    `success`, `failure`, `error` or `inactive` — before the cleanup goes on; `queued`,
+    `in_progress` and `pending` are writers not yet done, and so is an unknown or missing status,
+    while a run waiting for approval is read through the pending-deployment read and refused as
+    below. The deployment list is not every production job's trace, though: a job can take an
+    environment's secrets and variables and create no deployment
     (`jobs.<job_id>.environment.deployment: false`;
     https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax, "Example:
     Using an environment without creating a deployment"), so an approved run of such a job is in no
@@ -1508,38 +1574,58 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     whatever its file and revision —
     `gh api --paginate "repos/{owner}/{repo}/actions/runs?status=<status>&per_page=100"` for each of
     `requested`, `queued`, `in_progress`, `waiting` and `pending`, every page read — and for each
-    run listed reads its workflow file at the run's own `head_sha` and each workflow it calls at the
-    `sha` the run's `referenced_workflows` names. A run with a job that can resolve to `production`,
-    with a deployment or without, is a writer not yet done: the cleanup waits for its terminal
-    state, and a run waiting for approval is refused rather than waited for. A run whose files
-    cannot be read at those SHAs is taken for a writer. And for the whole window the environment's
-    required reviewers approve no other run — the gate every production job that deploys passes, so
-    a withheld approval holds every such writer, and the run read covers the rest. A deployment or a
-    run that does not reach a terminal state, or a page or a status that cannot be read, ends the
-    cleanup before anything is revoked. Before each destructive step the operator reads what serves
-    and continues only while it is the public-only version; a different version ends the cleanup,
-    and the removal is planned again. One exception is expected and proved: a
-    `wrangler secret delete` makes and deploys a new version of its own and prints no id
-    (`wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`) — the freeze stops workflow deploys,
-    not that. Before each deletion the operator records the serving version; after it, the version
-    now serving is adopted as that step's successor only when it is proved to be that deletion's
-    product. `wrangler versions view <it> --name <worker> --config <config> --json`
-    (`wrangler/src/versions/view.ts:67-70`) shows it created after the recorded one, by the
-    operator's own account (`metadata.created_on`, `metadata.author_email`), with
-    `resources.bindings` equal to the recorded version's except that the deleted name is gone; and
-    `wrangler deployments list` shows it as the only deployment since the recorded one. A resumed
-    cleanup adopts an unrecorded serving version by the same test — never for being what serves —
-    and goes on with the names `wrangler secret list` still shows. A version that fails the test
-    ends the cleanup, which is planned again. The operator then reads back the actual binding-name
-    set and re-runs this acceptance before calling the site public-only complete. From then on a
-    version older than the public-only release is not a rollback target (§4.4 path (a)): it signs in
-    with the client and session bindings just removed. The receipt marks those versions
-    signed-in-retired; rolling back to one is a new transition that first restores the client and
-    those bindings and reads them back, and after any rollback the readback of §4.3 tests the mode
-    the target serves. Omitting a name from `--secrets-file` is not deletion (§4 step 10), and
-    removal first would break code that is still serving signed-in. If the removal and its readback
-    cannot be done under the approved transition, the site is not claimed "only `OPERATOR_TOKEN`"
-    and the rollout is not completed silently.
+    run listed reads its jobs with the Jobs REST endpoint for the run and its attempt, its workflow
+    file at the run's own `head_sha` and each workflow it calls at the `sha` the run's
+    `referenced_workflows` names, and classifies each job by its concrete event, ref and inputs and
+    by that file and caller evidence, as §4.1 step 9 does. A run with a job that can resolve to
+    `production`, with a deployment or without, is a writer not yet done: the cleanup waits for its
+    terminal state, and a run waiting for approval is refused rather than waited for. A run whose
+    files cannot be read at those SHAs, whose context is unknown or whose callee is unresolved is
+    taken for a writer: it is not a non-writer. Each of these reads is a filtered search capped at
+    1,000 runs, partitioned as §4.1 step 9 says until every partition is under the cap. And the
+    window's reservation names every authorized reviewer and every account-token writer for the
+    whole window — the complete eligible set, since the required-reviewers setting serializes
+    nothing (§4.1 step 9) — and they approve no other run: the approval is the gate every production
+    job that deploys passes, so a withheld approval holds every such writer, and the run read covers
+    the rest. A deployment or a run that does not reach a terminal state, or a page or a status that
+    cannot be read, ends the cleanup before anything is revoked. Before each destructive step the
+    operator reads what serves and continues only while it is the public-only version; a different
+    version ends the cleanup, and the removal is planned again. Every secret deletion, here and in
+    §10's pull retirement, is an account-side write under the writer hold and follows one clause. A
+    durable **pre-request** record is written first — the target account and Worker, the baseline
+    deployment and version ids, the expected name and the established operator identity — because
+    `wrangler secret delete` calls the Worker secrets DELETE, prints success and no id, and a secret
+    put "creates a new version of the Worker and deploys it immediately"
+    (https://developers.cloudflare.com/workers/configuration/secrets/, as §4.1 says of
+    `wrangler secret put`; `wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`): the freeze
+    stops workflow deploys, not that, so it is the window's authorized write and nothing else is.
+    After the deletion, a same-target
+    `wrangler deployments list --json --name <worker> --config <config>` must show the baseline
+    still in its list, exactly one successor after it, and that successor's provenance — author,
+    source and time (`wrangler/src/versions/deployments/list.ts:59-66` prints the returned
+    deployments as JSON; its text leaves the deployment id out on purpose, `:104`) — and
+    `wrangler versions view <it> --name <worker> --config <config> --json`
+    (`wrangler/src/versions/view.ts:67-70`) must show it created after the recorded baseline, under
+    the operator identity the record established (`metadata.created_on`, `metadata.author_email`,
+    which need not name a particular human for every token or session), with `resources.bindings`
+    equal to the baseline's except that the deleted name is gone. Equal bindings are a necessary
+    test, not the proof: they do not make two versions the same code or secret values. Adoption is
+    conditional on unambiguous provenance under the hold; an absent author, baseline or history,
+    more than one successor, or any uncertainty means stop, not a guess, and an in-flight or
+    unanswered deployment change is not made safe by one read. A resumed cleanup adopts an
+    unrecorded serving version by the same test — never for being what serves — and goes on with the
+    names `wrangler secret list` still shows. A version that fails the test ends the cleanup, which
+    is planned again. The gate of each deletion is the absent-name readback that follows it —
+    `wrangler secret list` no longer naming it — never the delete command's exit status. The
+    operator then reads back the actual binding-name set and re-runs this acceptance before calling
+    the site public-only complete. From then on a version older than the public-only release is not
+    a rollback target (§4.4 path (a)): it signs in with the client and session bindings just
+    removed. The receipt marks those versions signed-in-retired; rolling back to one is a new
+    transition that first restores the client and those bindings and reads them back, and after any
+    rollback the readback of §4.3 tests the mode the target serves. Omitting a name from
+    `--secrets-file` is not deletion (§4 step 10), and removal first would break code that is still
+    serving signed-in. If the removal and its readback cannot be done under the approved transition,
+    the site is not claimed "only `OPERATOR_TOKEN`" and the rollout is not completed silently.
 
 In order (👤 = a person in a browser or a console):
 
@@ -1871,13 +1957,17 @@ absent `crons` leaves the deployed schedule in place and only an empty list remo
 back, the older Worker can still run its scheduled pull with the secrets it holds. Then the operator
 deletes the three Worker secrets with `wrangler secret delete` (a deploy's secrets file never
 removes them, §4 step 10) and the three environment secrets. That deletion follows the public-only
-transition's discipline (§5, its hold covering every production writer): from the readback that
-proves the push-only release to the end of the cleanup the deployment hold stays in force —
-`STRATA_DEPLOY_FREEZE` set, the site's `deploy.yml` runs drained by the five statuses, no rollback —
-and before each destructive step the operator reads the serving version, the cron trigger and the
-bindings and continues only while they are the push-only release's, or the successor version a
-`wrangler secret delete` made and the operator proved to be so (§5's rule); the hold is released
-only after the cleanup's readback.
+transition's discipline (§5), clause by clause. The writer hold of §4.1 step 9 is taken and its full
+drain is made **before** the readback that authorizes the retirement — not from that readback — and
+it then holds through each deletion to the final readback: `STRATA_DEPLOY_FREEZE` set, no rollback,
+and the authorized secret deletions are the only account-side writes in that window. The
+authoritative mode and baseline read — the serving version, the cron trigger and the bindings — is
+repeated after the full drain and before the first destructive action, and before each one after it,
+and the operator continues only while they are the push-only release's, or the successor version a
+`wrangler secret delete` made and the operator proved to be so by §5's deletion clause, which
+governs each of these deletions too: the pre-request record, the same-target list with the baseline
+and exactly one successor, and provenance or a stop; the gate of each is the absent-name readback,
+never the delete command's exit status. The hold is released only after the cleanup's own readback.
 
 **S3 release.** Preconditions: the owner's answer to Q-W and Q-T's confirmation; branch protection
 on `main` (Q-B) with a `required_status_checks` rule naming `site / site` and `site-checks` and a
@@ -1895,16 +1985,17 @@ version recorded with `deployments status --json --name <worker> --config <confi
 that config path, the account, the D1 ID, the attachment bucket and its jurisdiction, and the two
 full SHAs, with deploys frozen (§4.4). The wiki's production values are set in its `production`
 environment and the repository-level secrets of those names are deleted (`gh secret delete`, which
-errors on a name that is not there — the App trio was not there on 2026-12-11), both read back again
-afterwards and the organisation's list for the wiki read as §5 step 7 has it, before the pull
-request that adds the mapping caller first runs: its own check run maps the names on the
-pull-request arm, and a repository-level copy is what a same-repository pull request's
-`${{ secrets.NAME }}` resolves there. Today's workflow reads its Cloudflare credentials and the App
-trio as repository secrets (`.github/workflows/deploy.yml:20-21`, `scripts/guards.mjs:86-87`), and
-until those copies are gone the pull-request arm receives them and the boundary of §4.1 does not
-hold for the wiki. From that deletion until S3 merges — for as long as that pull request stays open,
-so it is opened when its merge is planned — the legacy workflow cannot deploy, its values being
-gone: nothing deploys in that interval, by design.
+errors on a name that is not there — the App trio was not there on 2026-12-11 — and prints success
+alone; the gate of each deletion is the absent-name readback that follows it, never the command's
+exit status), both read back again afterwards and the organisation's list for the wiki read as §5
+step 7 has it, before the pull request that adds the mapping caller first runs: its own check run
+maps the names on the pull-request arm, and a repository-level copy is what a same-repository pull
+request's `${{ secrets.NAME }}` resolves there. Today's workflow reads its Cloudflare credentials
+and the App trio as repository secrets (`.github/workflows/deploy.yml:20-21`,
+`scripts/guards.mjs:86-87`), and until those copies are gone the pull-request arm receives them and
+the boundary of §4.1 does not hold for the wiki. From that deletion until S3 merges — for as long as
+that pull request stays open, so it is opened when its merge is planned — the legacy workflow cannot
+deploy, its values being gone: nothing deploys in that interval, by design.
 
 The window is controlled as one merge:
 
@@ -1913,51 +2004,69 @@ The window is controlled as one merge:
    what it produces for a pull request once it is disabled. Exposing the two jobs separately is
    simpler than a second hidden exception.
 2. **Enter the window.** Obtain both successful PR checks on the exact S3 test merge and record the
-   protected base. Hold all other `main` merges and disable auto-merge and queue admission for
-   the window. The freeze does not reach the legacy workflow, which knows no gate, so disable it
-   at the repository level, `gh workflow disable deploy.yml -R NevrLabs/strata`, and confirm the
-   disabled state; then drain outstanding runs by `requested`, `queued`, `in_progress`, `waiting`
-   and `pending` status, failing closed on API errors, because disabling a workflow does not
-   cancel a run already started, and the merge edits that very file: read the workflow back as
-   `disabled_manually` after the disable and again after the merge, before the dispatch.
-   The disabled workflow is treated as producing no pull-request check unless the rehearsal of
-   step 1 showed otherwise and recorded it: both checks for the S3 merge are the ones obtained
-   before the disable, on this exact merge commit, and for no other. If the head changes and
-   they must be refreshed, the window is left and entered again: re-enable the workflow while
-   every other `main` merge is still held, obtain both checks on the new test merge commit,
-   disable it again and re-read the baseline at step 3. There is no producer independent of
-   that file for `site / site`, which is why the window closes on any other merge.
+   protected base. Hold all other `main` merges and disable auto-merge and queue admission for the
+   window. The freeze does not reach the legacy workflow, which knows no gate, so disable it at the
+   repository level, `gh workflow disable deploy.yml -R NevrLabs/strata`, and confirm the disabled
+   state, recording the workflow's id — `gh api repos/NevrLabs/strata/actions/workflows/deploy.yml`
+   — because a file name is not a durable identity and the merge edits that very file; then drain
+   outstanding runs by `requested`, `queued`, `in_progress`, `waiting` and `pending` status, failing
+   closed on API errors, because disabling a workflow does not cancel a run already started, and the
+   merge edits that very file: read the workflow back as `disabled_manually` after the disable and
+   again after the merge, before the dispatch. The disabled workflow is treated as producing no
+   pull-request check unless the rehearsal of step 1 showed otherwise and recorded it: both checks
+   for the S3 merge are the ones obtained before the disable, on this exact merge commit, and for no
+   other. If the head changes and they must be refreshed, the window is left and entered again:
+   re-enable the workflow while every other `main` merge is still held, obtain both checks on the
+   new test merge commit, disable it again and re-read the baseline at step 3. There is no producer
+   independent of that file for `site / site`, which is why the window closes on any other merge.
 3. **Hold, freeze, drain, then record.** The order is §4.4's, because a production job approved
    before the window, outside `deploy.yml`, could otherwise finish after the capture and leave a
-   stale rollback target. So first the hold: the `production` environment's required reviewers
-   approve no run from here until the checks of step 5 pass, except the dispatches of step 5, each
-   by that step's exact merge SHA, the release this window exists for, sent afresh after a failure
-   and never re-run; and whoever holds an account token deploys nothing in the same window, with one
-   exception: when the dispatch of step 5 fails its checks, the window ends in the recovery §4.4
-   path (a) gives, the operator's rollback to the baseline this step records, and nothing else is
-   deployed by hand. Then `STRATA_DEPLOY_FREEZE` is set. Then the drain of §4.4: the legacy
-   workflow's runs by the five statuses, read at step 2 and read again here; `production`'s
-   deployments to a terminal state; every nonterminal run in the repository, judged by the files at
-   its own SHAs; a run already waiting cancelled or denied first; failing closed on anything
-   unreadable. Only when all of it is quiet is the serving baseline captured, with the receipt
-   fields of §4.4. It is the rollback target that a failure after the merge uses.
+   stale rollback target. So first the writer hold of §4.1 step 9: the reservation is taken with
+   every authorized approver and account-token writer before any approval is given, and the window's
+   one allowed writer is a single dispatch of step 5 — its run id and attempt recorded when it
+   starts, after the gated file is confirmed on `main` — the release this window exists for, sent
+   afresh after a failure and never re-run; the `production` environment's required reviewers
+   approve no run from here until the checks of step 5 pass, except that one, and whoever holds an
+   account token deploys nothing in the same window, with one exception: when the dispatch of step 5
+   fails its checks, the window ends in the recovery §4.4 path (a) gives, the operator's rollback to
+   the baseline this step records, as a named operator action, and nothing else is deployed by hand.
+   Then `STRATA_DEPLOY_FREEZE` is set. Then the drain of §4.4, by the identity rules of §4.1 step 9:
+   every nonterminal run in the repository, read by the five statuses and judged by its jobs, event,
+   ref and inputs and by the files at its own SHAs — the legacy workflow's runs included, so no
+   separate legacy query is made once the repository-wide inventory is shown to carry the workflow
+   id step 2 recorded, across the revisions of the file the merge edits; disabling does not cancel a
+   run already started, which is why they are drained and not assumed gone; `production`'s
+   deployments to a terminal state, each read by its current status; a run already waiting cancelled
+   or denied first, read through the pending-deployment read; failing closed on anything unreadable
+   or capped. Only when all of it is quiet is the serving baseline captured, with the receipt fields
+   of §4.4. It is the rollback target that a failure after the merge uses.
 4. **One merge.** Merge only the authorized S3 PR. Read back its exact merge SHA and verify it is
    still `main` and carries the caller; authorize no different SHA. If the head changes, stop; do
    not deploy a successor against the S3 baseline.
-5. **Lift and dispatch.** Lift the freeze, verify the disabled legacy state, enable and dispatch
-   that exact current head. Keep the merge hold until the serving receipt and the cron, route and
-   auth checks pass. Use a fresh dispatch after the lift, never a re-run: whether it re-reads a
-   changed variable is not documented.
+5. **Lift the freeze, and dispatch.** Only the freeze is lifted, for one recorded run id and
+   attempt; the writer hold stays. Verify the disabled legacy state, enable the gated workflow — the
+   file step 2 disabled, which now holds the gate — dispatch that exact current head, and record the
+   run id and attempt: it is the window's one allowed writer. Keep the hold until the serving
+   receipt and the cron, route and auth checks pass, and release it only then. Use a fresh dispatch
+   after the lift, never a re-run: whether it re-reads a changed variable is not documented. If the
+   dispatch fails its checks: re-set the freeze; disable that workflow again and read back
+   `disabled_manually` as step 2 did, since a revert to the legacy file must not find it enabled;
+   reject or drain every other writer as step 3 drained, and restore the exact recorded baseline by
+   §4.4 path (a), the one named exemption, verified by §4.3's readback. A failed rollback, or a
+   failed verification of it, leaves the repository frozen and held: there is no second automatic
+   rollback and no deploy, and the owner's recovery is a separate authorization.
 
 After the merge: the deploy log shows "No migrations to apply", the custom domain
 `wiki.entelechia.cloud` and the run summary; the receipt shows that version at 100 percent and its
 deployment id; routes, cron trigger, domain, headers and auth are read back in §4.3's order; and a
 real sign-in. Failure modes: CI green but the deploy reads the wrong directory, a secret not passed
 by the new caller, or the pull secrets dropped. Recovery is §4.4 path (a), to the version recorded
-before the merge, the one account-token deploy the window of step 3 allows; at the time of writing
-the last recorded `main` deploy is run 48420863744, `Current Version ID:
-8a4fb317-ad41-4cce-bb8b-73d35a067aa5`, which is a receipt for that run and not the target. The
-database needs nothing, because S3 ships no migration and applies none.
+before the merge, the one account-token deploy the window of step 3 allows, and it ends at that
+rollback's verification — §4.3's readback of the restored version, its cron, route, domain, headers
+and a real sign-in — not at the rollback command; at the time of writing the last recorded `main`
+deploy is run 48420863744, `Current Version ID: 8a4fb317-ad41-4cce-bb8b-73d35a067aa5`, which is a
+receipt for that run and not the target. The database needs nothing, because S3 ships no migration
+and applies none.
 
 **The one exception, and only the owner can grant it.** Restore the recorded compatible Worker first
 and keep production Deploy disabled and the other `main` merges held. If and only if the owner
