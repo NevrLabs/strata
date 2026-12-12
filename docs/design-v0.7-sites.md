@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8ag, answer the automated reviewer's passes on `8ca8f6f`
-through `47d1f27`.
+TypeScript. The fix rounds after it, 8b to 8ah, answer the automated reviewer's passes on `8ca8f6f`
+through `dd625bd`.
 
 ## 0. Where each decision comes from
 
@@ -297,18 +297,40 @@ one publishes `main`'s head only. So a caller takes this pin only with a trigger
 one that syncs from another ref keeps the previous pin until its trigger moves, because with this
 one its syncs end before the first write and the served copy stays as it was. And before a source
 moves, the new pin is made to publish once from `main`'s head with the source's own token, and what
-it published is read back against that head (§12.1). The readback is not the move: the old pin's
-authority to publish is ended in the same change, or the source is not moved. The old workflow has
-no head check and its caller holds the source's token, so an attempt of it that starts after the
-readback can still publish an older body or clearance, which a corrective sync can replace but not
-undisclose. So no run of the old caller is left in a nonterminal state, read across its revisions as
-§4.4 reads a workflow file, and the source's token is revoked and re-issued on the server: `DELETE
-/_strata/admin/sync-sources/<id>`, then the `POST` of step 9 with the same name and prefix, which
-keeps the id and answers `rotated` (`src/plugin/routes/sync-sources.ts:49-55`, `:65-69`); the new
-value goes to the `sync` environment alone. Secrets are named, never `inherit`: the called deploy
-workflow sees only these, not the sync token. A caller's `deploy: true` is a request; the called
-workflow decides (§4). In the wiki's caller, the `site-checks` job runs the full wiki CI path (§3)
-under that name, so the two repositories register one producer of each required context, not two.
+it published is read back against that head (§12.1). The readback is not the move. The old workflow
+has no head check and its caller holds the source's token, so an attempt of it that starts after the
+readback, a new push or a re-run, which keeps its original commit, can still publish an older body
+or clearance, which a corrective sync can replace but not undisclose. Disabling the caller stops
+both, and draining only orders jobs: it does not make the verified job the last writer. So an
+existing source is moved in five steps, each recorded before the next. A new source needs none of
+them; its first sync of step 9 is the publishing call.
+
+- **Disable the old caller before anything else.** `gh workflow disable sync.yml -R <the source's
+  repository>`, read back as `disabled_manually`: a disabled workflow is triggered by nothing, and
+  none of its runs can be re-run while it is disabled
+  (https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows).
+  This comes before the temporary caller's dispatch of §12.1 and before any drain.
+- **Drain.** No run of that workflow is in a nonterminal state, read across its revisions as §4.4
+  reads a workflow file; disabling does not cancel a run already started, and a run in flight
+  already holds the old token. One that is waiting is cancelled, not waited for.
+- **Revoke and re-issue.** `DELETE /_strata/admin/sync-sources/<id>`, then the `POST` of step 9 with
+  the same name and prefix, which keeps the id and answers `rotated`
+  (`src/plugin/routes/sync-sources.ts:49-55`, `:65-69`). The new value is installed with `gh secret
+  set STRATA_SYNC_TOKEN --env sync -R <the source's repository>` before anything reads it. Until the
+  next step nothing can publish for the source and its pages stay as they were; a move interrupted
+  here is resumed here, not restarted.
+- **Change the pin.** The workflow is enabled again, `gh workflow enable sync.yml -R <the source's
+  repository>`, and then the pull request of §12.1 merges; the merge's own push is what runs the
+  real caller. Between the two a re-run of the old pin can start, and fails at the server, because
+  the old value is gone.
+- **Prove the move.** That run must succeed, and a page's body and its clearance must be read back
+  against `main`'s head. The earlier readback used the pre-rotation credential and proves nothing
+  about this one. Only when both are recorded is the source moved.
+
+Secrets are named, never `inherit`: the called deploy workflow sees only these, not the sync token.
+A caller's `deploy: true` is a request; the called workflow decides (§4). In the wiki's caller, the
+`site-checks` job runs the full wiki CI path (§3) under that name, so the two repositories register
+one producer of each required context, not two.
 
 **A new site is push-only.** Its Worker entry has no `scheduled` handler (§2.5), its Wrangler config has no `triggers`, and it holds no GitHub App credential. Push needs none of them (O8). Pull sync is a compatibility path of the existing wiki alone (§10, S3).
 
@@ -1057,16 +1079,22 @@ Steps, in order:
      `apply`, the D1 changes already made remain, as the freshness check above says. A read cannot
      see what starts after it, so from step 9's read to step 11's receipt the release is under the
      all-writer hold of §5: the run reads, with its own token and completely, `production`'s
-     deployments and the repository's nonterminal runs, judges each run as §5 judges it, by the
-     workflow files at its own SHAs, and goes on only while every nonterminal deployment of
-     `production` carries the `sha` of this run or of a run so judged, and no run with a job that
-     can resolve to `production` is in flight or waiting outside this run's own concurrency group,
-     `strata-deploy-<repository>-main`, where it cannot start until this run ends. A run that cannot
-     write, a pull-request check or a dry run, is left alone; a writer in another group is waited
-     for, and one waiting for approval is refused. An unreadable page, or a run whose files cannot
-     be read, ends the release before the write. The writers no list shows are held by rule: whoever
-     holds an account token deploys nothing in that window, and the environment's required reviewers
-     approve no other run.
+     deployments and the repository's nonterminal runs, judges each as §5 judges it, by the workflow
+     files at its own SHAs, and goes on only while every nonterminal deployment of `production`
+     carries the `sha` of this run or of a run so judged, and no job that can resolve to
+     `production` is in flight or waiting outside this run's own concurrency group,
+     `strata-deploy-<repository>-main`, where it cannot start until this run ends. The judgement is
+     by job, not by run, and this run's own jobs are read the same way: a run is left alone only
+     when it cannot write or every job of it that can resolve to `production` sits in that group,
+     and a second such job of this run, or of a queued one, outside the group is a writer like any
+     other. A run that cannot write, a pull-request check or a dry run, is left alone; a writer in
+     another group is waited for, and one waiting for approval is refused. An unreadable page, or a
+     run whose files cannot be read, ends the release before the write. The writers no list shows
+     are held by an acknowledged hold with a start and an end. Its start is the approval that lets
+     this job run: it precedes every step of the release, these reads included, and the required
+     reviewers approve no other deployment of `production` from it while this release's own shows
+     `in_progress` on the environment's page. Its end is the terminal state of that deployment, step
+     11's receipt or a failure. Whoever holds an account token deploys nothing in the same window.
    - **With `migrate: false` there is a second condition.** Zero pending files, and for S3
      additionally A2's deployed receipt for this same database and its exact frozen ordered
      ledger, before the upload; S3 must not initialize or apply on it (§10).
@@ -1174,7 +1202,10 @@ by §4.4.
   "repos/{owner}/{repo}/actions/workflows/deploy.yml/runs?status=<status>&per_page=100"` for each of
   `requested`, `queued`, `in_progress`, `waiting` and `pending`, every page read, and waits until
   all five answer `total_count: 0` with an empty `workflow_runs` on every page; a page that cannot
-  be read, or that lacks either field, is not an empty answer. The API's nonterminal set includes
+  be read, or that lacks either field, is not an empty answer. A run already waiting for approval
+  would never empty that list while the hold stands, since no reviewer may approve it, so each one
+  is cancelled first, `gh run cancel <run id> -R <site repo>`, or its deployment review rejected; a
+  deployment of `production` in `waiting` is treated the same. The API's nonterminal set includes
   `requested`, which the four older names miss. A plain list would not do: `gh run list` returns
   twenty runs at most by default, and a limit returns the newest, so an older deploy could be
   omitted behind newer pull-request runs. Only then is the baseline recorded, and the same five
@@ -1852,11 +1883,12 @@ settles both.
   any other. The operator dispatches it once, the run must succeed, and what it published is read
   back against `main`'s head. The pull request that changes the real caller's pin then removes the
   temporary caller in the same commit and records both the dispatch and the readback, so no second
-  dispatch path outlives the move. And it ends the old pin's authority, which the readback does not:
-  every run of the old caller has ended first, since a run in flight already holds the old value;
-  the source's token is revoked and re-issued (§5), and the new value goes only where the new caller
-  reads it, the `sync` environment. Until that is recorded the source is not moved, whatever its
-  readback showed.
+  dispatch path outlives the move. The readback that pull request records is the probe's, made with
+  the pre-rotation credential. The old pin's authority is ended and the move proved afterwards, in
+  the five steps §5 gives: the old caller disabled before this dispatch, then drained, its token
+  revoked and re-issued, then the pin changed, then one more sync of `main`'s head with the rotated
+  token and a body-and-clearance readback. Until that last readback is recorded the source is not
+  moved, whatever the probe showed.
 
 ### 12.2 Named gates
 
