@@ -12,6 +12,8 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
+import ts from 'typescript';
+
 const failures = [];
 const fail = (message) => failures.push(message);
 
@@ -95,22 +97,38 @@ for (const [, name] of deploy.matchAll(/secrets\.(GITHUB_(?!TOKEN\b)\w+)/g)) {
  * `types` condition describing an API the package no longer has. */
 const DECLARATION = 'src/plugin/index.d.ts';
 /**
- * The `export` forms rule 6 reads: a value (`function`, `const`, `class`, `let`,
- * `var`, `enum`) whose name it takes, or a type (`interface`, `type`). Any other
- * `export` line is refused unread, so an alias (`export { a as b }`) cannot
- * promise a name the module lacks.
+ * The value names a declaration exports, read with the TypeScript parser, so
+ * every declarator of a line and every `export { a as b }` counts. A form this
+ * reader cannot enumerate (a star export, `export =`) is refused by name rather
+ * than skipped.
  */
-const READABLE = /^export (?:declare )?(?:(?:function|const|class|let|var|enum) ([A-Za-z0-9_$]+)|(?:interface|type) )/;
-
-/** Returns the ways a declaration text and the module's exported value names disagree. */
 function declarationProblems(text, actual) {
-  const declared = [];
   const out = [];
-  for (const line of text.split('\n')) {
-    if (!/^\s*export\b/.test(line)) continue;
-    const match = line.trim().match(READABLE);
-    if (!match) out.push(`an export form rule 6 cannot read: ${line.trim()}`);
-    else if (match[1]) declared.push(match[1]);
+  const declared = [];
+  const file = ts.createSourceFile(DECLARATION, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
+  const exported = (node) => (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
+  const unread = (node) => out.push(`an export form rule 6 cannot read: ${node.getText(file).slice(0, 80)}`);
+  for (const statement of file.statements) {
+    if (ts.isExportDeclaration(statement)) {
+      // `export { a, b as c }` exports c; a star export names nothing this file can list.
+      if (statement.exportClause && ts.isNamedImports(statement.exportClause)) {
+        for (const element of statement.exportClause.elements) declared.push(element.name.text);
+      } else unread(statement);
+    } else if (ts.isExportAssignment(statement)) {
+      if (statement.isExportEquals) unread(statement);
+      else declared.push('default');
+    } else if (exported(statement)) {
+      if (ts.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations) declared.push(declaration.name.getText(file));
+      } else if (
+        (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isEnumDeclaration(statement)) &&
+        statement.name
+      ) {
+        declared.push(statement.name.text);
+      } else if (!(ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement))) {
+        unread(statement);
+      }
+    }
   }
   const undocumented = actual.filter((name) => !declared.includes(name));
   const undeclaredAtRuntime = declared.filter((name) => !actual.includes(name));
@@ -125,9 +143,16 @@ function declarationProblems(text, actual) {
 
 try {
   const actual = Object.keys(await import('../src/plugin/index.js'));
-  const alias = declarationProblems('export declare function strata(): void;\nexport { strata as extra };\n', ['strata']);
-  if (!alias.some((problem) => problem.includes('cannot read'))) {
-    fail(`types: rule 6 no longer refuses an exported alias: ${alias.join('; ') || 'no problem'}`);
+  const negatives = [
+    ['an exported alias', 'export declare function strata(): void;\nexport { strata as extra };\n', 'extra'],
+    ['a second declarator on one line', 'export declare const strata: () => void, extra: () => void;\n', 'extra'],
+    ['a star export', 'export * from "./other";\n', 'cannot read'],
+  ];
+  for (const [what, text, expected] of negatives) {
+    const found = declarationProblems(text, ['strata']);
+    if (!found.some((problem) => problem.includes(expected))) {
+      fail(`types: rule 6 no longer refuses ${what}: ${found.join('; ') || 'no problem'}`);
+    }
   }
   for (const problem of declarationProblems(readFileSync(DECLARATION, 'utf8'), actual)) {
     fail(`types: ${DECLARATION} and src/plugin/index.js disagree ${problem}`);

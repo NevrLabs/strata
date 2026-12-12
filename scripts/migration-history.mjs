@@ -94,7 +94,8 @@ function candidateTree(cwd, base, head) {
     if (record === '') break;
     conflicts.add(record.slice(record.indexOf('\t') + 1));
   }
-  return { tree, conflicts: [...conflicts] };
+  // Git's own status is the verdict: a conflict need not name a file.
+  return { tree, conflicted: merge.status === 1, conflicts: [...conflicts] };
 }
 
 /** Returns the refusal reasons; empty means the history is intact. */
@@ -117,7 +118,7 @@ export function check(cwd, base, head = 'HEAD') {
     );
   }
 
-  const { tree, conflicts } = candidateTree(cwd, base, head);
+  const { tree, conflicted, conflicts } = candidateTree(cwd, base, head);
 
   // 1. Renames, unfiltered, with rename detection on. `-z`: the status, then
   //    each path, as NUL-terminated raw strings, so a destination that Git
@@ -160,10 +161,14 @@ export function check(cwd, base, head = 'HEAD') {
     if (!REGULAR.has(entry.mode)) problems.push(`addition is not a regular file: ${shown(path)} (${entry.mode})`);
   }
 
-  // 4. A conflicting merge is no candidate: the tree is Git's diagnostic.
-  for (const path of conflicts) {
-    if (handled.has(path)) continue;
-    problems.push(`merge conflict in ${shown(path)}: the candidate has no exact tree`);
+  // 4. A conflicting merge is no candidate: the tree is Git's diagnostic. The
+  //    status decides; the paths are named when Git names them.
+  if (conflicted) {
+    problems.push(
+      conflicts.length
+        ? `merge conflict in ${conflicts.map(shown).join(', ')}: the candidate has no exact tree`
+        : 'merge conflict (Git names no file): the candidate has no exact tree',
+    );
   }
 
   return problems;
@@ -180,6 +185,7 @@ const FIXTURES = [
   'rename out of the subtree',
   'stale base',
   'a pull request tip whose stale merge commit passes',
+  'a merge conflict over the migration directory',
 ];
 
 function repoAt(root) {
@@ -311,6 +317,20 @@ function fixtures() {
     write(repo, 'migrations/0002_new.sql', 'A\n');
     commit(run, 'the new main moves the file into the migration history');
     return { expected: 'changed blob', contrast: 'merged' };
+  });
+
+  // Review (PR #28): a conflict is refused by Git's status, whatever paths it
+  // names. Here main has turned `migrations/` itself into a file.
+  build('a merge conflict over the migration directory', (repo, run) => {
+    write(repo, 'README.md', 'base\n');
+    commit(run, 'base');
+    run('checkout', '-q', '-b', 'candidate');
+    write(repo, 'migrations/0002.sql', 'SELECT 2;\n');
+    commit(run, 'candidate adds a migration');
+    run('checkout', '-q', 'main');
+    write(repo, 'migrations', 'not a directory\n');
+    commit(run, 'main makes migrations a file');
+    return 'merge conflict';
   });
 
   build('stale base', (repo, run) => {
