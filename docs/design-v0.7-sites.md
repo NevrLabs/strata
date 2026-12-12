@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8y, answer the automated reviewer's passes on `8ca8f6f`
-through `3edcb0c`.
+TypeScript. The fix rounds after it, 8b to 8z, answer the automated reviewer's passes on `8ca8f6f`
+through `6002edd`.
 
 ## 0. Where each decision comes from
 
@@ -593,19 +593,20 @@ the job receives (same page: precedence belongs to the job that sets the environ
 Q-B's default; if the owner instead designates every workflow author a production operator, the
 security claim changes with the storage, not only the storage. The environment does not bind its
 secrets to this workflow: any job on `main` that names `production` and receives the approval can
-read them, with none of the pin, freeze, migration or binding checks of this gate. Workflow identity
-is therefore the reviewers' to enforce, and this design says so rather than implying a control
-GitHub does not offer: a change under `.github/workflows/` that adds or edits a job naming
-`production` is a deploy change and is reviewed as one, and the repository's ruleset requires the
-Code Owners' review for that path and for what else runs on the runner with the Cloudflare token:
-`scripts/deploy-preflight.mjs` on the wiki's own deploy (§4.1 step 7), `package.json` and
-`pnpm-lock.yaml`, which select the Wrangler the steps call — a script-only change can alter
-credential handling or a binding check as surely as a new job can. An administrator's read again,
-named beside the bypass-list read in step 2. The token's least privilege (U6) bounds what such a
-change could do; it does not make that change this workflow. The code that is deployed receives the
-Worker secrets at run time whatever the path rule says; it is trusted by the review every change to
-`main` receives, as all deployed code is. Cloudflare bootstrap credentials stay separate (§5 step
-2).
+read them, with none of the pin, freeze, migration or binding checks of this gate; a
+credential-retirement hold therefore has to cover them all (§5), not this workflow's freeze alone.
+Workflow identity is therefore the reviewers' to enforce, and this design says so rather than
+implying a control GitHub does not offer: a change under `.github/workflows/` that adds or edits a
+job naming `production` is a deploy change and is reviewed as one, and the repository's ruleset
+requires the Code Owners' review for that path and for what else runs on the runner with the
+Cloudflare token: `scripts/deploy-preflight.mjs` on the wiki's own deploy (§4.1 step 7),
+`package.json` and `pnpm-lock.yaml`, which select the Wrangler the steps call — a script-only change
+can alter credential handling or a binding check as surely as a new job can. An administrator's read
+again, named beside the bypass-list read in step 2. The token's least privilege (U6) bounds what
+such a change could do; it does not make that change this workflow. The code that is deployed
+receives the Worker secrets at run time whatever the path rule says; it is trusted by the review
+every change to `main` receives, as all deployed code is. Cloudflare bootstrap credentials stay
+separate (§5 step 2).
 
 **One job, and what that does not buy.** The build (steps 3–6) and the steps that hold the
 production credentials (7–11) run on one runner. Step-local secret scope keeps a value out of a
@@ -1253,15 +1254,22 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     the cleanup deletes them, after the public-only version is verified serving. From that check to
     the end of the cleanup the hold stays in force: the freeze is set and no rollback is run,
     because a reviewed release or an authorized rollback can put a signed-in version back at 100
-    percent, and the cleanup would then revoke the client or remove bindings that version needs.
-    Before each destructive step the operator reads what serves and continues only while it is the
-    public-only version; a different version ends the cleanup, and the removal is planned again. One
-    exception is expected and proved: a `wrangler secret delete` makes and deploys a new version of
-    its own and prints no id (`wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`) — the freeze
-    stops workflow deploys, not that. Before each deletion the operator records the serving version;
-    after it, the version now serving is adopted as that step's successor only when it is proved to
-    be that deletion's product. `wrangler versions view <it> --name <worker> --config <config>
-    --json` (`wrangler/src/versions/view.ts:67-70`) shows it created after the recorded one, by the
+    percent, and the cleanup would then revoke the client or remove bindings that version needs. The
+    hold covers every writer the trust model of §4.1 admits, not this workflow alone: before the
+    first destructive step the operator lists `environment:` in every workflow file on `main` (`git
+    grep -n 'environment:' origin/main -- .github/workflows`), names every job that can resolve to
+    `production`, drains each one's runs by the five statuses as well, and for the whole window the
+    environment's required reviewers approve no other run — the approval is the one gate every
+    production job passes, and a withheld approval is the hold every writer honors. A writer that
+    cannot be read or drained ends the cleanup before anything is revoked. Before each destructive
+    step the operator reads what serves and continues only while it is the public-only version; a
+    different version ends the cleanup, and the removal is planned again. One exception is expected
+    and proved: a `wrangler secret delete` makes and deploys a new version of its own and prints no
+    id (`wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`) — the freeze stops workflow
+    deploys, not that. Before each deletion the operator records the serving version; after it, the
+    version now serving is adopted as that step's successor only when it is proved to be that
+    deletion's product. `wrangler versions view <it> --name <worker> --config <config> --json`
+    (`wrangler/src/versions/view.ts:67-70`) shows it created after the recorded one, by the
     operator's own account (`metadata.created_on`, `metadata.author_email`), with
     `resources.bindings` equal to the recorded version's except that the deleted name is gone; and
     `wrangler deployments list` shows it as the only deployment since the recorded one. A resumed
@@ -1556,12 +1564,13 @@ absent `crons` leaves the deployed schedule in place and only an empty list remo
 back, the older Worker can still run its scheduled pull with the secrets it holds. Then the operator
 deletes the three Worker secrets with `wrangler secret delete` (a deploy's secrets file never
 removes them, §4 step 10) and the three environment secrets. That deletion follows the public-only
-transition's discipline (§5): from the readback that proves the push-only release to the end of the
-cleanup the deployment hold stays in force — `STRATA_DEPLOY_FREEZE` set, the site's `deploy.yml`
-runs drained by the five statuses, no rollback — and before each destructive step the operator reads
-the serving version, the cron trigger and the bindings and continues only while they are the
-push-only release's, or the successor version a `wrangler secret delete` made and the operator
-proved to be so (§5's rule); the hold is released only after the cleanup's readback.
+transition's discipline (§5, its hold covering every production writer): from the readback that
+proves the push-only release to the end of the cleanup the deployment hold stays in force —
+`STRATA_DEPLOY_FREEZE` set, the site's `deploy.yml` runs drained by the five statuses, no rollback —
+and before each destructive step the operator reads the serving version, the cron trigger and the
+bindings and continues only while they are the push-only release's, or the successor version a
+`wrangler secret delete` made and the operator proved to be so (§5's rule); the hold is released
+only after the cleanup's readback.
 
 **S3 release.** Preconditions: the owner's answer to Q-W and Q-T's confirmation; branch protection
 on `main` (Q-B) with a `required_status_checks` rule naming `site / site` and `site-checks` and a
