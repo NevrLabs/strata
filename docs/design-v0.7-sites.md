@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8r, answer the automated reviewer's passes on `8ca8f6f`
-through `38d9def`.
+TypeScript. The fix rounds after it, 8b to 8s, answer the automated reviewer's passes on `8ca8f6f`
+through `600bdb7`.
 
 ## 0. Where each decision comes from
 
@@ -588,9 +588,15 @@ read them, with none of the pin, freeze, migration or binding checks of this gat
 is therefore the reviewers' to enforce, and this design says so rather than implying a control
 GitHub does not offer: a change under `.github/workflows/` that adds or edits a job naming
 `production` is a deploy change and is reviewed as one, and the repository's ruleset requires the
-Code Owners' review for that path — an administrator's read again, named beside the bypass-list read
-in step 2. The token's least privilege (U6) bounds what such a job could do; it does not make that
-job this one. Cloudflare bootstrap credentials stay separate (§5 step 2).
+Code Owners' review for that path and for what else runs on the runner with the Cloudflare token:
+`scripts/deploy-preflight.mjs` on the wiki's own deploy (§4.1 step 7), `package.json` and
+`pnpm-lock.yaml`, which select the Wrangler the steps call — a script-only change can alter
+credential handling or a binding check as surely as a new job can. An administrator's read again,
+named beside the bypass-list read in step 2. The token's least privilege (U6) bounds what such a
+change could do; it does not make that change this workflow. The code that is deployed receives the
+Worker secrets at run time whatever the path rule says; it is trusted by the review every change to
+`main` receives, as all deployed code is. Cloudflare bootstrap credentials stay separate (§5 step
+2).
 
 **One job, and what that does not buy.** The build (steps 3–6) and the steps that hold the
 production credentials (7–11) run on one runner. Step-local secret scope keeps a value out of a
@@ -1607,30 +1613,37 @@ request produces neither context, deployment stays frozen and the operator asks 
    both `NevrLabs/strata` and `NevrLabs/strata-site`, and on `main` of each site's docs repository,
    which the sync runs from (§5)? And should each existing caller of `sync.yml` move its sync token
    behind a `main`-restricted environment, as §5 step 9 does for the example site? Recommend yes to
-   both, the second once the disposable probe of §12.1 has proved U11, and holding deployments until each context's
-   actual name, source and a successful run are recorded on a test merge commit in each repository
-   and each applicable ruleset's bypass list is read back by an administrator — the rules read is
-   Metadata, `contents: read` and `pull-requests: read` are the two grants both callers need, and no
-   run token can read a bypass list. A required approval with self-review prevented has a cost:
-   every production deploy waits for a named person who did not trigger it, so agents that merge to
-   `main` on their own cannot deploy unattended. **Second, separate decision:** should all workflow
-   authors be treated as production operators? Recommend no: a caller-repository protected
-   `production` environment, restricted to `main`, with a required approval, self-review prevented,
-   and no admin bypass, holds the deploy credentials and Worker secrets, and the called job
-   references it only on the validated deploy arm (§4.1). Default: no production credentials and no
-   deploy until this policy and that boundary are proven. If your account or workflow arrangement
+   both, the second once the disposable probe of §12.1 has proved U11, and holding deployments until
+   each context's actual name, source and a successful run are recorded on a test merge commit in
+   each repository and each applicable ruleset's bypass list is read back by an administrator — the
+   rules read is Metadata, `contents: read` and `pull-requests: read` are the two grants both
+   callers need, and no run token can read a bypass list. A required approval with self-review
+   prevented has a cost: every production deploy waits for a named person who did not trigger it, so
+   agents that merge to `main` on their own cannot deploy unattended. **Second, separate decision:**
+   should all workflow authors be treated as production operators? Recommend no: a caller-repository
+   protected `production` environment, restricted to `main`, with a required approval, self-review
+   prevented, and no admin bypass, holds the deploy credentials and Worker secrets, and the called
+   job references it only on the validated deploy arm (§4.1). Default: no production credentials and
+   no deploy until this policy and that boundary are proven. If your account or workflow arrangement
    cannot enforce the environment boundary, either hold the rollout or explicitly designate every
-   workflow author production-trusted; choosing that changes the security claim, not just where the secret is stored. The same decision names who enforces workflow identity: the environment gives its secrets to any approved job on `main`, so either every approved production-environment job is trusted to deploy, with the Code Owners' review of `.github/workflows/` as the control, or credential release must be bound to the intended workflow, which a GitHub environment cannot do (§4.1). The default is the first, stated as such. **Third, separate decision:** must a build-to-deploy boundary exist before the
-   first production deploy — a second job that deploys an uploaded artifact on a fresh runner
-   (§4.1)? Recommend no for the wiki in v0.7, whose allowlist is empty today (`package.json:1-31`,
-   no `pnpm-workspace.yaml`, at `65024ec`), so pnpm runs no dependency build, and whose lockfile is
-   reviewed, and yes, before any site whose lockfile admits one deploys through this caller.
-8. **Q4.** Analytics (§7): is per-page traffic counting acceptable on a classified wiki, and at what granularity? Default: no per-page or per-reader counting in v0.7.
-9. **S3's emergency exception.** After restoring and verifying the compatible Worker, may the
-   operator temporarily remove **both** required check contexts for **one named, reviewed S3
-   revert**, with every other merge held, the review requirement retained, and both checks
-   restored before the forward-fix merge? Default: no standing waiver — leave Deploy disabled and
-   ask at the event if this has not been explicitly approved (§10).
+   workflow author production-trusted; choosing that changes the security claim, not just where the
+   secret is stored. The same decision names who enforces workflow identity: the environment gives
+   its secrets to any approved job on `main`, so either every approved production-environment job is
+   trusted to deploy, with the Code Owners' review of the workflow files and of what else runs on
+   the runner with the token as the control, or credential release must be bound to the intended
+   workflow, which a GitHub environment cannot do (§4.1). The default is the first, stated as such.
+   **Third, separate decision:** must a build-to-deploy boundary exist before the first production
+   deploy — a second job that deploys an uploaded artifact on a fresh runner (§4.1)? Recommend no
+   for the wiki in v0.7, whose allowlist is empty today (`package.json:1-31`, no
+   `pnpm-workspace.yaml`, at `65024ec`), so pnpm runs no dependency build, and whose lockfile is
+   reviewed, and yes, before any site whose lockfile admits one deploys through this caller. 8.
+   **Q4.** Analytics (§7): is per-page traffic counting acceptable on a classified wiki, and at what
+   granularity? Default: no per-page or per-reader counting in v0.7. 9. **S3's emergency
+   exception.** After restoring and verifying the compatible Worker, may the operator temporarily
+   remove **both** required check contexts for **one named, reviewed S3 revert**, with every other
+   merge held, the review requirement retained, and both checks restored before the forward-fix
+   merge? Default: no standing waiver — leave Deploy disabled and ask at the event if this has not
+   been explicitly approved (§10).
 
 The editor (§8) and the landing mockup (§1, S5) are the owner's too; each has its own lane.
 
