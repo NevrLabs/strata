@@ -367,8 +367,17 @@ it refuses an empty tree: the client's finish request carries an empty paths lis
 (`scripts/strata-sync.mjs:6,130-141`), and no finish proof exists. So when the last Markdown file is
 removed, the rerun rule above does not apply and nothing is forced through: the operator withdraws
 the pages by hand, each archived page recorded against the inventory, and that record is the
-acceptance — there is no finish line to read. The source keeps `allow_empty` unset; an empty first
-inventory is refused the same way before any source is created.
+acceptance — there is no finish line to read. No fence is implied. A request of a job that ended can
+republish an archived page of the same source — `upsertRepoPage` sets it `published` again
+(`src/store/sync.ts:194-199`), and the unchanged-file skip applies only while the page is not
+archived (`src/plugin/routes/push.ts:141-150`) — so the withdrawal is made only after the site's
+sync runs are read to a terminal state and no sync is in flight (the census of §4.1 step 9, on the
+`sync` workflow), the pages are read back as archived before the record is written and again before
+any later publication, and, where the inventory stays empty, the source's token is revoked first: a
+push request then fails authentication (`src/store/sync.ts:380-400`), and content that returns is a
+new source, created by §5 step 9. Q-R (§11) names this residual; a source whose owner has not
+accepted it is left off, as Q-R says. The source keeps `allow_empty` unset; an empty first inventory
+is refused the same way before any source is created.
 
 A new source opts in and needs nothing more. Its token is installed in a `main`-restricted
 environment whose rule is read back first, its caller passes `main-head-only: true` beside
@@ -1053,34 +1062,33 @@ Steps, in order:
      message. Which run may resume an authorized first install that stopped after applying some or
      all of its files is decided by one record the gate can read: in the history arm, `main`'s
      verified append-only first-parent line; in the record arm, the separately authorized persistent
-     record below; the
-     pull-request arm's dry run does not enter this step. Step 1's clone is one commit deep, so the
-     handoff first fetches the first-parent line whole under an explicit refspec, `git fetch
-     --unshallow origin refs/heads/main:refs/remotes/origin/main`, with the credential passed to
-     that one command and never persisted in the checkout, which step 1 keeps free of one: for a
-     private repository that is the read-only token Q-B agrees — by Q-B's default a private deploy
-     stays off until it is approved (§11) — and a public one needs none. It validates the ref before
-     it traverses any history — the tip it fetched equals the `main` head this step re-read, and the
-     repository is no longer shallow (`git rev-parse --is-shallow-repository` answers `false`) — and
-     holds `refs/remotes/origin/main` immutable for the step; nothing fetches into it again. Before
-     that history is used at all, `main` is verified to be append-only by rule: an enforced rule
-     against force-pushes and deletion on `main`, read by an administrator together with its empty
-     bypass list (§4.1 step 2), because a complete fetched ref proves neither that no rewrite
-     happened before the fetch nor that an authorized marker was not replaced — or, where that
-     cannot be verified, an expressly authorized, persistent recovery record naming the owner and
-     the target. Then the fixed marker is looked for in the tree of every commit on the fetched
-     first-parent line and in the tree of that commit's first parent, where `<path>` is the site's
-     fixed path to the marker: `deploy/first-install` at a root install,
-     `sites/<name>/deploy/first-install` in the workspace. Each tree is read as a tree — the entry's
-     mode and blob, a symlink never followed — so an addition, a modification, a removal and a type
-     change are each seen, where a path filter on added and modified entries alone (`git log
-     --first-parent --diff-filter=AM -- <path>`) leaves removals and type changes out
-     (https://git-scm.com/docs/git-diff, `--diff-filter`). In the verified append-only first-parent
-     history the oldest commit whose tree carries the marker as a regular file where its parent's
-     tree does not added it, and that commit is the release that owns the install. That is the
-     history arm. In the record arm the separately authorized, persistent record, and not the oldest
-     entry of a history that could not be verified, alone binds the owner and the target, and it
-     supplies the immutable evidence for any identity the fetched history no longer contains; a
+     record below; the pull-request arm's dry run does not enter this step. Step 1's clone is one
+     commit deep, so the handoff first fetches the first-parent line whole under an explicit
+     refspec, `git fetch --unshallow origin refs/heads/main:refs/remotes/origin/main`, with the
+     credential passed to that one command and never persisted in the checkout, which step 1 keeps
+     free of one: for a private repository that is the read-only token Q-B agrees — by Q-B's default
+     a private deploy stays off until it is approved (§11) — and a public one needs none. It
+     validates the ref before it traverses any history — the tip it fetched equals the `main` head
+     this step re-read, and the repository is no longer shallow (`git rev-parse
+     --is-shallow-repository` answers `false`) — and holds `refs/remotes/origin/main` immutable for
+     the step; nothing fetches into it again. Before that history is used at all, `main` is verified
+     to be append-only by rule: an enforced rule against force-pushes and deletion on `main`, read
+     by an administrator together with its empty bypass list (§4.1 step 2), because a complete
+     fetched ref proves neither that no rewrite happened before the fetch nor that an authorized
+     marker was not replaced — or, where that cannot be verified, an expressly authorized,
+     persistent recovery record naming the owner and the target. Then the fixed marker is looked for
+     in the tree of every commit on the fetched first-parent line and in the tree of that commit's
+     first parent, where `<path>` is the site's fixed path to the marker: `deploy/first-install` at
+     a root install, `sites/<name>/deploy/first-install` in the workspace. Each tree is read as a
+     tree — the entry's mode and blob, a symlink never followed — so an addition, a modification, a
+     removal and a type change are each seen, where a path filter on added and modified entries
+     alone (`git log --first-parent --diff-filter=AM -- <path>`) leaves removals and type changes
+     out (https://git-scm.com/docs/git-diff, `--diff-filter`). In the verified append-only
+     first-parent history the oldest commit whose tree carries the marker as a regular file where
+     its parent's tree does not added it, and that commit is the release that owns the install. That
+     is the history arm. In the record arm the separately authorized, persistent record, and not the
+     oldest entry of a history that could not be verified, alone binds the owner and the target, and
+     it supplies the immutable evidence for any identity the fetched history no longer contains; a
      record whose named identity or immutable evidence cannot be resolved stops the release. That
      record is kept for as long as the repository is, where a workflow's run records are deleted
      after their retention. The marker's path is fixed and normalized per site, never a second
@@ -1114,36 +1122,38 @@ Steps, in order:
      pull request that added it again change nothing: in the history arm both are younger than the
      owner's commit, which stays the oldest entry, and in the record arm neither touches the
      record's authority; a later removal or re-addition cannot reset either authority. If `main`
-     moved before that release served — the freshness check
-     below stops it, and a stopped release can no longer retry — that handoff is the only way on,
-     written where the authorization is: its `deploy/first-install` — four `Key: value` lines,
-     `Worker: <name>`, `Account: <account id>`, `D1: <database id>` and `Bucket: <the attachment
-     bucket's name> @ <its jurisdiction>`, `default` when the config sets none, to which a handoff
-     adds two — also holds `Resumes: <full SHA of the interrupted release> at <its Strata commit>` —
-     one SHA twice on the wiki — and `Ledger: <the applied names, comma-separated, in Wrangler's
-     order>`, the observed ledger, with nothing after the colon when it is empty. The run requires
-     that list to equal the live ledger's names in order, and no run of the named release's commit
-     that can write to this database — classified as the census below classifies a writer, so a
-     known non-writing check is not one — to be in a nonterminal state (`gh api --paginate`
-     `"repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=<SHA>&status=<status>&per_page=100"` answers
-     `total_count: 0` with an empty `workflow_runs` on every page, for each of `requested`,
-     `queued`, `in_progress`, `waiting` and `pending`; a page that cannot be read, or that lacks
-     either field, ends the run), the `head_sha` filter being the exact-SHA check that binds the
-     query to that commit, so that nothing applies after the snapshot was taken. For the
-     current, owner, named and other candidate releases the marker and, where needed, the selected
-     lockfile are resolved at their exact SHAs by verifying the regular tree-entry mode and reading
-     that blob. The named release's own file is resolved so — `git ls-tree <SHA> -- <the site's path
-     to it>` answers `100644` or `100755` for a regular file and `120000` for a symlink, and the
-     blob id it names is read, `git cat-file -p <blob>`; an object id alone is no proof — and its
-     file and this release's must each declare the same `Worker:`, `Account:`, `D1:` and `Bucket:`
-     as the file of the release that owns the install, the owner that arm identified: the oldest
-     regular introducing marker of a verified history, or the record. Authority over the target
-     comes from that one authorization and from nothing since. A handoff
-     that changes any of the four is refused, and a later handoff that carries or repeats the change
-     is refused with it, so a handoff cannot move the install to another Worker, account, database
-     or bucket. Its Strata commit is not the successor's to choose: on the wiki it is the named SHA
-     itself, and on an installed site it is the commit the named release's own selected importer
-     records for `@nevrlabs/strata` — the selected site's own directory:
+     moved before that release served — the freshness check below stops it, and a stopped release
+     can no longer retry — that handoff is the only way on, written where the authorization is: its
+     `deploy/first-install` — four `Key: value` lines, `Worker: <name>`, `Account: <account id>`,
+     `D1: <database id>` and `Bucket: <the attachment bucket's name> @ <its jurisdiction>`,
+     `default` when the config sets none, to which a handoff adds two — also holds `Resumes: <full
+     SHA of the interrupted release> at <its Strata commit>` — one SHA twice on the wiki — and
+     `Ledger: <the applied names, comma-separated, in Wrangler's order>`, the observed ledger, with
+     nothing after the colon when it is empty. The run requires that list to equal the live ledger's
+     names in order, and no run of the named release's commit that can write to this database —
+     classified as the census below classifies a writer, so a known non-writing check is not one —
+     to be in a nonterminal state (`gh api --paginate`
+     `"repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=<SHA>&status=<status>&per_page=100"`, for
+     each of `requested`, `queued`, `in_progress`, `waiting` and `pending`, lists every run of that
+     commit; each listed run is then read by its jobs, as the census below reads it, and the
+     requirement is that none of them can write to this database — a known non-writing check, a CI
+     run on that SHA included, is left alone, and `total_count` by itself is no answer; a page that
+     cannot be read, or that lacks either field, ends the run), the `head_sha` filter being the
+     exact-SHA check that binds the query to that commit, so that nothing applies after the snapshot
+     was taken. For the current, owner, named and other candidate releases the marker and, where
+     needed, the selected lockfile are resolved at their exact SHAs by verifying the regular
+     tree-entry mode and reading that blob. The named release's own file is resolved so — `git
+     ls-tree <SHA> -- <the site's path to it>` answers `100644` or `100755` for a regular file and
+     `120000` for a symlink, and the blob id it names is read, `git cat-file -p <blob>`; an object
+     id alone is no proof — and its file and this release's must each declare the same `Worker:`,
+     `Account:`, `D1:` and `Bucket:` as the file of the release that owns the install, the owner
+     that arm identified: the oldest regular introducing marker of a verified history, or the
+     record. Authority over the target comes from that one authorization and from nothing since. A
+     handoff that changes any of the four is refused, and a later handoff that carries or repeats
+     the change is refused with it, so a handoff cannot move the install to another Worker, account,
+     database or bucket. Its Strata commit is not the successor's to choose: on the wiki it is the
+     named SHA itself, and on an installed site it is the commit the named release's own selected
+     importer records for `@nevrlabs/strata` — the selected site's own directory:
      `sites/<name>/pnpm-lock.yaml`, or the repository root's when the site is installed there,
      resolved at the named release's SHA by its regular tree-entry mode the same way: `git ls-tree
      <SHA> -- <site>/pnpm-lock.yaml` answers `100644` or `100755` and that blob is read
@@ -1153,24 +1163,23 @@ Steps, in order:
      file, https://docs.github.com/en/rest/repos/contents — an object id alone, a symlink or an
      unresolved path is no such read, so a missing entry, a mode of `120000` or a blob that cannot
      be parsed as a lockfile ends the run: the pin is never taken from the handoff's word alone.
-     Every candidate on that listing older than this release is looked up before any is
-     ranked: its file is read and parsed at its own SHA, and its own full Strata pin is resolved
-     from that commit's own tree by the same rule — the lockfile at its selected site's directory,
-     resolved at the candidate's own SHA by its verified regular tree-entry mode and read as a blob,
-     with step 4's importer rule, no Contents response, object id alone, symlink or unresolved path
-     being evidence here (https://docs.github.com/en/rest/repos/contents, "Get repository content")
-     — or, on the wiki, the exact wiki commit. Its `Resumes:` line is the pin it declares for an
-     earlier commit and is
-     never treated as its own. The candidates are then ranked by target and ordered prefix and
-     bytes, and the newest matching candidate is the predecessor, never the release that last wrote
-     the ledger: an entry whose lookup succeeded and that fails any of the tests below is passed
-     over. The rank does not prove actual admission, nor who wrote the ledger: no earlier review,
-     failed run or refused handoff is read as evidence that anything did. A stopped or incompatible
-     lookup cannot be worked around by naming an older candidate: an unreadable or unresolved
-     candidate stops ranking, and where the lookup of an entry stops — its file cannot be read, its
-     entry is not a regular file or its pin cannot be resolved — the release stops; only a resolved
-     but ineligible candidate is ever passed over. The tests: its file parses — the owner's four
-     `Key: value` lines, and for a handoff also `Resumes:` with a full 40-hex SHA and a Strata
+     Every candidate on that listing older than this release is looked up before any is ranked: its
+     file is read and parsed at its own SHA, and its own full Strata pin is resolved from that
+     commit's own tree by the same rule — the lockfile at its selected site's directory, resolved at
+     the candidate's own SHA by its verified regular tree-entry mode and read as a blob, with step
+     4's importer rule, no Contents response, object id alone, symlink or unresolved path being
+     evidence here (https://docs.github.com/en/rest/repos/contents, "Get repository content") — or,
+     on the wiki, the exact wiki commit. Its `Resumes:` line is the pin it declares for an earlier
+     commit and is never treated as its own. The candidates are then ranked by target and ordered
+     prefix and bytes, and the newest matching candidate is the predecessor, never the release that
+     last wrote the ledger: an entry whose lookup succeeded and that fails any of the tests below is
+     passed over. The rank does not prove actual admission, nor who wrote the ledger: no earlier
+     review, failed run or refused handoff is read as evidence that anything did. A stopped or
+     incompatible lookup cannot be worked around by naming an older candidate: an unreadable or
+     unresolved candidate stops ranking, and where the lookup of an entry stops — its file cannot be
+     read, its entry is not a regular file or its pin cannot be resolved — the release stops; only a
+     resolved but ineligible candidate is ever passed over. The tests: its file parses — the owner's
+     four `Key: value` lines, and for a handoff also `Resumes:` with a full 40-hex SHA and a Strata
      commit, and `Ledger:`, empty or not; a handoff that lacks either line or the pin's syntax is
      refused as a predecessor, and only the owner is exempt from handoff syntax; its file declares
      the owner's four values, so a handoff that changed the target never acquired authority; for a
@@ -2062,22 +2071,24 @@ So the acceptance reconstructs, for the exact checkout the run executed, the pat
 selects — the sorted list it builds (`:46-53`) — from the executed checkout, or from a separate
 selection record measured on that checkout and bound to it; the approved inventory is never a
 substitute for that measurement. An empty list is not a sync but a withdrawal (§1): it has no finish
-line, and its acceptance is the operator's record of the pages withdrawn. It compares the two lists
-path for path and keeps the totals, the current-head and authorized-reader checks below. It requires
-the total sent, summed over the chunk lines, to equal that list's length; for every chunk, `applied
-+ unchanged = sent`, with zero conflicts and zero errors; and the finish rounds accounted across all
-of them: the archived count of each round is summed, and must be 0 on the first sync, with `finish:
-0 archived, 0 remaining` on the last. Conflicts do not fail the client (`:105`), which is why they
-are read from its lines and never from its exit status. An identical rerun may report `unchanged`
-instead of `applied` and must still end at 0 conflicts, 0 errors and 0 archived. The run's SHA is
-then read against the current head of `main` once more, here at acceptance and not only in the job's
-own admission. That is the proof of the first publication, stated as what it is: the run of the
-current head accepted the expected inventory with no reported conflicts or errors and finished. The
-required readback is a named sample: the record names the pages read, and an authorized reader
-verifies each one's rendered body and clearance — the rendered body against the body the inventory
-expects, never rendered HTML against the Markdown byte for byte — with the lower-clearance negative
-of the next paragraph where the page's clearance matters. It is called full only after the per-path
-checks of that paragraph have been made for every page of the inventory.
+line, and its acceptance is the operator's record of the pages withdrawn. Every selected entry must
+also be a regular file inside the synced directory (§5.1): the reconstruction resolves each path and
+refuses a symlink. It compares the two lists path for path and keeps the totals, the current-head
+and authorized-reader checks below. It requires the total sent, summed over the chunk lines, to
+equal that list's length; for every chunk, `applied + unchanged = sent`, with zero conflicts and
+zero errors; and the finish rounds accounted across all of them: the archived count of each round is
+summed, and must be 0 on the first sync, with `finish: 0 archived, 0 remaining` on the last.
+Conflicts do not fail the client (`:105`), which is why they are read from its lines and never from
+its exit status. An identical rerun may report `unchanged` instead of `applied` and must still end
+at 0 conflicts, 0 errors and 0 archived. The run's SHA is then read against the current head of
+`main` once more, here at acceptance and not only in the job's own admission. That is the proof of
+the first publication, stated as what it is: the run of the current head accepted the expected
+inventory with no reported conflicts or errors and finished. The required readback is a named
+sample: the record names the pages read, and an authorized reader verifies each one's rendered body
+and clearance — the rendered body against the body the inventory expects, never rendered HTML
+against the Markdown byte for byte — with the lower-clearance negative of the next paragraph where
+the page's clearance matters. It is called full only after the per-path checks of that paragraph
+have been made for every page of the inventory.
 
     Then each page is fetched at the path the sync derives, not at the file's name:
     `strata/index.md` → `/docs/strata`, `strata/guide/intro.md` → `/docs/strata/guide/intro`, with
@@ -2119,6 +2130,17 @@ of §3 — the whole site tree with its named exceptions, the site's `astro.conf
 runner `node scripts/check-site.mjs <site-dir>` that checkout carries, which needs the installed
 package and the built Worker. Runner and package are therefore the same commit by construction, and
 the runner reads the site's installed copy of the package to confirm it (below).
+
+**The sync client reads regular files only.** The stock client selects Markdown entries by name
+(`scripts/strata-sync.mjs:38-44`: a symlink is neither a directory nor skipped) and the read that
+follows resolves the link (`:115`), so a link at an approved path — a file symlinked into the synced
+directory, or one pointing outside the checkout — would publish a body that the reviewed revision
+does not contain, at that path's clearance. Branch protection reviews the revision, not the bytes
+the runner reads, and the first-publication readback of §5 item 10 comes after the write. So before
+the first production source is created, the client refuses a symlinked entry and any entry whose
+real path leaves the synced directory, with a non-zero exit before its first request; that refusal
+is a change to the package's own client, with a fixture in the product's tests, and it is recorded
+under U12 before the rollout.
 
 The source checks are factored out of the root-only guard entry point; the example caller is not
 required to have the wiki's three optional mappings. If the job runs the existing root guard fixture
@@ -2687,14 +2709,16 @@ operator asks for a new decision. §11 carries this question with its default.
    revert**, with every other merge held, the review requirement retained, and both checks restored
    before the forward-fix merge? Default: no standing waiver — leave Deploy disabled and ask at the
    event if this has not been explicitly approved (§10).
-10. **Q-R.** The publication residual of §1: do you accept replacement of an older body or
-    clearance, and the withdrawal of newer pages, for the first production source — with no time
-    bound and no fence? Recommend accepting this residual. An explicit recorded answer is required
-    before that source's first production `POST`, and a refusal or no answer leaves the source off.
-    After known outstanding work settles, a verified successful current-head rerun is recovery
-    evidence, not a guarantee. Default: accept — the first publication is verified by §5 item 10,
-    and an operator re-runs a failed or cancelled sync — until the separate change §1 names fences
-    it.
+10. **Q-R.** The publication residual of §1: do you accept, for the first production source and with
+no time bound and no fence — (a) the replacement of an older body or clearance, and the withdrawal
+of newer pages, by a request already sent; (b) a current-head run that stops before its finish
+rounds, so that a page the reviewed revision removed stays readable until a rerun completes or you
+withdraw it by hand; and (c) a delayed request republishing a page after a verified withdrawal?
+Recommend accepting this residual. An explicit recorded answer is required before that source's
+first production `POST`, and a refusal or no answer leaves the source off. After known outstanding
+work settles, a verified successful current-head rerun is recovery evidence, not a guarantee.
+Default: accept — the first publication is verified by §5 item 10, and an operator re-runs a failed
+or cancelled sync — until the separate change §1 names fences it.
 
 The editor (§8) and the landing mockup (§1, S5) are the owner's too; each has its own lane.
 
@@ -2775,8 +2799,11 @@ settles both.
   at the exact candidate, beside the reusable omitted-input arm. In the disposable opted-in
   negatives the other controls are left permissive enough to reach the publishing job; the explicit
   head-gate refusal and no receiver request are required, and the positive current-head call is
-  proved as well. Missing evidence blocks the rollout at the stated gate. Lint waives only the exact
-  unsupported `queue` diagnostic; GitHub must validate unchanged YAML.
+  proved as well. The client's refusal of a symlinked Markdown entry, and of an entry whose real
+  path leaves the synced directory (§5.1), is recorded there too: a checkout carrying a symlinked
+  `.md` ends the run before its first request. Missing evidence blocks the rollout at the stated
+  gate. Lint waives only the exact unsupported `queue` diagnostic; GitHub must validate unchanged
+  YAML.
 
 ### 12.2 Named gates
 
