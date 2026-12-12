@@ -1042,7 +1042,9 @@ Steps, in order:
      beforehand with a version and no deployment — `pnpm exec wrangler versions upload` with the
      site's `--config`, unexecuted at the time of writing — so that the first read is the documented
      message. Which run may resume an authorized first install that stopped after applying some or
-     all of its files is decided by one record the gate can read, `main`'s own history; the
+     all of its files is decided by one record the gate can read: in the history arm, `main`'s
+     verified append-only first-parent line; in the record arm, the separately authorized persistent
+     record below; the
      pull-request arm's dry run does not enter this step. Step 1's clone is one commit deep, so the
      handoff first fetches the first-parent line whole under an explicit refspec, `git fetch
      --unshallow origin refs/heads/main:refs/remotes/origin/main`, with the credential passed to
@@ -1064,10 +1066,12 @@ Steps, in order:
      mode and blob, a symlink never followed — so an addition, a modification, a removal and a type
      change are each seen, where a path filter on added and modified entries alone (`git log
      --first-parent --diff-filter=AM -- <path>`) leaves removals and type changes out
-     (https://git-scm.com/docs/git-diff, `--diff-filter`). The oldest commit whose tree carries the
-     marker as a regular file where its parent's tree does not, added it, and that commit is the
-     release that owns the install. That is the history arm; in the record arm the record, and not
-     the oldest entry of a history that could not be verified, binds the owner and the target, and a
+     (https://git-scm.com/docs/git-diff, `--diff-filter`). In the verified append-only first-parent
+     history the oldest commit whose tree carries the marker as a regular file where its parent's
+     tree does not added it, and that commit is the release that owns the install. That is the
+     history arm. In the record arm the separately authorized, persistent record, and not the oldest
+     entry of a history that could not be verified, alone binds the owner and the target, and it
+     supplies the immutable evidence for any identity the fetched history no longer contains; a
      record whose named identity or immutable evidence cannot be resolved stops the release. That
      record is kept for as long as the repository is, where a workflow's run records are deleted
      after their retention. The marker's path is fixed and normalized per site, never a second
@@ -1098,8 +1102,10 @@ Steps, in order:
      `main` — below a handoff it did not add, or beside a pin it alone changes — was reviewed as no
      first install and stops, whether the ledger is empty or not; it may write nothing to the
      database, not even the first file of an empty one. A revert that removed the file and a later
-     pull request that added it again change nothing: both are younger than the owner's commit,
-     which stays the oldest entry. If `main` moved before that release served — the freshness check
+     pull request that added it again change nothing: in the history arm both are younger than the
+     owner's commit, which stays the oldest entry, and in the record arm neither touches the
+     record's authority; a later removal or re-addition cannot reset either authority. If `main`
+     moved before that release served — the freshness check
      below stops it, and a stopped release can no longer retry — that handoff is the only way on,
      written where the authorization is: its `deploy/first-install` — four `Key: value` lines,
      `Worker: <name>`, `Account: <account id>`, `D1: <database id>` and `Bucket: <the attachment
@@ -1112,36 +1118,47 @@ Steps, in order:
      `"repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=<SHA>&status=<status>&per_page=100"` answers
      `total_count: 0` with an empty `workflow_runs` on every page, for each of `requested`,
      `queued`, `in_progress`, `waiting` and `pending`; a page that cannot be read, or that lacks
-     either field, ends the run), so that nothing applies after the snapshot was taken. The named
-     release's own file, read from its tree at its SHA as a regular path, `git rev-parse <SHA>:<the
-     site's path to it>`, never a symlink, and this release's, must each declare the same `Worker:`,
-     `Account:`, `D1:` and `Bucket:` as the file of the release that owns the install, the owner the
-     step above identified — the oldest introducing marker of a verified history, or the record —
-     authority over the target comes from that one authorization and from nothing since. A handoff
+     either field, ends the run), so that nothing applies after the snapshot was taken. For the
+     current, owner, named and other candidate releases the marker and, where needed, the selected
+     lockfile are resolved at their exact SHAs by verifying the regular tree-entry mode and reading
+     that blob. The named release's own file is resolved so — `git ls-tree <SHA> -- <the site's path
+     to it>` answers `100644` or `100755` for a regular file and `120000` for a symlink, and the
+     blob id it names is read, `git cat-file -p <blob>`; an object id alone is no proof — and its
+     file and this release's must each declare the same `Worker:`, `Account:`, `D1:` and `Bucket:`
+     as the file of the release that owns the install, the owner that arm identified: the oldest
+     regular introducing marker of a verified history, or the record. Authority over the target
+     comes from that one authorization and from nothing since. A handoff
      that changes any of the four is refused, and a later handoff that carries or repeats the change
      is refused with it, so a handoff cannot move the install to another Worker, account, database
      or bucket. Its Strata commit is not the successor's to choose: on the wiki it is the named SHA
-     itself, and on an installed site it is the commit the named release's own lockfile records for
-     `@nevrlabs/strata` — the selected site's own directory: `sites/<name>/pnpm-lock.yaml`, or the
-     repository root's when the site is installed there, read from the named release's tree at its
-     SHA as a regular path, `git rev-parse <SHA>:<site>/pnpm-lock.yaml` (`pnpm-lock.yaml` for a root
-     install) — which the `Resumes:` line must repeat. A contents response that is absent, is not a
-     file, or cannot be parsed as a lockfile ends the run: the pin is never taken from the handoff's
-     word alone. Every candidate on that listing older than this release is looked up before any is
+     itself, and on an installed site it is the commit the named release's own selected importer
+     records for `@nevrlabs/strata` — the selected site's own directory:
+     `sites/<name>/pnpm-lock.yaml`, or the repository root's when the site is installed there,
+     resolved at the named release's SHA by its regular tree-entry mode the same way: `git ls-tree
+     <SHA> -- <site>/pnpm-lock.yaml` answers `100644` or `100755` and that blob is read
+     (`pnpm-lock.yaml` for a root install) — which the `Resumes:` line must repeat. That lockfile is
+     the release's own selected importer, read as step 4 reads the site importer, and no external
+     pin is taken from anywhere else. A Contents response — which follows a symlink to a normal
+     file, https://docs.github.com/en/rest/repos/contents — an object id alone, a symlink or an
+     unresolved path is no such read, so a missing entry, a mode of `120000` or a blob that cannot
+     be parsed as a lockfile ends the run: the pin is never taken from the handoff's word alone.
+     Every candidate on that listing older than this release is looked up before any is
      ranked: its file is read and parsed at its own SHA, and its own full Strata pin is resolved
      from that commit's own tree by the same rule — the lockfile at its selected site's directory,
-     read from the candidate's own tree at its SHA as a regular path with step 4's importer rule; a
-     Contents response, which follows a symlink to a normal file, being no such read
-     (https://docs.github.com/en/rest/repos/contents, "Get repository content") — or, on the wiki,
-     the exact wiki commit. Its `Resumes:` line is the pin it declares for an earlier commit and is
+     resolved at the candidate's own SHA by its verified regular tree-entry mode and read as a blob,
+     with step 4's importer rule, no Contents response, object id alone, symlink or unresolved path
+     being evidence here (https://docs.github.com/en/rest/repos/contents, "Get repository content")
+     — or, on the wiki, the exact wiki commit. Its `Resumes:` line is the pin it declares for an
+     earlier commit and is
      never treated as its own. The candidates are then ranked by target and ordered prefix and
      bytes, and the newest matching candidate is the predecessor, never the release that last wrote
      the ledger: an entry whose lookup succeeded and that fails any of the tests below is passed
      over. The rank does not prove actual admission, nor who wrote the ledger: no earlier review,
      failed run or refused handoff is read as evidence that anything did. A stopped or incompatible
-     lookup cannot be worked around by naming an older candidate: where the lookup of an entry stops
-     — its file cannot be read, or its pin cannot be resolved — the release stops, and only a
-     candidate that was looked up is ever passed over. The tests: its file parses — the owner's four
+     lookup cannot be worked around by naming an older candidate: an unreadable or unresolved
+     candidate stops ranking, and where the lookup of an entry stops — its file cannot be read, its
+     entry is not a regular file or its pin cannot be resolved — the release stops; only a resolved
+     but ineligible candidate is ever passed over. The tests: its file parses — the owner's four
      `Key: value` lines, and for a handoff also `Resumes:` with a full 40-hex SHA and a Strata
      commit, and `Ledger:`, empty or not; a handoff that lacks either line or the pin's syntax is
      refused as a predecessor, and only the owner is exempt from handoff syntax; its file declares
