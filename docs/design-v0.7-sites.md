@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8w, answer the automated reviewer's passes on `8ca8f6f`
-through `e1e1619`.
+TypeScript. The fix rounds after it, 8b to 8x, answer the automated reviewer's passes on `8ca8f6f`
+through `d9eb18a`.
 
 ## 0. Where each decision comes from
 
@@ -205,7 +205,7 @@ on:
   pull_request:
   push: { branches: [main] }
   workflow_dispatch:
-permissions: { contents: read, pull-requests: read }
+permissions: { contents: read, pull-requests: read, actions: read }
 jobs:
   site:
     uses: NevrLabs/strata/.github/workflows/site-deploy.yml@<S>
@@ -267,7 +267,7 @@ on the same terms (§5 step 9).
 # sync.yml (the README's caller, README.md:13-26)
 on: { push: { branches: [main] } }
 permissions: { contents: read }
-concurrency: { group: strata-sync, cancel-in-progress: false }
+concurrency: { group: strata-sync, cancel-in-progress: false, queue: max }
 jobs:
   sync:
     uses: NevrLabs/strata/.github/workflows/sync.yml@<S>
@@ -277,16 +277,22 @@ jobs:
       STRATA_SYNC_TOKEN: ${{ secrets.STRATA_SYNC_TOKEN }}
 ```
 
-A sync runs only for `main`'s head. The called workflow's publishing job reads the caller's
-`main` head, as §4.1 step 2 does, as its first step and on every attempt, and ends before its
-first write unless it equals `github.sha`. The check cannot be a caller's prerequisite job:
-re-running a failed job does not re-run one that passed, and an older attempt would then publish
-after a newer sync. So a re-run of an older push cannot restore an earlier body or clearance, and
-`concurrency` holds the repository's syncs to one at a time, so two revisions are never applied
-out of order. The server route is unchanged: the refusal is the called workflow's, the one change
-§3 makes to `sync.yml` besides its `environment` input. Secrets are named, never `inherit`: the
-called deploy workflow sees only these, not the sync token.
-A caller's `deploy: true` is a request; the called workflow decides (§4). In the wiki's caller, the
+A sync runs only for `main`'s head. The called workflow's publishing job reads the caller's `main`
+head, as §4.1 step 2 does, as its first step and on every attempt, and ends before its first write
+unless it equals `github.sha`. The check cannot be a caller's prerequisite job: re-running a failed
+job does not re-run one that passed, and an older attempt would then publish after a newer sync. So
+a re-run of an older push cannot restore an earlier body or clearance, and `concurrency` holds the
+repository's syncs to one at a time, so two revisions are never applied out of order, and it keeps
+the waiting sync: GitHub replaces a group's pending run whenever another run is queued in it, a
+re-run included, so a stale re-run would otherwise leave the current content unpublished after its
+refusal. `queue: max` lets the waiting runs queue instead, first-in-first-out by the time each
+started waiting, an order GitHub does not guarantee — which is why the head check stays
+(https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax,
+`concurrency.queue`; `actionlint` 1.7.12 does not know the key yet, `rhysd/actionlint#657`, so the
+lint ignores that one key until it does). The server route is unchanged: the refusal is the called
+workflow's, the one change §3 makes to `sync.yml` besides its `environment` input. Secrets are
+named, never `inherit`: the called deploy workflow sees only these, not the sync token. A caller's
+`deploy: true` is a request; the called workflow decides (§4). In the wiki's caller, the
 `site-checks` job runs the full wiki CI path (§3) under that name, so the two repositories register
 one producer of each required context, not two.
 
@@ -553,7 +559,7 @@ on:
       STRATA_GH_APP_ID: { required: false }       # the wiki's pull compatibility path only
       STRATA_GH_APP_PRIVATE_KEY: { required: false }
       STRATA_GH_INSTALLATION_ID: { required: false }
-permissions: { contents: read, pull-requests: read }   # the gate's two reads (step 2); a called workflow can only narrow the caller's grant
+permissions: { contents: read, pull-requests: read, actions: read }   # the gate's two reads (step 2) and step 9's run read; a called workflow can only narrow the caller's grant
 jobs:
   site:
     runs-on: ubuntu-latest
@@ -564,6 +570,7 @@ jobs:
     concurrency:
       group: strata-deploy-${{ github.repository }}-${{ inputs.deploy && 'main' || format('pr-{0}', github.event.pull_request.number || github.run_id) }}
       cancel-in-progress: false
+      queue: max
 ```
 
 No job-level `defaults` and no job-level `env`. The gate runs at the runner root, where
@@ -629,25 +636,32 @@ Steps, in order:
      file's resolved path must be inside the checkout, so only a tracked regular file is a site
      config.
    - `strata-commit` matches `^[0-9a-f]{40}$`.
-   - `strata-commit` is a merged commit of `NevrLabs/strata`:
-     `gh api repos/NevrLabs/strata/compare/main...${STRATA_COMMIT} --jq .status` answers `behind`
-     or `identical`; `ahead` or `diverged` is a pin from an unmerged branch and fails here,
-     whatever it agrees with, because only a merged commit's migration files are in the immutable
-     history of §2.6 rule 1. Another repository's caller checks it on both arms; the wiki checks
-     it under `deploy: true` only, because on a pull request its `github.sha` is the unmerged
-     merge commit.
+   - `strata-commit` is a merged commit of `NevrLabs/strata`: `gh api
+     repos/NevrLabs/strata/compare/main...${STRATA_COMMIT} --jq .status` answers `behind` or
+     `identical`; `ahead` or `diverged` is a pin from an unmerged branch and fails here, whatever it
+     agrees with, because only a merged commit's migration files are in the immutable history of
+     §2.6 rule 1. Merged is not enough on its own: a merge commit or a rebase merge keeps a branch's
+     intermediate commits in that history, and a later commit of the same branch may have changed a
+     file an earlier one added. So every migration file at the pin must also be `main`'s file of
+     that name: the entries of `contents/migrations?ref=${STRATA_COMMIT}` and of
+     `contents/migrations?ref=main` carry each file's blob `sha`, and every name at the pin must
+     appear at `main` with the same `sha`. A pin to such an intermediate commit is refused here, so
+     a site never records SQL that the merged release does not carry. Another repository's caller
+     checks it on both arms; the wiki checks it under `deploy: true` only, because on a pull request
+     its `github.sha` is the unmerged merge commit.
    - Under `deploy: true` (the rule read is quoted under that condition, not by bullet proximity):
      the event is `push` or `workflow_dispatch`; `github.ref` is `refs/heads/main`;
      `vars.STRATA_DEPLOY_FREEZE` is empty. `github.ref_protected` is not accepted on its own.
-   - Under `deploy: true`, **branch policy, read from GitHub**:
-     `gh api "repos/${GITHUB_REPOSITORY}/rules/branches/main"` must return active `main` rules with
-     a `required_status_checks` rule whose `parameters.required_status_checks[].context` contains
+   - Under `deploy: true`, **branch policy, read from GitHub**: `gh api
+     "repos/${GITHUB_REPOSITORY}/rules/branches/main"` must return active `main` rules with a
+     `required_status_checks` rule whose `parameters.required_status_checks[].context` contains
      `site / site` and `site-checks`, and a `pull_request` rule whose
      `parameters.required_approving_review_count` is at least 1. The endpoint lists active rules,
      not bypass lists (https://docs.github.com/en/rest/repos/rules, "Get rules for a branch"); it
      needs Metadata (read), which the run token has. `contents: read` is for checkout and the
-     commit/tree reads; `pull-requests: read` is for the association and review lookup; both callers
-     state both scopes (§1).
+     commit/tree reads; `pull-requests: read` is for the association and review lookup; `actions:
+     read` is for step 9's read of a commit's runs, the handoff's `gh run list`; both deploy callers
+     state all three scopes (§1).
    - The two contexts must be the ones the GitHub Actions integration actually records, not merely
      names in a rule. The example caller produces `site / site` and `site-checks`; in the wiki
      caller a pull-request-only job explicitly named `site-checks` runs the full wiki CI path
@@ -790,9 +804,12 @@ Steps, in order:
    the authority for the rule.
 
 9. **Head re-read, then the database.** Still on the deploy arm, with the two Cloudflare names in
-   scope and `GH_TOKEN` set only on the reads that call GitHub. Re-read `refs/heads/main` as in
-   step 2 and require `github.sha` again: another push may have landed since the gate. Then,
-   before anything is applied:
+   scope and `GH_TOKEN` set only on the reads that call GitHub. Re-read `refs/heads/main` as in step
+   2 and require `github.sha` again: another push may have landed since the gate. A re-run cannot
+   evict the release waiting for that head: GitHub replaces a group's pending run whenever another
+   run is queued in it, a re-run included, so the group takes `queue: max` and the waiting release
+   stays queued; runs then start first-in-first-out by the time each began waiting, an order GitHub
+   does not guarantee, and this check refuses the stale one. Then, before anything is applied:
    - **The running release is read.**
      `pnpm exec wrangler deployments status --json --name <worker> --config <config>` gives the
      serving deployment and the version at 100 percent, and
@@ -859,43 +876,46 @@ Steps, in order:
      handoff cannot move the install to another Worker, account, database or bucket. Its Strata
      commit is not the successor's to choose: on the wiki it is the named SHA itself, and on an
      installed site it is the commit the named release's own lockfile records for `@nevrlabs/strata`
-     — `sites/<name>/pnpm-lock.yaml`, the file that release installed from, never the repository
-     root's (`contents/sites/<name>/pnpm-lock.yaml?ref=<SHA>`) — which the `Resumes:` line must
-     repeat. The named release must be the last one that could have left the ledger the database
-     holds: the newest entry of that listing older than this release that passes three tests, and an
-     entry that fails any of them is passed over, whatever it was refused for. Its file declares the
-     owner's four values; a handoff that changed the target never acquired authority. For a handoff,
-     its own `Ledger:` line is an ordered prefix of the live ledger: one refused because that line
-     did not match could not have left what the database holds, and naming it would force the next
-     release to carry a pin that never wrote. And its own migration list holds the live ledger as an
-     ordered prefix. An entry that passes is indistinguishable from one that was adopted and stopped
-     before applying anything, so it is named. Any other name stops the gate, so that a new handoff
-     cannot pass over the one that last touched the ledger. Every release that may write to the
-     database is in that listing, because a successor writes only under a handoff, which modifies
-     the file. That list is read at the named Strata commit, as every list is, and the live ledger
-     must be an ordered prefix of the package's `migrations/` at that commit and at this release's:
-     a ledger the named release's own list cannot contain was not left by it. The named Strata
-     commit must be contained in this release's (`gh api
-     repos/NevrLabs/strata/compare/<named>...<this release's>` answering `ahead` or `identical`), so
-     that by rule 1 the interrupted release's files are an ordered prefix of the target's; then the
-     empty baseline admits the live ledger as above and the release applies what is left. A handoff
-     is adopted once, on that exact ledger; one that itself stopped after applying files is not
-     retried, because nothing can tell its progress from another release's — it is named by a new
-     handoff, with the ledger it left, and the gate checks that it is named. The file is deleted in
-     the first release after a receipt shows a serving version: a release that carries it afterwards
-     finds a Worker with deployments and is an ordinary one. On the empty baseline `added` is every
-     file in the package's `migrations/` at this release's commit, and the upgrade-edge check does
-     not apply.
+     — the selected site's own directory: `sites/<name>/pnpm-lock.yaml`, or the repository root's
+     when the site is installed there, read as `contents/<site>/pnpm-lock.yaml?ref=<SHA>`
+     (`pnpm-lock.yaml` for a root install) — which the `Resumes:` line must repeat. The named
+     release must be the last one that could have left the ledger the database holds: the newest
+     entry of that listing older than this release that passes three tests, and an entry that fails
+     any of them is passed over, whatever it was refused for. Its file declares the owner's four
+     values; a handoff that changed the target never acquired authority. For a handoff, its own
+     `Ledger:` line is an ordered prefix of the live ledger: one refused because that line did not
+     match could not have left what the database holds, and naming it would force the next release
+     to carry a pin that never wrote. And its own migration list holds the live ledger as an ordered
+     prefix. An entry that passes is indistinguishable from one that was adopted and stopped before
+     applying anything, so it is named. Any other name stops the gate, so that a new handoff cannot
+     pass over the one that last touched the ledger. Every release that may write to the database is
+     in that listing, because a successor writes only under a handoff, which modifies the file. That
+     list is read at the named Strata commit, as every list is, and the live ledger must be an
+     ordered prefix of the package's `migrations/` at that commit and at this release's: a ledger
+     the named release's own list cannot contain was not left by it. The named Strata commit must be
+     contained in this release's (`gh api repos/NevrLabs/strata/compare/<named>...<this release's>`
+     answering `ahead` or `identical`), so that by rule 1 the interrupted release's files are an
+     ordered prefix of the target's; then the empty baseline admits the live ledger as above and the
+     release applies what is left. A handoff is adopted once, on that exact ledger; one that itself
+     stopped after applying files is not retried, because nothing can tell its progress from another
+     release's — it is named by a new handoff, with the ledger it left, and the gate checks that it
+     is named. The file is deleted in the first release after a receipt shows a serving version: a
+     release that carries it afterwards finds a Worker with deployments and is an ordinary one. On
+     the empty baseline `added` is every file in the package's `migrations/` at this release's
+     commit, and the upgrade-edge check does not apply.
    - **Two comparisons, named.** *Live ledger ahead of the serving release* is an interrupted
      upgrade. *Live ledger containing a file outside the target* is a revert or a deployment on
      an older pin. They are checked differently, and neither is a set comparison.
    - **What this release adds is computed, not declared.** `added` is the set of files present in
      the package's `migrations/` at this release's Strata commit and absent at the running
-     release's, or every file at this release's commit when there is no running release. Both
-     lists come from `gh api repos/{owner}/{repo}/contents/migrations?ref=<sha>`, the prefix
-     resolved to a full sha by `repos/{owner}/{repo}/commits/<prefix>`: for the wiki the
-     repository is this one, for an installed site it is `NevrLabs/strata`. §2.6 rule 1 makes
-     the history immutable, so a changed file is a new name and a name comparison is enough.
+     release's, or every file at this release's commit when there is no running release. Both lists
+     come from `gh api repos/{owner}/{repo}/contents/migrations?ref=<sha>`, the prefix resolved to a
+     full sha by `repos/{owner}/{repo}/commits/<prefix>`: for the wiki the repository is this one,
+     for an installed site it is `NevrLabs/strata`. §2.6 rule 1 makes the history immutable, so a
+     changed file is a new name — and that is read back here, not assumed: every name present at the
+     running release's commit must answer the same blob `sha` in both listings, and one that differs
+     stops the release, because the ledger holds the name and the new code would expect the other
+     body.
    - **The database and the attachment bucket are the serving version's.** `pnpm exec wrangler
      versions view <the serving version id read above> --name <worker> --config <config> --json`
      prints the serving version (`wrangler@4.172.1 wrangler/src/versions/view.ts:67-70`), whose
@@ -1647,34 +1667,34 @@ request produces neither context, deployment stays frozen and the operator asks 
    both, the second once the disposable probe of §12.1 has proved U11, and holding deployments until
    each context's actual name, source and a successful run are recorded on a test merge commit in
    each repository and each applicable ruleset's bypass list is read back by an administrator — the
-   rules read is Metadata, `contents: read` and `pull-requests: read` are the two grants both
-   callers need, and no run token can read a bypass list. A required approval with self-review
-   prevented has a cost: every production deploy waits for a named person who did not trigger it, so
-   agents that merge to `main` on their own cannot deploy unattended. **Second, separate decision:**
-   should all workflow authors be treated as production operators? Recommend no: a caller-repository
-   protected `production` environment, restricted to `main`, with a required approval, self-review
-   prevented, and no admin bypass, holds the deploy credentials and Worker secrets, and the called
-   job references it only on the validated deploy arm (§4.1). Default: no production credentials and
-   no deploy until this policy and that boundary are proven. If your account or workflow arrangement
-   cannot enforce the environment boundary, either hold the rollout or explicitly designate every
-   workflow author production-trusted; choosing that changes the security claim, not just where the
-   secret is stored. The same decision names who enforces workflow identity: the environment gives
-   its secrets to any approved job on `main`, so either every approved production-environment job is
-   trusted to deploy, with the Code Owners' review of the workflow files and of what else runs on
-   the runner with the token as the control, or credential release must be bound to the intended
-   workflow, which a GitHub environment cannot do (§4.1). The default is the first, stated as such.
-   **Third, separate decision:** must a build-to-deploy boundary exist before the first production
-   deploy — a second job that deploys an uploaded artifact on a fresh runner (§4.1)? Recommend no
-   for the wiki in v0.7, whose allowlist is empty today (`package.json:1-31`, no
-   `pnpm-workspace.yaml`, at `65024ec`), so pnpm runs no dependency build, and whose lockfile is
-   reviewed, and yes, before any site whose lockfile admits one deploys through this caller. 8.
-   **Q4.** Analytics (§7): is per-page traffic counting acceptable on a classified wiki, and at what
-   granularity? Default: no per-page or per-reader counting in v0.7. 9. **S3's emergency
-   exception.** After restoring and verifying the compatible Worker, may the operator temporarily
-   remove **both** required check contexts for **one named, reviewed S3 revert**, with every other
-   merge held, the review requirement retained, and both checks restored before the forward-fix
-   merge? Default: no standing waiver — leave Deploy disabled and ask at the event if this has not
-   been explicitly approved (§10).
+   rules read is Metadata, `contents: read`, `pull-requests: read` and `actions: read` are the three
+   grants both deploy callers need, and no run token can read a bypass list. A required approval
+   with self-review prevented has a cost: every production deploy waits for a named person who did
+   not trigger it, so agents that merge to `main` on their own cannot deploy unattended. **Second,
+   separate decision:** should all workflow authors be treated as production operators? Recommend
+   no: a caller-repository protected `production` environment, restricted to `main`, with a required
+   approval, self-review prevented, and no admin bypass, holds the deploy credentials and Worker
+   secrets, and the called job references it only on the validated deploy arm (§4.1). Default: no
+   production credentials and no deploy until this policy and that boundary are proven. If your
+   account or workflow arrangement cannot enforce the environment boundary, either hold the rollout
+   or explicitly designate every workflow author production-trusted; choosing that changes the
+   security claim, not just where the secret is stored. The same decision names who enforces
+   workflow identity: the environment gives its secrets to any approved job on `main`, so either
+   every approved production-environment job is trusted to deploy, with the Code Owners' review of
+   the workflow files and of what else runs on the runner with the token as the control, or
+   credential release must be bound to the intended workflow, which a GitHub environment cannot do
+   (§4.1). The default is the first, stated as such. **Third, separate decision:** must a
+   build-to-deploy boundary exist before the first production deploy — a second job that deploys an
+   uploaded artifact on a fresh runner (§4.1)? Recommend no for the wiki in v0.7, whose allowlist is
+   empty today (`package.json:1-31`, no `pnpm-workspace.yaml`, at `65024ec`), so pnpm runs no
+   dependency build, and whose lockfile is reviewed, and yes, before any site whose lockfile admits
+   one deploys through this caller. 8. **Q4.** Analytics (§7): is per-page traffic counting
+   acceptable on a classified wiki, and at what granularity? Default: no per-page or per-reader
+   counting in v0.7. 9. **S3's emergency exception.** After restoring and verifying the compatible
+   Worker, may the operator temporarily remove **both** required check contexts for **one named,
+   reviewed S3 revert**, with every other merge held, the review requirement retained, and both
+   checks restored before the forward-fix merge? Default: no standing waiver — leave Deploy disabled
+   and ask at the event if this has not been explicitly approved (§10).
 
 The editor (§8) and the landing mockup (§1, S5) are the owner's too; each has its own lane.
 
