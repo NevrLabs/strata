@@ -340,17 +340,17 @@ publishes `main`'s head only. A caller that does not opt in — every existing o
 or by a direct dispatch — is unaffected, and no existing source is moved by this design (below). The
 push route is unchanged and so is the stock receiver: it enforces no order between two requests that
 reach it, and this document does not claim it does. The head check orders jobs, which is what a
-site's own syncs need; it is not an ordering protocol for requests already sent. So one exposure
-stays, and this design records its choice: it bounds that exposure, it does not fence it. A request
-of a job that ended — one that timed out or was cancelled after sending it — can still write after a
-newer run has published, and the page it replaced stays stale until the next sync, which sends that
-file again because the copy the server holds no longer matches the tree. A finish request sent late
-does worse for a moment: it archives the pages the newer run added, because the archive is decided
-by page, source and origin path and not by revision (`src/store/sync.ts:212-226`), and the
-empty-source guard stops only a total archive. So the exposure recorded here as bounded is all three
-— an older body, an older clearance, a page missing — each until the next successful current-head
-sync. On a repository that syncs on every push that is the next push; an operator whose sync failed
-or was cancelled re-runs it before anything else.
+site's own syncs need; it is not an ordering protocol for requests already sent. An opted-in stale
+or wrong-ref attempt is refused at admission. Concurrency bounds admitted jobs, not requests already
+sent: a request of a job that ended — one that timed out or was cancelled after sending it — can
+still write after a newer run has published; a delayed push or finish can replace body or clearance
+from a newer run, or archive pages it added — the archive is decided by page, source and origin path
+and not by revision (`src/store/sync.ts:212-226`), and the empty-source guard stops only a total
+archive. No elapsed-time bound or request-order fence is established, and the next push is not a
+guarantee of repair. After known outstanding work settles, a successful current-head rerun with the
+inventory and reader readback is recovery evidence, not a fence. The owner's acceptance of this
+residual is recorded before the first production source is created, or that source is left off (§5
+step 9, §11 Q-R).
 
 A new source opts in and needs nothing more. Its token is installed in a `main`-restricted
 environment whose rule is read back first, its caller passes `main-head-only: true` beside
@@ -359,18 +359,16 @@ the approved inventory and read back (§5 item 10).
 
 **An existing source is not moved by this design.** A caller already on the previous pin — the
 wiki's own, and any other — keeps that pin, its token and its secret where they are, and its syncs
-run as they do today. Moving one to this pin would mean disabling, draining and renaming its
-caller, revoking and re-issuing its token, changing the pin and proving the publication, and each
-of those needs something the product does not have: a revoke and a re-issue that name the
-generation they mean, so a request delayed past its job cannot act on a newer one, and writes that
-are conditional on the credential a request authenticated with, so the fence also holds on a
-release rolled back below the one that adds it. Those change an installed route, the schema, its
-transactional writes, the client's wire format and the emergency path at once. They are designed,
-reviewed and proven together, in a sync-source lifecycle change of their own, before any existing
-source is moved; until then moving one is unsupported, and no procedure in this document moves
-one, because a procedure is not a fence. A second site's source is a new source and needs none of
-this: each site has its own database, so a source's id is unique to it, and each repository its
-own `sync` environment.
+run as they do today. Existing reusable and direct callers keep their current selections,
+credentials and behavior; moving one is a separate design, and no server change is in scope. That
+change alters an installed route, the schema, its transactional writes, the client's wire format and
+the emergency path at once, and has to be designed, reviewed and proven together, in a sync-source
+lifecycle change of its own, before any existing source is moved — with a revoke and a re-issue that
+name the generation they mean, and writes conditional on the credential a request authenticated
+with; until then moving one is unsupported, and no procedure in this document moves one, because a
+procedure is not a fence. A second site's source is a new source and needs none of this: each site
+has its own database, so a source's id is unique to it, and each repository its own `sync`
+environment.
 
 Secrets are named, never `inherit`: the called deploy workflow sees only these, not the sync token.
 A caller's `deploy: true` is a request; the called workflow decides (§4). In the wiki's caller, the
@@ -1002,16 +1000,15 @@ Steps, in order:
    version's database and attachment bucket or the file that authorized a first install; and only
    then is any ledger read. The handoff's listing and ledger rules inside the first bullet are
    applied in that order, never ahead of it:
-   - **The running release is read.**
-     `pnpm exec wrangler deployments status --json --name <worker> --config <config>` gives the
-     serving deployment and the version at 100 percent, and
-     `pnpm exec wrangler versions view <version-id> --name <worker> --config <config> --json` gives
-     that version's tag, `strata-<site 12 hex>-<strata 12 hex>`: its last 12 hex are the Strata
-     commit it was built from and its first 12 hex the site commit (the tag of step 10). The read
-     must be in the same account and config step 7 resolved. A version deployed before this design
-     has no such tag: the operator identifies the actual serving version ID and matches it to that
-     deployment's evidence and full source commit; the latest CI summary alone is not identity. A
-     first deploy has no serving version, and `deployments status` answers "The Worker <name> has no
+   - **The running release is read.** `pnpm exec wrangler deployments status --json --name <worker>
+     --config <config>` gives the serving deployment and the version at 100 percent, and `pnpm exec
+     wrangler versions view <version-id> --name <worker> --config <config> --json` gives that
+     version's tag, `strata-<site 12 hex>-<strata 12 hex>`: its last 12 hex are the Strata commit it
+     was built from and its first 12 hex the site commit (the tag of step 10). The read must be in
+     the same account and config step 7 resolved. A version deployed before this design has no such
+     tag: the operator identifies the actual serving version ID and matches it to that deployment's
+     evidence and full source commit; the latest CI summary alone is not identity. A first deploy
+     has no serving version, and `deployments status` answers "The Worker <name> has no
      deployments." only after a successful deployments query returns an empty array
      (`versions/deployments/status.ts:55-69`,
      `deploy-helpers/src/deploy/helpers/versions-api.ts:58-83`). A truly nonexistent Worker's API
@@ -1038,91 +1035,94 @@ Steps, in order:
      message. Which run may resume an authorized first install that stopped after applying some or
      all of its files is decided by one record the gate can read, `main`'s own history; the
      pull-request arm's dry run does not enter this step. Step 1's clone is one commit deep, so the
-     handoff first fetches the first-parent line whole under an explicit refspec,
-     `git fetch --unshallow origin refs/heads/main:refs/remotes/origin/main`, with the credential
-     passed to that one command and never persisted in the checkout, which step 1 keeps free of one:
-     for a private repository that is the read-only token Q-B agrees — by Q-B's default a private
-     deploy stays off until it is approved (§11) — and a public one needs none. It validates the ref
-     before it traverses any history — the tip it fetched equals the `main` head this step re-read,
-     and the repository is no longer shallow (`git rev-parse --is-shallow-repository` answers
-     `false`) — and holds `refs/remotes/origin/main` immutable for the step; nothing fetches into it
-     again. Before that history is used at all, `main` is verified to be append-only by rule: an
-     enforced rule against force-pushes and deletion on `main`, read by an administrator together
-     with its empty bypass list (§4.1 step 2), because a complete fetched ref proves neither that no
-     rewrite happened before the fetch nor that an authorized marker was not replaced — or, where
-     that cannot be verified, an expressly authorized, persistent recovery record naming the owner
-     and the target. Then the fixed marker is looked for in the tree of every commit on the fetched
+     handoff first fetches the first-parent line whole under an explicit refspec, `git fetch
+     --unshallow origin refs/heads/main:refs/remotes/origin/main`, with the credential passed to
+     that one command and never persisted in the checkout, which step 1 keeps free of one: for a
+     private repository that is the read-only token Q-B agrees — by Q-B's default a private deploy
+     stays off until it is approved (§11) — and a public one needs none. It validates the ref before
+     it traverses any history — the tip it fetched equals the `main` head this step re-read, and the
+     repository is no longer shallow (`git rev-parse --is-shallow-repository` answers `false`) — and
+     holds `refs/remotes/origin/main` immutable for the step; nothing fetches into it again. Before
+     that history is used at all, `main` is verified to be append-only by rule: an enforced rule
+     against force-pushes and deletion on `main`, read by an administrator together with its empty
+     bypass list (§4.1 step 2), because a complete fetched ref proves neither that no rewrite
+     happened before the fetch nor that an authorized marker was not replaced — or, where that
+     cannot be verified, an expressly authorized, persistent recovery record naming the owner and
+     the target. Then the fixed marker is looked for in the tree of every commit on the fetched
      first-parent line and in the tree of that commit's first parent, where `<path>` is the site's
      fixed path to the marker: `deploy/first-install` at a root install,
      `sites/<name>/deploy/first-install` in the workspace. Each tree is read as a tree — the entry's
      mode and blob, a symlink never followed — so an addition, a modification, a removal and a type
-     change are each seen, where a path filter on added and modified entries alone
-     (`git log --first-parent --diff-filter=AM -- <path>`) leaves removals and type changes out
+     change are each seen, where a path filter on added and modified entries alone (`git log
+     --first-parent --diff-filter=AM -- <path>`) leaves removals and type changes out
      (https://git-scm.com/docs/git-diff, `--diff-filter`). The oldest commit whose tree carries the
      marker as a regular file where its parent's tree does not, added it, and that commit is the
-     release that owns the install. That record is kept for as long as the repository is, where a
-     workflow's run records are deleted after their retention. The marker's path is fixed and
-     normalized per site, never a second spelling of it; a path relocation of an active install is
-     refused unless a separately authorized, persistent recovery record names the owner and the
-     target, and a `main` history that is not append-only — a force-push, a rewrite — is refused
-     unless the rule or the record above holds, because inspecting rewritten history cannot give a
-     removed owner back. Identifying the owner and asking whether the owner's SHA can ever be run
-     are two different questions, and the listing answers only the first. A two-parent merge or a
-     squash that brings the marker makes the merge commit itself the first-parent addition, and that
-     commit is `main`'s head, so the recognized deploy SHA is the marker-introducing commit. A
-     rebase merge that leaves the marker's commit below `main`'s head makes the recognized deploy
-     SHA a successor, which the rule below refuses, and the owner can never run as itself; a
-     one-commit rebase, which leaves that commit as `main`'s head, is not excluded where the
-     rehearsed identity holds. So the repository uses a rehearsed merge method with which the
-     recognized deploy SHA — the merged pull request's merge commit that step 2 admits — is the
-     marker-introducing first-parent commit, and the disposable reviewed pull request of step 2
-     proves it on a marker of its own before the first install. The introducing first-parent SHA
-     must itself be admissible in that rehearsed merge; where it is not, nothing is written until a
-     reviewed handoff names that owner. Such a run is a retry of that release only when `github.sha`
-     is that commit — a re-run, or a second dispatch of it: `deploy/first-install` present and no
-     serving version, the live ledger must be an ordered prefix of the package's `migrations/` at
-     `strata-commit` and hold nothing else — the empty baseline then admits exactly that ledger, not
-     only an empty one — and the release applies what is left. A ledger holding any other name is
-     not this install's database and stops it. Any other commit is a successor, and a successor
-     writes only when its own commit is the newest entry of that listing, the one that last modified
-     the file, and the file carries a reviewed handoff: that modification was reviewed as a first
-     install. A commit that merely carries the file into `main` — below a handoff it did not add, or
-     beside a pin it alone changes — was reviewed as no first install and stops, whether the ledger
-     is empty or not; it may write nothing to the database, not even the first file of an empty one.
-     A revert that removed the file and a later pull request that added it again change nothing:
-     both are younger than the owner's commit, which stays the oldest entry. If `main` moved before
-     that release served — the freshness check below stops it, and a stopped release can no longer
-     retry — that handoff is the only way on, written where the authorization is: its
-     `deploy/first-install` — four `Key: value` lines, `Worker: <name>`, `Account: <account id>`,
-     `D1: <database id>` and `Bucket: <the attachment bucket's name> @ <its jurisdiction>`,
-     `default` when the config sets none, to which a handoff adds two — also holds
-     `Resumes: <full SHA of the interrupted release> at <its Strata commit>` — one SHA twice on the
-     wiki — and `Ledger: <the applied names, comma-separated, in Wrangler's order>`, the observed
-     ledger, with nothing after the colon when it is empty. The run requires that list to equal the
-     live ledger's names in order, and no run of the named release's commit to be in a nonterminal
-     state (`gh api --paginate`
+     release that owns the install. That is the history arm; in the record arm the record, and not
+     the oldest entry of a history that could not be verified, binds the owner and the target, and a
+     record whose named identity or immutable evidence cannot be resolved stops the release. That
+     record is kept for as long as the repository is, where a workflow's run records are deleted
+     after their retention. The marker's path is fixed and normalized per site, never a second
+     spelling of it; a path relocation of an active install is refused unless a separately
+     authorized, persistent recovery record names the owner and the target, and a `main` history
+     that is not append-only — a force-push, a rewrite — is refused unless the rule or the record
+     above holds, because inspecting rewritten history cannot give a removed owner back. Identifying
+     the owner and asking whether the owner's SHA can ever be run are two different questions, and
+     the listing answers only the first. A two-parent merge or a squash that brings the marker makes
+     the merge commit itself the first-parent addition, and that commit is `main`'s head, so the
+     recognized deploy SHA is the marker-introducing commit. A rebase merge that leaves the marker's
+     commit below `main`'s head makes the recognized deploy SHA a successor, which the rule below
+     refuses, and the owner can never run as itself; a one-commit rebase, which leaves that commit
+     as `main`'s head, is not excluded where the rehearsed identity holds. So the repository uses a
+     rehearsed merge method with which the recognized deploy SHA — the merged pull request's merge
+     commit that step 2 admits — is the marker-introducing first-parent commit, and the disposable
+     reviewed pull request of step 2 proves it on a marker of its own before the first install. The
+     introducing first-parent SHA must itself be admissible in that rehearsed merge; where it is
+     not, nothing is written until a reviewed handoff names that owner. Such a run is a retry of
+     that release only when `github.sha` is that commit — a re-run, or a second dispatch of it:
+     `deploy/first-install` present and no serving version, the live ledger must be an ordered
+     prefix of the package's `migrations/` at `strata-commit` and hold nothing else — the empty
+     baseline then admits exactly that ledger, not only an empty one — and the release applies what
+     is left. A ledger holding any other name is not this install's database and stops it. Any other
+     commit is a successor, and a successor writes only when its own commit is the newest entry of
+     that listing, the one that last modified the file, and the file carries a reviewed handoff:
+     that modification was reviewed as a first install. A commit that merely carries the file into
+     `main` — below a handoff it did not add, or beside a pin it alone changes — was reviewed as no
+     first install and stops, whether the ledger is empty or not; it may write nothing to the
+     database, not even the first file of an empty one. A revert that removed the file and a later
+     pull request that added it again change nothing: both are younger than the owner's commit,
+     which stays the oldest entry. If `main` moved before that release served — the freshness check
+     below stops it, and a stopped release can no longer retry — that handoff is the only way on,
+     written where the authorization is: its `deploy/first-install` — four `Key: value` lines,
+     `Worker: <name>`, `Account: <account id>`, `D1: <database id>` and `Bucket: <the attachment
+     bucket's name> @ <its jurisdiction>`, `default` when the config sets none, to which a handoff
+     adds two — also holds `Resumes: <full SHA of the interrupted release> at <its Strata commit>` —
+     one SHA twice on the wiki — and `Ledger: <the applied names, comma-separated, in Wrangler's
+     order>`, the observed ledger, with nothing after the colon when it is empty. The run requires
+     that list to equal the live ledger's names in order, and no run of the named release's commit
+     to be in a nonterminal state (`gh api --paginate`
      `"repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=<SHA>&status=<status>&per_page=100"` answers
      `total_count: 0` with an empty `workflow_runs` on every page, for each of `requested`,
      `queued`, `in_progress`, `waiting` and `pending`; a page that cannot be read, or that lacks
      either field, ends the run), so that nothing applies after the snapshot was taken. The named
-     release's own file, read at its SHA
-     (`gh api "repos/${GITHUB_REPOSITORY}/contents/<the site's path to it>?ref=<SHA>"`), and this
-     release's, must each declare the same `Worker:`, `Account:`, `D1:` and `Bucket:` as the file of
-     the release that owns the install, the oldest entry of the listing: authority over the target
-     comes from that one authorization and from nothing since. A handoff that changes any of the
-     four is refused, and a later handoff that carries or repeats the change is refused with it, so
-     a handoff cannot move the install to another Worker, account, database or bucket. Its Strata
-     commit is not the successor's to choose: on the wiki it is the named SHA itself, and on an
-     installed site it is the commit the named release's own lockfile records for `@nevrlabs/strata`
-     — the selected site's own directory: `sites/<name>/pnpm-lock.yaml`, or the repository root's
-     when the site is installed there, read as `contents/<site>/pnpm-lock.yaml?ref=<SHA>`
-     (`pnpm-lock.yaml` for a root install) — which the `Resumes:` line must repeat. A contents
-     response that is absent, is not a file, or cannot be parsed as a lockfile ends the run: the pin
-     is never taken from the handoff's word alone. Every candidate on that listing older than this
-     release is looked up before any is ranked: its file is read and parsed at its own SHA, and its
-     own full Strata pin is resolved from that commit's own tree by the same rule — the lockfile at
-     its selected site's directory, read at the candidate's SHA as a regular path with step 4's
-     importer rule, a Contents response that follows a symlink to a normal file being no such read
+     release's own file, read from its tree at its SHA as a regular path, `git rev-parse <SHA>:<the
+     site's path to it>`, never a symlink, and this release's, must each declare the same `Worker:`,
+     `Account:`, `D1:` and `Bucket:` as the file of the release that owns the install, the owner the
+     step above identified — the oldest introducing marker of a verified history, or the record —
+     authority over the target comes from that one authorization and from nothing since. A handoff
+     that changes any of the four is refused, and a later handoff that carries or repeats the change
+     is refused with it, so a handoff cannot move the install to another Worker, account, database
+     or bucket. Its Strata commit is not the successor's to choose: on the wiki it is the named SHA
+     itself, and on an installed site it is the commit the named release's own lockfile records for
+     `@nevrlabs/strata` — the selected site's own directory: `sites/<name>/pnpm-lock.yaml`, or the
+     repository root's when the site is installed there, read from the named release's tree at its
+     SHA as a regular path, `git rev-parse <SHA>:<site>/pnpm-lock.yaml` (`pnpm-lock.yaml` for a root
+     install) — which the `Resumes:` line must repeat. A contents response that is absent, is not a
+     file, or cannot be parsed as a lockfile ends the run: the pin is never taken from the handoff's
+     word alone. Every candidate on that listing older than this release is looked up before any is
+     ranked: its file is read and parsed at its own SHA, and its own full Strata pin is resolved
+     from that commit's own tree by the same rule — the lockfile at its selected site's directory,
+     read from the candidate's own tree at its SHA as a regular path with step 4's importer rule; a
+     Contents response, which follows a symlink to a normal file, being no such read
      (https://docs.github.com/en/rest/repos/contents, "Get repository content") — or, on the wiki,
      the exact wiki commit. Its `Resumes:` line is the pin it declares for an earlier commit and is
      never treated as its own. The candidates are then ranked by target and ordered prefix and
@@ -1144,38 +1144,37 @@ Steps, in order:
      at its own resolved Strata commit and the target's at this release's, and the first as many
      entries of the target's list as the live ledger holds names must equal the predecessor's list
      of that length, name for name and blob `sha` for blob `sha`; that the candidate's own Strata
-     commit is contained in this release's
-     (`gh api repos/NevrLabs/strata/compare/<named>...<this release's>` answering `ahead` or
-     `identical`) is a necessary condition of the handoff and is not the prefix proof, which is
-     never inferred from Git reachability. A ledger the named release's own list cannot contain was
-     not left by it. The pin this release must carry or descend from is the predecessor's, so the
-     handoff names the newest passing candidate and no other: it may not name an older one to get
-     round a nonterminal run of a newer one, which stops it as above. The rule cannot tell a
-     candidate that was admitted and stopped before applying anything from one that was refused yet
-     compatible, so a newer candidate can be named whose pin never wrote; the release then carries
-     that pin or stops for recovery, and the gate does not pretend otherwise. Every release that may
-     write to the database is in that listing by that rule: a successor writes only as the commit
-     that last modified the file, so no writer is missing when the next handoff looks for its
-     predecessor. Then the empty baseline admits the live ledger as above and the release applies
-     what is left. A handoff's reads are ordered, and its write comes last: (1) the immutable
-     identity and target — this run's commit, the owner's and the predecessor's, each read at its
-     SHA, the four values and the pin — and one non-mutating read of the ledger, which selects the
-     predecessor; (2) the predecessor's nonterminal-run read and the held-writer check below; (3) a
-     re-read of the table and of the exact ledger, by name and in order, while the release's hold is
-     held, equal to the first read and to the `Ledger:` line adopted; (4) only then initialize or
-     apply, under the freshness rechecks below. A handoff may be re-run while it is still the head
-     of `main` and it has made no migration progress: its file is byte-identical to the reviewed one
-     and the live ledger still equals its own `Ledger:` line, so the first read and the re-read show
-     the exact unchanged ledger and no new evidence is needed — the exact-equality same-head rerun.
-     The replay admits only that: an unchanged marker and the exact unchanged ledger, with no file
-     applied since. The ledger table may already exist, because an initialization that applied no
-     file is no progress. After any ledger progress, a live ledger longer than the handoff's
-     `Ledger:` line, a new reviewed handoff is required, naming the one that stopped with the ledger
-     it left, and the gate checks that it is named; a handoff is adopted once, on one exact ledger.
-     The file is deleted in the first release after a receipt shows a serving version: a release
-     that carries it afterwards finds a Worker with deployments and is an ordinary one. On the empty
-     baseline `added` is every file in the package's `migrations/` at this release's commit, and the
-     upgrade-edge check does not apply.
+     commit is contained in this release's (`gh api repos/NevrLabs/strata/compare/<named>...<this
+     release's>` answering `ahead` or `identical`) is a necessary condition of the handoff and is
+     not the prefix proof, which is never inferred from Git reachability. A ledger the named
+     release's own list cannot contain was not left by it. The pin this release must carry or
+     descend from is the predecessor's, so the handoff names the newest passing candidate and no
+     other: it may not name an older one to get round a nonterminal run of a newer one, which stops
+     it as above. The rule cannot tell a candidate that was admitted and stopped before applying
+     anything from one that was refused yet compatible, so a newer candidate can be named whose pin
+     never wrote; the release then carries that pin or stops for recovery, and the gate does not
+     pretend otherwise. Every release that may write to the database is in that listing by that
+     rule: a successor writes only as the commit that last modified the file, so no writer is
+     missing when the next handoff looks for its predecessor. Then the empty baseline admits the
+     live ledger as above and the release applies what is left. A handoff's reads are ordered, and
+     its write comes last: (1) the immutable identity and target — this run's commit, the owner's
+     and the predecessor's, each read at its SHA, the four values and the pin — and one non-mutating
+     read of the ledger, which selects the predecessor; (2) the predecessor's nonterminal-run read
+     and the held-writer check below; (3) a re-read of the table and of the exact ledger, by name
+     and in order, while the release's hold is held, equal to the first read and to the `Ledger:`
+     line adopted; (4) only then initialize or apply, under the freshness rechecks below. A handoff
+     may be re-run while it is still the head of `main` and it has made no migration progress: its
+     file is byte-identical to the reviewed one and the live ledger still equals its own `Ledger:`
+     line, so the first read and the re-read show the exact unchanged ledger and no new evidence is
+     needed — the exact-equality same-head rerun. The replay admits only that: an unchanged marker
+     and the exact unchanged ledger, with no file applied since. The ledger table may already exist,
+     because an initialization that applied no file is no progress. After any ledger progress, a
+     live ledger longer than the handoff's `Ledger:` line, a new reviewed handoff is required,
+     naming the one that stopped with the ledger it left, and the gate checks that it is named; a
+     handoff is adopted once, on one exact ledger. The file is deleted in the first release after a
+     receipt shows a serving version: a release that carries it afterwards finds a Worker with
+     deployments and is an ordinary one. On the empty baseline `added` is every file in the
+     package's `migrations/` at this release's commit, and the upgrade-edge check does not apply.
    - **Two comparisons, named.** *Live ledger ahead of the serving release* is an interrupted
      upgrade. *Live ledger containing a file outside the target* is a revert or a deployment on
      an older pin. They are checked differently, and neither is a set comparison.
@@ -1193,18 +1192,20 @@ Steps, in order:
      holds the name and the new code would expect the other body. A name the target does not carry
      is not compared here: a reviewed revert to an older pin is left to the ledger check and the
      upgrade edge below.
-   - **The database and the attachment bucket are the serving version's.**
-     `pnpm exec wrangler versions view <the serving version id read above> --name <worker> --config
-     <config> --json` prints the serving version (`wrangler@4.172.1
-     wrangler/src/versions/view.ts:67-70`), whose `resources.bindings` (`:99`) hold each resource
-     binding — the `d1` binding's `id`, and the `r2` binding's `bucket_name` and `jurisdiction`
-     (`deploy-helpers/src/deploy/helpers/create-worker-upload-form.ts:315-321`; absent is the
-     default); those are the API's field names, which the canary reads back once before S5 relies on
-     them. `DB` and `FILES` are selected from `resources.bindings` by their `name`, never as the
-     first binding of a type, and each must appear exactly once: an absent binding, a second binding
-     of that name, or an id or jurisdiction that cannot be read or that disagrees with the config
-     stops the release before any ledger is read. Wrangler itself takes an R2 binding for the same
-     one only when name and jurisdiction match
+   - **The database and the attachment bucket are the serving version's.** `pnpm exec wrangler
+     versions view <the serving version id read above> --name <worker> --config <config> --json`
+     prints the serving version (`wrangler@4.172.1 wrangler/src/versions/view.ts:67-70`), whose
+     `resources.bindings` (`:99`) hold each resource binding — the `d1` binding's `id` —
+     `database_id` is the upload's spelling of it
+     (`deploy-helpers/src/deploy/helpers/create-worker-upload-form.ts:344-347`) — and the `r2`
+     binding's `bucket_name` and `jurisdiction` (same file, `:316-321`); absent is the default.
+     Which of those the served object carries is established by the disposable serving-JSON canary
+     of §5.1, read once before S5 relies on it — the upload's form fields are not that proof. `DB`
+     and `FILES` are selected from `resources.bindings` by their `name`, never as the first binding
+     of a type, and each must appear exactly once: an absent binding, a second binding of that name,
+     or an id or jurisdiction that cannot be read or that disagrees with the config stops the
+     release before any ledger is read. Wrangler itself takes an R2 binding for the same one only
+     when name and jurisdiction match
      (`deploy-helpers/src/deploy/helpers/provision-bindings.ts:230-243`), and so does this gate.
      Each must equal what step 7 resolved from the config, or the release stops before any ledger is
      read. That comparison belongs to a release that has a serving version. A first install has
@@ -1292,14 +1293,18 @@ Steps, in order:
      neither `deploy/ledger.expected` nor new evidence: the release keeps the upgrade edge and the
      evidence it was reviewed with, computes `to-apply` as above, and applies only what is left. The
      run that left the ledger may have been another release's, and the exception rests neither on
-     that release's review nor on its ancestry: a name binds bytes, so the database stands at a
-     prefix this release's own rehearsal covered with this release's own configuration while the
-     serving release ran against it. The evidence kept is that one, and it must be attributable to
-     this release's reviewed change, as the upgrade edge below requires; a release that changed its
-     effective configuration after that rehearsal — sign-in or pull mode included — is not covered
-     and fails there. A missing or ambiguous GitHub, Worker or ledger fact — a read that fails, a
-     page that cannot be read, a binding, version or ledger entry that cannot be identified — stops
-     the release; nothing in this rule is inferred.
+     that release's review nor on its ancestry: a name binds bytes only where the applied bytes'
+     provenance is immutable — a file a merged predecessor introduced and never edited afterwards,
+     which §2.6 rule 1 and the gate's merged-pin check give for a merged file and not for a
+     pre-final tree — so the database stands at a prefix this release's own rehearsal covered with
+     this release's own configuration while the serving release ran against it; where that
+     provenance is missing, parity alone does not reopen the exception, and the release requires the
+     exact ledger and fresh reviewed evidence. The evidence kept is that one, and it must be
+     attributable to this release's reviewed change, as the upgrade edge below requires; a release
+     that changed its effective configuration after that rehearsal — sign-in or pull mode included —
+     is not covered and fails there. A missing or ambiguous GitHub, Worker or ledger fact — a read
+     that fails, a page that cannot be read, a binding, version or ledger entry that cannot be
+     identified — stops the release; nothing in this rule is inferred.
    - **The upgrade edge.** Three files are read from this release's commit, and nothing
      repository-wide is consulted; being read from that commit does not put each one in its pull
      request's diff, so each has a rule for when it must be there: `deploy/upgrade-from` is required
@@ -1354,10 +1359,13 @@ Steps, in order:
      upload when no migration runs or after migration finishes — rechecks current `main` against
      `github.sha`, and three more things against what step 9 recorded: the target, the serving
      version with its database and attachment bucket or the first install's authorized ones; the
-     ledger, its names in order; and the effective bytes, the installed files' unfiltered blob ids
-     against the verified package inputs, which is step 7's comparison. A mismatch in any of the
-     four stops further writes; D1 changes already applied remain. The `main` comparison is a
-     freshness check, not an atomic lock on GitHub merges.
+     ledger, its names in order, each compared with the state its boundary expects — before `apply`,
+     the exact pre-apply ledger and the named pending list; before the upload, the exact expected
+     post-apply ledger with nothing pending, or on a no-apply path the unchanged ledger — never with
+     the first snapshot after a write this release made on purpose; and the effective bytes, the
+     installed files' unfiltered blob ids against the verified package inputs, which is step 7's
+     comparison. A mismatch in any of the four stops further writes; D1 changes already applied
+     remain. The `main` comparison is a freshness check, not an atomic lock on GitHub merges.
    - **A `main` recheck does not see a change of the Worker.** Another writer with the account's
      credentials, an operator's own `wrangler deploy` or an approved job outside the release group,
      can activate a different version against the same database and bucket after step 9's read, and
@@ -1377,21 +1385,23 @@ Steps, in order:
      relation (https://docs.github.com/en/graphql/reference/checks#checkrun, `deployment`, "The
      corresponding deployment for this job, if any"), joined to the exact deployment id. A
      deployment with no such relation or an ambiguous one, an unknown state or an incomplete page
-     blocks the write — and no job that can resolve to `production` is in flight or waiting outside
-     this run's own concurrency group, `strata-deploy-<repository>-main`, where it cannot start
-     until this run ends. The judgement is by job, not by run, and this run's own jobs are read the
-     same way: a run is left alone only when it cannot write or every job of it that can resolve to
-     `production` sits in that group, and a second such job of this run, or of a queued one, outside
-     the group is a writer like any other. A run that cannot write, a pull-request check or a dry
-     run, is left alone; a writer in another group is waited for, and one waiting for approval is
-     refused. An unreadable or capped page, or a run whose files cannot be read, ends the release
-     before the write. The writers no list shows are held by the writer hold: for a release its
-     reservation is the environment's approval, acknowledged in the operator record of the window
-     before it is given; it precedes every step of the release, these reads included. The approval
-     admits the recorded job and nothing more — it neither starts nor ends the reservation — and the
-     reservation ends as the next bullet says: after a verified serving readback or a verified
-     rollback, never at the approval and never at a terminal failure, a red receipt included, since
-     a red receipt may mean the new Worker serves (§4.3).
+     blocks the write — except a deployment related to a job queued in this run's own concurrency
+     group, which the bullet below clears on that job's proof — and no job that can resolve to
+     `production` is in flight or waiting outside this run's own concurrency group,
+     `strata-deploy-<repository>-main`, where it cannot start until this run ends. The judgement is
+     by job, not by run, and this run's own jobs are read the same way: a run is left alone only
+     when it cannot write or every job of it that can resolve to `production` sits in that group,
+     and a second such job of this run, or of a queued one, outside the group is a writer like any
+     other. A run that cannot write, a pull-request check or a dry run, is left alone; a writer in
+     another group is waited for, and one waiting for approval is refused. An unreadable or capped
+     page, or a run whose files cannot be read, ends the release before the write. The writers no
+     list shows are held by the writer hold: for a release its reservation is the acknowledged one
+     the operator record names, taken before the environment's approval is given; the approval is a
+     step inside it, and the reservation precedes every step of the release, these reads included.
+     The approval admits the recorded job and nothing more — it neither starts nor ends the
+     reservation — and the reservation ends as the next bullet says: after a verified serving
+     readback or a verified rollback, never at the approval and never at a terminal failure, a red
+     receipt included, since a red receipt may mean the new Worker serves (§4.3).
      - **The writer hold, stated once.** Every window in which a release, a capture or a destructive
        readback depends on nothing else writing — this release's, the rollback of §4.4, the
        transitions of §5, the S3 window of §10 — is held by one contract, and those places name it
@@ -1401,24 +1411,25 @@ Steps, in order:
        acknowledged reservation, with the operator's name and the time, taken before the approval is
        given. The window names what it admits — a job with its run and attempt, or a named operator
        action — and admits nothing else: competing waiting jobs are denied, the required reviewers
-       approve no other deployment while it stands, account-token holders write nothing, and every
-       other waiting writer is denied or cancelled. The operator then drains every competing or
-       unclassified in-flight writer to a terminal state with one complete repository-wide census of
-       runs plus the current production deployments, resolving each to its exact execution identity
-       and its current status from complete result sets: a SHA alone, a displayed status alone, or
-       an unreadable or capped response clears nobody. What a window allows is written with it, as
-       the jobs it admits, each recorded when it is admitted. A normal release allows only its named
-       job, its own dispatch by run id and attempt. A rollback window (§4.4) allows the one path
-       taken: path (a)'s rollback, the named operator action, or path (b)'s one fresh dispatch of
-       the verified head, a reviewed gated revert, made after only the freeze is lifted and its run,
-       job and attempt are recorded and checked before the approval. The S3 window (§10) allows its
-       recorded fresh dispatch of the verified head on the same terms and, on failure, that one
-       rollback path, with its read-only verification. Every other push or dispatch admission is
-       blocked through the reservation. The approval admits only the recorded job: it neither starts
-       nor ends the reservation. A terminal failure never releases the hold. It is released only
-       after a verified serving readback or a verified rollback; otherwise the repository is left
-       frozen and held for the owner's recovery, and on a failure that cannot be reconciled the
-       operator stops.
+       approve no other deployment while it stands, account-token holders write nothing the window
+       does not name — a cleanup window names its recorded secret deletions and nothing else — and
+       every other waiting writer is denied or cancelled. The operator then drains every competing
+       or unclassified in-flight writer to a terminal state with one complete repository-wide census
+       of runs plus the current production deployments, resolving each to its exact execution
+       identity and its current status from complete result sets: a SHA alone, a displayed status
+       alone, or an unreadable or capped response clears nobody. What a window allows is written
+       with it, as the jobs it admits, each recorded when it is admitted. A normal release allows
+       only its named job, its own dispatch by run id and attempt. A rollback window (§4.4) allows
+       the one path taken: path (a)'s rollback, the named operator action, or path (b)'s one fresh
+       dispatch of the verified head, a reviewed gated revert, made after only the freeze is lifted
+       and its run, job and attempt are recorded and checked before the approval. The S3 window
+       (§10) allows its recorded fresh dispatch of the verified head on the same terms and, on
+       failure, that one rollback path, with its read-only verification. Every other push or
+       dispatch admission is blocked through the reservation. The approval admits only the recorded
+       job: it neither starts nor ends the reservation. A terminal failure never releases the hold.
+       It is released only after a verified serving readback or a verified rollback; otherwise the
+       repository is left frozen and held for the owner's recovery, and on a failure that cannot be
+       reconciled the operator stops.
    - **Who may approve, and of what.** The environment's required reviewers are named in full in the
      reservation: the setting is satisfied by one eligible approval and does not serialize approvals
      (https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments,
@@ -1436,9 +1447,9 @@ Steps, in order:
      executed
      (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows,
      `pull_request`), and each callee at the `sha` its `referenced_workflows` names: the same job is
-     a writer on a `push` to `main` with `deploy: true` and not one on `pull_request` with
-     `deploy: false`, and a job that can resolve to `production` through its callee is a writer with
-     or without a deployment record. An unknown context, a file that cannot be read or an unresolved
+     a writer on a `push` to `main` with `deploy: true` and not one on `pull_request` with `deploy:
+     false`, and a job that can resolve to `production` through its callee is a writer with or
+     without a deployment record. An unknown context, a file that cannot be read or an unresolved
      callee leaves the run in the held set: it is not a non-writer. Deployment statuses are read
      current — a deployment's latest status is its state and its earlier ones are history
      (https://docs.github.com/en/rest/deployments/statuses, "About deployment statuses") — and an
@@ -1449,16 +1460,19 @@ Steps, in order:
      run"), since `waiting` is not a deployment status. A filtered run search answers at most 1,000
      runs (same page, "List workflow runs for a repository"): a result at that size, or pages that
      disagree, is not a census, and the read is partitioned — by workflow, by event or by date —
-     until every partition is under the cap; an empty page is not proof of a complete one. The
-     census carries the legacy workflow's id, observed where §10's window records it, across the
-     revisions of the file that window edits; that file is queried by name separately only when the
-     census needs it for complete coverage. A job safely queued in the run's own concurrency group
-     is kept out of the waiting set — it cannot start until this run ends and must pass the head
-     gate again when it does, which is what proves it unable to start during the reservation — and
-     any deployment record related to that job is cleared with it on that same proof, not on the run
-     listing alone; the running job is not required to read a queued same-group writer to a terminal
-     state. The approval-to-terminal read of a deployment and the operator's rollback verification
-     of §4.3 are different reads of different endpoints; neither is inferred from the other.
+     until every partition is under the cap; an empty page is not proof of a complete one. A plain
+     list would not do: `gh run list` returns twenty runs at most by default, and a limit returns
+     the newest, so an older deploy could be omitted behind newer pull-request runs. The API's
+     nonterminal set includes `requested`, which the four older names miss. The census carries the
+     legacy workflow's id, observed where §10's window records it, across the revisions of the file
+     that window edits; that file is queried by name separately only when the census needs it for
+     complete coverage. A job safely queued in the run's own concurrency group is kept out of the
+     waiting set — it cannot start until this run ends and must pass the head gate again when it
+     does, which is what proves it unable to start during the reservation — and any deployment
+     record related to that job is cleared with it on that same proof, not on the run listing alone;
+     the running job is not required to read a queued same-group writer to a terminal state. The
+     approval-to-terminal read of a deployment and the operator's rollback verification of §4.3 are
+     different reads of different endpoints; neither is inferred from the other.
    - **What the hold does not see.** A Worker/version or GitHub read is a readback, not a lock
      across writers: it proves what serves and what runs at the moment of the read, and the
      reservation of the approvers and the account writers is what holds the rest. The drain is
@@ -1566,76 +1580,61 @@ by §4.4.
 ### 4.4 Rollback
 
   - **Before a risky deploy** (S3, and a site's first deploy after a package update) the operator
-  records what serves at 100 percent, with the receipt fields of §4 step 11: the exact version,
-  deployment and tag, the Worker name, the effective account, the D1 ID and the attachment bucket
-  with its jurisdiction, the site and package full SHAs, and the config path and account the
-  rollback command will need, plus a retrievable clean config reference. The version id is the
-  rollback target. Competing deploys and re-runs are frozen for the window: `STRATA_DEPLOY_FREEZE`
-  is set, so step 2 refuses every deploy arm, and no manual dispatch or re-run is started either.
-  The freeze stops what has not started; a deploy that passed the gate before it was set runs on.
-  The hold is a different thing: it is the writer hold of §4.1 step 9, taken before any read and by
-  its one wording — the reservation with every authorized approver and account-token writer, the
-  other waiting writers denied or cancelled, and the drain — and kept until the rollback's
-  verification ends. The window allows three writers and no others, each recorded when it is
-  admitted: the release's own dispatch, its named job by run id and attempt, which ran before the
-  freeze was set; path (b)'s reviewed revert, as one fresh dispatch of the verified head after only
-  the freeze is lifted for it, its run, job and attempt recorded and checked before the approval;
-  and path (a)'s rollback, the named operator action. Every other push or dispatch admission is
-  blocked through the reservation. Whoever holds an account token deploys nothing in it except that
-  one recorded-baseline rollback, and no other run or person writes. The operator then makes the
-  hold's drain, one complete census for the site's repository: `gh api --paginate
-  "repos/{owner}/{repo}/actions/runs?status=<status>&per_page=100"` for each of `requested`,
-  `queued`, `in_progress`, `waiting` and `pending`, every page read — every nonterminal run in the
-  repository, whatever its file and revision, the legacy workflow's id carried across the revisions
-  of its file, and that file queried by name separately only when the census needs it for complete
-  coverage — and `production`'s deployments, `gh api --paginate
-  "repos/{owner}/{repo}/deployments?environment=production&per_page=100"`, each read by its current
-  status and not its history. The operator reads each nonterminal run as the hold reads it, by the
-  job that can write and not by the run, and waits only for writers: until every run the five reads
-  list is one that cannot write — a pull-request check or a dry run, which is left alone — and every
-  deployment is terminal — `success`, `failure`, `error` or `inactive`; a page that cannot be read,
-  or that lacks either field, is not an empty answer, and a deployment whose current status is
-  unknown or missing is a writer, never an empty answer. A run already waiting for approval would
-  never empty that census while the hold stands, since no reviewer may approve it, so each one is
-  cancelled first, `gh run cancel <run id> -R <site repo>`, or its deployment review rejected; a
-  deployment of `production` waiting for approval, read through the pending-deployment read, is
-  treated the same. The API's nonterminal set includes `requested`, which the four older names miss.
-  A plain list would not do: `gh run list` returns twenty runs at most by default, and a limit
-  returns the newest, so an older deploy could be omitted behind newer pull-request runs. Each of
-  those reads is a filtered search that answers at most 1,000 runs
-  (https://docs.github.com/en/rest/actions/workflow-runs, "List workflow runs for a repository"): a
-  result at that size, or pages that disagree, is not a census, so the operator partitions the
-  request — by workflow, by event or by date — until every partition is under the cap, and an empty
-  page is never proof of a complete one. Only when all of it is quiet is the baseline recorded, and
-  the same census comes before path (a), so that no writer is approved or in flight between a drain
-  and the capture, because a separately approved production job could otherwise replace the recorded
-  baseline or supersede the restored version after its readback.
-- **Recovery path (a): an operator's version rollback.**
-  `wrangler rollback <version-id> --name <worker> --config <config> --message "…"`, with the account
-  in `CLOUDFLARE_ACCOUNT_ID`, run from the site's directory by a person, outside the workflow, as
-  the named operator action of the writer hold's window — the one account-token write it allows —
-  using the version id the run receipt records (§4 step 11) and only after the ledger and data check
-  of step 9 (F): a rollback restores code, and the older code must be able to read and write the
-  ledger as it stands. The target must also be of the site's current mode and path: a version from
-  before a completed public-only transition signs in with bindings that no longer exist, and a
-  version from before a completed pull retirement expects the cron and the App secrets that
-  retirement removed, so neither is one (§5, §10) — even if Cloudflare accepts the switch. Returning
-  to pull is a reviewed restoration, not a rollback: a change that re-establishes the trigger and
-  the credentials, merges through the gate, and whose first pull run is verified. The receipt's
-  separate operator record is then annotated with the rollback and its own readback. Never the form
-  without an id: Wrangler then skips the current deployment and takes the newest older deployment
-  with a version at 100 percent (`wrangler@4.172.1
-  wrangler/src/versions/rollback/index.ts:170-196`), which can be a secret-only deployment or
-  another intervening one rather than the recorded baseline. Never a historical id from a document
-  as the default target.
-- **Recovery path (b): a reviewed revert pull request**, merged through the same gate. There is no
-  other path: the called workflow has no input that selects a commit, a dispatch takes the tip of
-  the ref it selects, a re-run keeps its original commit and inputs, and a re-run is therefore never
-  a recovery. The revert merges while the writer hold of §4.1 step 9 stays in force; once it is the
-  exact verified head of `main`, the operator lifts only the freeze, for one recorded run id and
-  attempt, keeps the hold until that dispatch's readback, and so uses a fresh dispatch. A re-run
-  keeps its original commit and ref; whether it re-reads a changed variable is not stated by the
-  documentation, so the procedure never relies on one: use a fresh dispatch.
+    records what serves at 100 percent, with the receipt fields of §4 step 11: the exact version,
+    deployment and tag, the Worker name, the effective account, the D1 ID and the attachment bucket
+    with its jurisdiction, the site and package full SHAs, and the config path and account the
+    rollback command will need, plus a retrievable clean config reference. The version id is the
+    rollback target. Competing deploys and re-runs are frozen for the window: `STRATA_DEPLOY_FREEZE`
+    is set, so step 2 refuses every deploy arm, and no manual dispatch or re-run is started either.
+    The freeze stops what has not started; a deploy that passed the gate before it was set runs on.
+    The hold is a different thing: it is the writer hold of §4.1 step 9, taken before any read and
+    by its one wording — the reservation with every authorized approver and account-token writer,
+    the other waiting writers denied or cancelled, and the drain — and kept until the rollback's
+    verification ends. The window allows three writers and no others, each recorded when it is
+    admitted: the release's own dispatch, its named job by run id and attempt, which ran before the
+    freeze was set; path (b)'s reviewed revert, as one fresh dispatch of the verified head after
+    only the freeze is lifted for it, its run, job and attempt recorded and checked before the
+    approval; and path (a)'s rollback, the named operator action. Every other push or dispatch
+    admission is blocked through the reservation. Whoever holds an account token deploys nothing in
+    it except that one recorded-baseline rollback, and no other run or person writes. The operator
+    then makes the hold's drain, the one census of §4.1 step 9, by its reads and its classification,
+    for the site's own repository and environment: every nonterminal run in the repository, whatever
+    its file and revision — the legacy workflow's id carried across the revisions of its file — and
+    every `production` deployment, each read by its current status and not its history. A run
+    already waiting for approval would never empty that census while the hold stands, since no
+    reviewer may approve it, so each one is cancelled first, `gh run cancel <run id> -R <site
+    repo>`, or its deployment review rejected; a deployment of `production` waiting for approval,
+    read through the pending-deployment read, is treated the same. Only when all of it is quiet is
+    the baseline recorded, and the same census comes before path (a), so that no writer is approved
+    or in flight between a drain and the capture, because a separately approved production job could
+    otherwise replace the recorded baseline or supersede the restored version after its readback.
+- **Recovery path (a): an operator's version rollback.** `wrangler rollback <version-id> --name
+  <worker> --config <config> --message "…"`, with the account in `CLOUDFLARE_ACCOUNT_ID`, run from
+  the site's directory by a person, outside the workflow, as the named operator action of the writer
+  hold's window — the one account-token write it allows — using the version id the run receipt
+  records (§4 step 11) and only after the ledger and data check of step 9 (F): a rollback restores
+  code, and the older code must be able to read and write the ledger as it stands. The target must
+  also be of the site's current mode and path: a version from before a completed public-only
+  transition signs in with bindings that no longer exist, and a version from before a completed pull
+  retirement expects the cron and the App secrets that retirement removed, so neither is one (§5,
+  §10) — even if Cloudflare accepts the switch. Returning to pull is a reviewed restoration, not a
+  rollback: a change that re-establishes the trigger and the credentials, merges through the gate,
+  and whose first pull run is verified. The receipt's separate operator record is then annotated
+  with the rollback and its own readback. Never the form without an id: Wrangler then skips the
+  current deployment and takes the newest older deployment with a version at 100 percent
+  (`wrangler@4.172.1 wrangler/src/versions/rollback/index.ts:170-196`), which can be a secret-only
+  deployment or another intervening one rather than the recorded baseline. Never a historical id
+  from a document as the default target. - **Recovery path (b): a reviewed revert pull request**,
+  merged through the same gate. There is no other path: the called workflow has no input that
+  selects a commit, a dispatch takes the tip of the ref it selects, a re-run keeps its original
+  commit and inputs, and a re-run is therefore never a recovery. The revert merges while the writer
+  hold of §4.1 step 9 stays in force; once it is the exact verified head of `main`, the operator
+  lifts only the freeze, for one recorded run id and attempt, keeps the hold until that dispatch's
+  readback, and so uses a fresh dispatch. A revert dispatch that fails its checks re-freezes and
+  re-drains under the same contract before any authorized rollback of path (a); an unverified
+  rollback stops with the hold intact. A re-run keeps its original commit and ref; whether it
+  re-reads a changed variable is not stated by the documentation, so the procedure never relies on
+  one: use a fresh dispatch.
 - **A rollback that fails, or whose verification fails, is a stop, not a retry.** The repository
   stays frozen and held: neither the rollback command's exit status nor a terminal run status
   releases the hold, only the restored serving read of §4.3 does, or the owner's named recovery
@@ -1755,47 +1754,30 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     resolve to `production`: a caller without an `environment:` key can still select it through its
     callee. That record is for whoever reads the hold; the drain does not depend on it, because a
     workflow file that `main` no longer names, or that has lost its key, can still have an approved
-    run. The drain is by environment, read completely:
-    `gh api --paginate "repos/{owner}/{repo}/deployments?environment=production&per_page=100"` names
-    every deployment `production` has, whatever file and revision created it and however many pages
-    that takes, and each one's current status, the latest and not its history, must be terminal —
-    `success`, `failure`, `error` or `inactive` — before the cleanup goes on; `queued`,
-    `in_progress` and `pending` are writers not yet done, and so is an unknown or missing status,
-    while a run waiting for approval is read through the pending-deployment read and refused as
-    below. The deployment list is not every production job's trace, though: a job can take an
-    environment's secrets and variables and create no deployment
-    (`jobs.<job_id>.environment.deployment: false`;
-    https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax, "Example:
-    Using an environment without creating a deployment"), so an approved run of such a job is in no
-    deployment list. The drain therefore also asks for every nonterminal run in the repository,
-    whatever its file and revision —
-    `gh api --paginate "repos/{owner}/{repo}/actions/runs?status=<status>&per_page=100"` for each of
-    `requested`, `queued`, `in_progress`, `waiting` and `pending`, every page read — and for each
-    run listed reads its jobs with the Jobs REST endpoint for the run and its attempt, its workflow
-    file as its jobs executed it — for a pull request the merge tree, never the run's raw REST
-    `head_sha` alone (§4.1 step 9) — and each workflow it calls at the `sha` the run's
-    `referenced_workflows` names, and classifies each job by its concrete event, ref and inputs and
-    by that file and caller evidence, as §4.1 step 9 does. A run with a job that can resolve to
-    `production`, with a deployment or without, is a writer not yet done: the cleanup waits for its
-    terminal state, and a run waiting for approval is refused rather than waited for. A run whose
-    files cannot be read at those SHAs, whose context is unknown or whose callee is unresolved is
-    taken for a writer: it is not a non-writer. Each of these reads is a filtered search capped at
-    1,000 runs, partitioned as §4.1 step 9 says until every partition is under the cap. And the
-    window's reservation names every authorized reviewer and every account-token writer for the
-    whole window — the complete eligible set, since the required-reviewers setting serializes
-    nothing (§4.1 step 9) — and they approve no other run: the approval is the gate every production
-    job that deploys passes, so a withheld approval holds every such writer, and the run read covers
-    the rest. A deployment or a run that does not reach a terminal state, or a page or a status that
-    cannot be read, ends the cleanup before anything is revoked. Before each destructive step the
-    operator reads what serves and continues only while it is the public-only version; a different
-    version ends the cleanup, and the removal is planned again. Every secret deletion, here and in
-    §10's pull retirement, is an account-side write under the writer hold and follows one clause. A
-    durable **pre-request** record is written before each deletion — the target account, Worker and
-    config, the baseline deployment and version ids, the name to delete, the established operator
-    identity and the request time. It is written because `wrangler secret delete` calls the Worker
-    secrets DELETE and prints success and no id
-    (`wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`), and a secret, put or deleted,
-    "creates a new version of the Worker and deploys it immediately"
+    run. The drain is the writer hold's census and classification (§4.1 step 9), made by environment
+    — `production`'s deployments, each read by its current status and not its history — and over
+    every nonterminal run in the repository, whatever its file and revision. A run whose files
+    cannot be read at those SHAs, whose context is unknown or whose callee is unresolved is taken
+    for a writer: it is not a non-writer. A run with a job that can resolve to `production`, with a
+    deployment or without, is a writer not yet done: the cleanup waits for its terminal state, and a
+    run waiting for approval is refused rather than waited for. A run whose files cannot be read at
+    those SHAs, whose context is unknown or whose callee is unresolved is taken for a writer: it is
+    not a non-writer. Each of these reads is a filtered search capped at 1,000 runs, partitioned as
+    §4.1 step 9 says until every partition is under the cap. And the window's reservation names
+    every authorized reviewer and every account-token writer for the whole window — the complete
+    eligible set, since the required-reviewers setting serializes nothing (§4.1 step 9) — and they
+    approve no other run: the approval is the gate every production job that deploys passes, so a
+    withheld approval holds every such writer, and the run read covers the rest. A deployment or a
+    run that does not reach a terminal state, or a page or a status that cannot be read, ends the
+    cleanup before anything is revoked. Before each destructive step the operator reads what serves
+    and continues only while it is the public-only version; a different version ends the cleanup,
+    and the removal is planned again. Every secret deletion, here and in §10's pull retirement, is
+    an account-side write under the writer hold and follows one clause. A durable **pre-request**
+    record is written before each deletion — the target account, Worker and config, the baseline
+    deployment and version ids, the name to delete, the established operator identity and the
+    request time. It is written because `wrangler secret delete` calls the Worker secrets DELETE and
+    prints success and no id (`wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`), and a
+    secret, put or deleted, "creates a new version of the Worker and deploys it immediately"
     (https://developers.cloudflare.com/workers/configuration/secrets/, which says it of the delete
     as §4.1 says of the put): the freeze stops workflow deploys, not that, so these deletions are
     the window's only account writes and nothing else is. After the deletion, a same-target
@@ -1803,31 +1785,30 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     still in its list and exactly one successor after it, that successor attributable to the
     recorded request and identity under the hold — author, source and time
     (`wrangler/src/versions/deployments/list.ts:59-66` prints the returned deployments as JSON; its
-    text leaves the deployment id out on purpose, `:104`) — and
-    `wrangler versions view <it> --name <worker> --config <config> --json`
-    (`wrangler/src/versions/view.ts:67-70`) must show it created after the recorded baseline, under
-    the operator identity the record established (`metadata.created_on`, `metadata.author_email`,
-    which need not name a particular human for every token or session), with `resources.bindings`
-    equal to the baseline's except that the deleted name is gone. The successor must also be the
-    serving version — `deployments status --json --name <worker> --config <config>` on the same
-    target shows it at 100 percent — carrying the binding change the record expected and the mode
-    the cleanup is for, public-only here and push-only in §10. Equal bindings are a necessary test,
-    not the proof: they do not make two versions the same code or secret values. Adoption is
-    conditional on unambiguous provenance under the hold; an absent author, baseline or history,
-    more than one successor, or any uncertainty means stop, not a guess, and an in-flight or
-    unanswered deployment change is not made safe by one read. A resumed cleanup adopts an
-    unrecorded serving version by the same test — never for being what serves — and goes on with the
-    names the same-target `wrangler secret list` still shows. A version that fails the test ends the
-    cleanup, which is planned again. No uncertain successor, unreadable history, unfinished request
-    or failed absence read authorizes another deletion. The gate of each deletion is the absent-name
-    readback that follows it — a successful
+    text leaves the deployment id out on purpose, `:104`) — and `wrangler versions view <it> --name
+    <worker> --config <config> --json` (`wrangler/src/versions/view.ts:67-70`) must show it created
+    after the recorded baseline, under the operator identity the record established
+    (`metadata.created_on`, `metadata.author_email`, which need not name a particular human for
+    every token or session), with `resources.bindings` equal to the baseline's except that the
+    deleted name is gone. The successor must also be the serving version — `deployments status
+    --json --name <worker> --config <config>` on the same target shows it at 100 percent — carrying
+    the binding change the record expected and the mode the cleanup is for, public-only here and
+    push-only in §10. Equal bindings are a necessary test, not the proof: they do not make two
+    versions the same code or secret values. Adoption is conditional on unambiguous provenance under
+    the hold; an absent author, baseline or history, more than one successor, or any uncertainty
+    means stop, not a guess, and an in-flight or unanswered deployment change is not made safe by
+    one read. A resumed cleanup adopts an unrecorded serving version by the same test — never for
+    being what serves — and goes on with the names the same-target `wrangler secret list` still
+    shows. A version that fails the test ends the cleanup, which is planned again. No uncertain
+    successor, unreadable history, unfinished request or failed absence read authorizes another
+    deletion. The gate of each deletion is the absent-name readback that follows it — a successful
     `wrangler secret list --name <worker> --config <config> --format json` in the recorded account,
     which takes the Worker by name, resolves the account from the config and prints JSON by default
     (`wrangler/src/secret/index.ts:319-330,347-378`), and no longer names it — never the delete
     command's exit status. A GitHub environment secret is another kind of deletion and makes no
-    Worker version: its readback is the same repository's exact environment secret-name list,
-    `gh secret list --env <environment> -R <repository>`, and nothing else. The operator then reads
-    back the actual binding-name set and re-runs this acceptance before calling the site public-only
+    Worker version: its readback is the same repository's exact environment secret-name list, `gh
+    secret list --env <environment> -R <repository>`, and nothing else. The operator then reads back
+    the actual binding-name set and re-runs this acceptance before calling the site public-only
     complete. From then on a version older than the public-only release is not a rollback target
     (§4.4 path (a)): it signs in with the client and session bindings just removed. The receipt
     marks those versions signed-in-retired; rolling back to one is a new transition that first
@@ -1882,7 +1863,13 @@ In order (👤 = a person in a browser or a console):
    or moves a production value: the operator records the actual base-branch ownership of those paths
    and exercises two pull requests on each repository on the exact candidate — a workflow-only
    change and a preflight-only change — and requires the Code Owners' review to be demanded of each
-   and each required check to be produced there. A context with no producer is never required.
+   and each required check to be produced there. Those paths are resolved at their real paths on the
+   actual reviewed candidate and its base rule — the selected workspace and site manifests, the
+   lockfiles and the site-local tool configuration among them, and every local import and tooling
+   input the configuration, the workflows and the privileged scripts execute or select — and
+   effective Code Owners coverage of each resolved path, and of `CODEOWNERS` itself, is verified;
+   basenames and example patterns alone do not prove coverage. A context with no producer is never
+   required.
 
 5. **D1 and R2.** In a checkout of the site with its dependencies installed, so the pinned Wrangler runs, the operator, authenticated to the account of step 1, runs `pnpm exec wrangler d1 create strata-nevrlabs` — it "provides the binding and UUID that you will put in your config file" (https://developers.cloudflare.com/d1/wrangler-commands/) — and `pnpm exec wrangler r2 bucket create strata-nevrlabs-files` (https://developers.cloudflare.com/r2/buckets/create-buckets/).
 6. **First commit: only what runs.** `package.json`, `pnpm-lock.yaml`, `tsconfig.json`, `eslint.config.mjs`, `.gitignore`, `astro.config.mjs`, `wrangler.jsonc` with the real D1 id, `src/worker.ts`, `src/env.d.ts`, `src/content.config.ts`, `public/_headers`, the landing page and its CSS and assets once the mockup is approved, and `deploy.yml` with the `pull_request` trigger only. No `docs/` and no `sync.yml` yet. The pull request's dry run (§4 steps 1–6) must pass; `wrangler.jsonc` is committed and on `main` before any deploy.
@@ -1956,15 +1943,17 @@ status.
     web page (`migrations/0002_seed.sql:2-3`), so the push would be a conflict. A dedicated prefix,
     or an explicit file list with no `index.md` at the top, avoids it.
 
-    Before that commit is merged, the actual Markdown tree the caller will scan is compared with the
+Before that commit is merged, the actual Markdown tree the caller will scan is compared with the
 owner-approved inventory exactly: any unlisted file, or any intended public file without an explicit
 `level: 1`, is refused — not just a count discrepancy after publication. The inventory is an
 itemised list of every file intended for public reading, each with its canonical URL and the body
 the reviewer expects at that URL. It is recorded in the pull request as that list, because the
-client's log prints no path list (item 10): the list an acceptance compares is this record, or one
-reconstructed from the checkout the run executed. A file with no `level:` would publish at the top
-level, so the approval is over the list and not over whatever the directory happens to contain.
-Warden is not in the list.
+client's log prints no path list (item 10). At acceptance the exact paths the pinned client selected
+are reconstructed from the checkout the run executed, or taken from a selection record measured on
+that checkout and bound to it — never from the approved list alone — and the two lists are then
+compared. The owner's answer to Q-R (§11) is recorded on this checklist before the first production
+source is created. A file with no `level:` would publish at the top level, so the approval is over
+the list and not over whatever the directory happens to contain. Warden is not in the list.
 
 10. **Sync acceptance.** The client prints one line per chunk —
     `strata-sync: <n> files: <a> applied, <u> unchanged, <c> conflicts, <e> errors`
@@ -2056,8 +2045,8 @@ negatives and require them to fail.
   serves the root install (`src/` under the repository root), the wiki (`sites/<name>/`) and a
   standalone site (`../site`) alike, and no predicate is written against the spelled path. So K1's
   `.astro` scan and K12's audit-write scan apply to the site's own code exactly as they apply here
-  (§3, §9), and the K12 scan carries A2's scan of the publication table and A5's whole-file
-  `INSERT INTO audit` rule, whole-file as they are here (§10, what S3 lands on). A static scan is a
+  (§3, §9), and the K12 scan carries A2's scan of the publication table and A5's whole-file `INSERT
+  INTO audit` rule, whole-file as they are here (§10, what S3 lands on). A static scan is a
   guardrail, not an import boundary: it proves what the selected paths contain, and `public`,
   generated or excluded directories, linked or external sources and import forms the scanners cannot
   read are not proven by it. Reviewed dependencies are a stated trust boundary — what the lockfile
@@ -2078,7 +2067,7 @@ negatives and require them to fail.
   name, alias or not), over the same scope. The site's own manifest therefore carries `eslint` and
   `typescript-eslint` at the package's ranges (`package.json:25,27`), because the site's scripts are
   `.ts`, which ESLint's default parser cannot read. Its `eslint.config.mjs` has four entries: the
-  site's ignores — the same six exceptions — `...tseslint.configs.recommended`, which gives `.ts`
+  site's ignores — the same exclusion set — `...tseslint.configs.recommended`, which gives `.ts`
   files the TypeScript parser, as `eslint.config.mjs:36` does here; the root's `**/*.d.ts` exception
   (`eslint.config.mjs:43-48`: `@typescript-eslint/triple-slash-reference` is off, because the site's
   `src/env.d.ts` hands types over by a reference directive and the recommended preset reports it);
@@ -2092,20 +2081,20 @@ negatives and require them to fail.
   runner instantiates `ESLint` with the site as its `cwd` and its config and passes
   `test/fixtures/k1-violation.ts` as the site path `<site-dir>/src/k1-violation.ts` and
   `test/fixtures/site-k1-outside.ts` as `<site-dir>/lib/db.ts`; every `// expect:` line of both must
-  be reported with that `ruleId` at that line, as `scripts/guards.mjs:47-69` requires here — a
-  parser error, an empty result or an ignored-file warning is a failure, never a pass. The existing
-  fixture carries the `env` import and the tagged-syntax cases
-  (`test/fixtures/k1-violation.ts:1-15`); the aliased import is a separate assertion: the outside
-  fixture gains one such line, `import { env as runtime } from 'cloudflare:workers'` tagged
-  `// expect: no-restricted-imports`, the alias a line predicate misses. The `.astro` frontmatter
-  scan gains a second predicate for the same rule: a frontmatter that imports from
-  `cloudflare:workers` at all fails, alias or not — no `.astro` file of the package imports it at
-  `65024ec` — and `test/fixtures/site-k1-alias.astro`
-  (`import { env as runtime } from 'cloudflare:workers'`, `const db = runtime.DB`, `db[method](…)`)
-  is its negative. The runner refuses, before it runs the smoke, a site whose effective source root
-  is not `<root>/src` — the site contract fixes it there — including an out-of-tree or excluded
-  root; the setting is read as Astro resolved it, never inferred from a substring of
-  `astro.config.mjs`.
+  be reported with that `ruleId` at that line — the outside fixture's direct `env.DB` by the
+  scanner, and the aliased import it tags separately by the site-cwd ESLint run, as
+  `scripts/guards.mjs:47-69` requires here — a parser error, an empty result or an ignored-file
+  warning is a failure, never a pass. The existing fixture carries the `env` import and the
+  tagged-syntax cases (`test/fixtures/k1-violation.ts:1-15`); the aliased import is a separate
+  assertion: the outside fixture gains one such line, `import { env as runtime } from
+  'cloudflare:workers'` tagged `// expect: no-restricted-imports`, the alias a line predicate
+  misses. The `.astro` frontmatter scan gains a second predicate for the same rule: a frontmatter
+  that imports from `cloudflare:workers` at all fails, alias or not — no `.astro` file of the
+  package imports it at `65024ec` — and `test/fixtures/site-k1-alias.astro` (`import { env as
+  runtime } from 'cloudflare:workers'`, `const db = runtime.DB`, `db[method](…)`) is its negative.
+  The runner refuses, before it runs the smoke, a site whose effective source root is not
+  `<root>/src` — the site contract fixes it there — including an out-of-tree or excluded root; the
+  setting is read as Astro resolved it, never inferred from a substring of `astro.config.mjs`.
 - **CSP.** Runs `scripts/csp-hashes.mjs` on the rendered pages against the header the built Worker sends. The script gains one explicit allowance: a page declared scriptless on the command line passes with no inline script, because a landing page may legitimately have none. Every page expected to carry a script keeps the non-vacuity failure it has today (`scripts/csp-hashes.mjs:21-27`), which is what Starlight's own pages need.
 - **Database and request smoke.** Applies the package's migrations to a local D1, boots the built
   Worker through `astro preview` against it, and makes one request per critical path: `/` (200 on a
@@ -2295,35 +2284,47 @@ requires A2's **deployed** ledger, evidenced by A2's own run receipt rather than
 and the ledger it was applied to is the exact frozen ordered one step 9 reads. Its pull request runs
 the whole CI with the wiki in `sites/wiki`, including the smoke and the required dry run.
 
-**No pull source is retired with work undone.** Before the pull writer is switched off — before the
-retiring change below merges — an immutable final snapshot is agreed for every pull source: the full
-SHA of each source's branch head, recorded on the retiring change. The pull writer is left running
-until each source is reconciled to its snapshot, and that is verified, not assumed. And the snapshot
-is held, not only read: from before that reconciliation until the pull writer is off and the
-retirement read back, each source's branch accepts no push — a branch protection rule that refuses
-pushes, set and read back on each source's repository, lifted only after the retiring release's
-readback — so a scheduled run that starts before the release, or is still running when the trigger
-is removed, can apply nothing but the verified head. A repository whose branch cannot be locked
-keeps its pull sync: that source is not retired. The scheduler's run does at most fifty units of
-work per source (`src/store/sync.ts:25`, `:21`); a run that stops at the cap saves a cursor and
-resumes from it at the next tick (`src/sync/reconcile.ts:313-314`, `:380`, `:297-298`), and one that
-reaches the end of the tree clears the cursor and records the head (`src/store/sync.ts:233-235`).
-Those two rows are supporting evidence only: the cursor and the last applied SHA are recorded
-separately (`src/store/sync.ts:85-89,228-236`), a run can stop on a failure, and a source is skipped
-when the shared budget is spent (`src/sync/reconcile.ts:402-417`), so an empty cursor alone says
-nothing about the source's final contents. So for each source the operator requires all three.
-First, no pending cursor and a last applied SHA equal to the snapshot's, read from the database
-itself because no route lists a pull source's cursor: `GET /_strata/admin/sync-sources` returns push
-sources only (`src/store/sync.ts:361-365`), so the read is `wrangler d1 execute <the database>
---remote --command` with the query `"SELECT id, repo, branch, last_applied_sha, cursor FROM
-sync_sources WHERE branch IS NOT NULL"`. Second, the tree of the snapshot compared with what the
-pages hold, every file of it applied. Third, a readback of each page's expected body and clearance,
-and of the withdrawals: a page the snapshot no longer carries is archived. A source that cannot be
-brought to its snapshot, because its branch moves faster than one run applies, and every page left
-unapplied or refused, are not read as completion: the owner's explicit disposition for each is
-recorded on the retiring change, accepted as it stands or withdrawn by hand. If either proof is
-missing — the reconciliation against the snapshot with its readback, or the owner's disposition of
-what remains — pull is not retired. No existing push caller changes.
+**No pull source is retired with work undone.** Only after explicit Q-P authorization is a pull
+source retired, and each affected source ref is held at its agreed recorded SHA before the final
+reconciliation. Before the pull writer is switched off — before the retiring change below merges —
+an immutable final snapshot is agreed for every pull source: the full SHA of each source's branch
+head, recorded on the retiring change. The pull writer is left running until each source is
+reconciled to its snapshot, and that is verified, not assumed. And the snapshot is held, not only
+read: from before that reconciliation until the pull writer is off and the retirement read back,
+each source's branch accepts no push — a branch protection rule that refuses pushes, set and read
+back on each source's repository, lifted only after the retiring release's readback — so a scheduled
+run that starts before the release, or is still running when the trigger is removed, can apply
+nothing but the verified head. A repository whose branch cannot be locked keeps its pull sync: that
+source is not retired. The scheduler's run does at most fifty units of work per source
+(`src/store/sync.ts:25`, `:21`); a run that stops at the cap saves a cursor and resumes from it at
+the next tick (`src/sync/reconcile.ts:313-314`, `:380`, `:297-298`), and one that reaches the end of
+the tree clears the cursor and records the head (`src/store/sync.ts:233-235`). Those two rows are
+supporting evidence only: the cursor and the last applied SHA are recorded separately
+(`src/store/sync.ts:85-89,228-236`), a run can stop on a failure, and a source is skipped when the
+shared budget is spent (`src/sync/reconcile.ts:402-417`), so an empty cursor alone says nothing
+about the source's final contents. So for each source the operator requires all three. First, no
+pending cursor and a last applied SHA equal to the snapshot's, read from the database itself because
+no route lists a pull source's cursor: `GET /_strata/admin/sync-sources` returns push sources only
+(`src/store/sync.ts:361-365`), so the read is `wrangler d1 execute <the database> --remote
+--command` with the query `"SELECT id, repo, branch, last_applied_sha, cursor FROM sync_sources
+WHERE branch IS NOT NULL"`. Second, the tree of the snapshot compared with what the pages hold,
+every file of it applied. Third, a readback of each page's expected body and clearance, and of the
+withdrawals: a page the snapshot no longer carries is archived. The cursor and the applied SHA
+support that proof and do not replace it. A source that cannot be brought to its snapshot, because
+its branch moves faster than one run applies, and every page left unapplied or refused, are not read
+as completion: the owner's explicit disposition for each is recorded on the retiring change,
+accepted as it stands or withdrawn by hand. Before the switch-off each source's head is verified
+against its snapshot, and the scheduled work in flight is accounted for and drained: the lock is
+read back, and the three reads follow no sooner than fifteen minutes later — the longest a scheduled
+invocation may run on the Workers Paid plan
+(https://developers.cloudflare.com/workers/platform/limits/, wall time) — so every run that began
+before the lock has ended; on a plan without that limit pull is not retired. The final publication
+and the dispositions are then re-read against the same snapshots, after the old writer has stopped
+and before credential cleanup. Unexpected branch movement, unfinished scheduled work or drift stops
+the retirement and requires a new verified or dispositioned snapshot. If either proof is missing —
+the reconciliation against the snapshot with its readback, or the owner's disposition of what
+remains — or stability and drainage cannot be proved, pull is kept: no existing source moves and no
+new source takes its pages. No existing push caller changes.
 
 **And not onto another source.** A page belongs to the source that created it: a synced file that
 lands on a page another source owns is refused and never overwritten, archived or not
@@ -2424,27 +2425,27 @@ The window is controlled as one merge:
    new test merge commit, disable it again and re-read the baseline at step 3. There is no producer
    independent of that file for `site / site`, which is why the window closes on any other merge.
 3. **Hold, freeze, drain, then record.** The order is §4.4's, because a production job approved
-   before the window, outside `deploy.yml`, could otherwise finish after the capture and leave a
-   stale rollback target. So first the writer hold of §4.1 step 9: the reservation is taken with
-   every authorized approver and account-token writer before any approval is given, and the window's
-   one allowed writer is a single dispatch of step 5 — its run id and attempt recorded when it
-   starts, after the gated file is confirmed on `main` — the release this window exists for, sent
-   afresh after a failure and never re-run; the `production` environment's required reviewers
-   approve no run from here until the checks of step 5 pass, except that one; every other push or
-   dispatch admission is blocked through the reservation; and whoever holds an account token deploys
-   nothing in the same window, with one exception: when the dispatch of step 5 fails its checks, the
-   window ends in the recovery §4.4 path (a) gives, the operator's rollback to the baseline this
-   step records, as a named operator action, and nothing else is deployed by hand. Then
-   `STRATA_DEPLOY_FREEZE` is set. Then the drain of §4.4, by the identity rules of §4.1 step 9:
-   every nonterminal run in the repository, read by the five statuses and judged by its jobs, event,
-   ref and inputs and by the files at its own SHAs — the legacy workflow's runs included, so no
-   separate legacy query is made once the repository-wide inventory is shown to carry the workflow
-   id step 2 recorded, across the revisions of the file the merge edits; disabling does not cancel a
-   run already started, which is why they are drained and not assumed gone; `production`'s
-   deployments to a terminal state, each read by its current status; a run already waiting cancelled
-   or denied first, read through the pending-deployment read; failing closed on anything unreadable
-   or capped. Only when all of it is quiet is the serving baseline captured, with the receipt fields
-   of §4.4. It is the rollback target that a failure after the merge uses.
+before the window, outside `deploy.yml`, could otherwise finish after the capture and leave a stale
+rollback target. So first the writer hold of §4.1 step 9: the reservation is taken with every
+authorized approver and account-token writer before any approval is given, and the window's one
+allowed writer is a single dispatch of step 5 — its run id and attempt recorded when it starts,
+after the gated file is confirmed on `main` — the release this window exists for, sent once and
+never re-run, its failure going only to the one rollback this step names and never to a second
+dispatch; the `production` environment's required reviewers approve no run from here until the
+checks of step 5 pass, except that one; every other push or dispatch admission is blocked through
+the reservation; and whoever holds an account token deploys nothing in the same window, with one
+exception: when the dispatch of step 5 fails its checks, the window ends in the recovery §4.4 path
+(a) gives, the operator's rollback to the baseline this step records, as a named operator action,
+and nothing else is deployed by hand. Then `STRATA_DEPLOY_FREEZE` is set. Then the drain of §4.4, by
+the identity rules of §4.1 step 9: every nonterminal run in the repository, read by the five
+statuses and judged by its jobs, event, ref and inputs and by the files at its own SHAs — the legacy
+workflow's runs included, so no separate legacy query is made once the repository-wide inventory is
+shown to carry the workflow id step 2 recorded, across the revisions of the file the merge edits;
+disabling does not cancel a run already started, which is why they are drained and not assumed gone;
+`production`'s deployments to a terminal state, each read by its current status; a run already
+waiting cancelled or denied first, read through the pending-deployment read; failing closed on
+anything unreadable or capped. Only when all of it is quiet is the serving baseline captured, with
+the receipt fields of §4.4. It is the rollback target that a failure after the merge uses.
 4. **One merge.** Merge only the authorized S3 PR. Read back its exact merge SHA and verify it is
    still `main` and carries the caller; authorize no different SHA. If the head changes, stop; do
    not deploy a successor against the S3 baseline.
@@ -2569,6 +2570,11 @@ operator asks for a new decision. §11 carries this question with its default.
    revert**, with every other merge held, the review requirement retained, and both checks restored
    before the forward-fix merge? Default: no standing waiver — leave Deploy disabled and ask at the
    event if this has not been explicitly approved (§10).
+10. **Q-R.** The publication residual of §1: a request a sync job has already sent can republish an
+    older body or clearance, or archive pages a newer run added, until a later current-head sync,
+    and no fence exists for it. Accept it for the first production source, or leave that source off?
+    Default: accept — the first publication is verified by §5 item 10, and an operator re-runs a
+    failed or cancelled sync — until the separate change §1 names fences it.
 
 The editor (§8) and the landing mockup (§1, S5) are the owner's too; each has its own lane.
 
@@ -2645,8 +2651,12 @@ settles both.
   must refuse. S3 does not merge until all of it is recorded in its pull request (§3): missing or
   ambiguous evidence blocks S3, and a probe that cannot be dispatched, or that ends in any other
   state, stops it. No temporary production caller is added for any of it, and no existing source
-  takes this pin (§1). Lint waives only the exact unsupported `queue` diagnostic; GitHub must
-  validate unchanged YAML.
+  takes this pin (§1). Legacy direct dispatch is proved too, with unchanged inputs and dummy values,
+  at the exact candidate, beside the reusable omitted-input arm. In the disposable opted-in
+  negatives the other controls are left permissive enough to reach the publishing job; the explicit
+  head-gate refusal and no receiver request are required, and the positive current-head call is
+  proved as well. Missing evidence blocks the rollout at the stated gate. Lint waives only the exact
+  unsupported `queue` diagnostic; GitHub must validate unchanged YAML.
 
 ### 12.2 Named gates
 
