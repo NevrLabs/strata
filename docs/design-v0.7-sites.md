@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8ak, answer the automated reviewer's passes on `8ca8f6f`
-through `e5345d1`.
+TypeScript. The fix rounds after it, 8b to 8al, answer the automated reviewer's passes on `8ca8f6f`
+through `9a84cf3`.
 
 ## 0. Where each decision comes from
 
@@ -305,19 +305,24 @@ both, and draining only orders jobs: it does not make the verified job the last 
 existing source is moved in five steps, each recorded before the next. A new source needs none of
 them; its first sync of step 9 is the publishing call.
 
-- **Disable the old caller before anything else.** `gh workflow disable sync.yml -R <the source's
+- - **Disable the old caller before anything else.** `gh workflow disable sync.yml -R <the source's
   repository>`, read back as `disabled_manually`: a disabled workflow is triggered by nothing, and
   none of its runs can be re-run while it is disabled
   (https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows).
-  This comes before any drain, and the temporary caller's dispatch of §12.1 comes after the drain.
+  This comes before any drain, and the temporary caller's dispatch of §12.1 comes after the drain. A
+  move is one operator's: the pull request that adds the temporary caller (§12.1) is its record, it
+  names the operator before this step, each step is written on it as it completes, and only that
+  operator issues the disable, the `DELETE` or the `POST` for that source until the pull request
+  records the move finished or abandoned. A takeover is recorded there first, before whoever takes
+  it over touches anything.
 - **Drain.** No run of that workflow is in a nonterminal state, read across its revisions as §4.4
   reads a workflow file; disabling does not cancel a run already started, and a run in flight
   already holds the old token. One that is waiting is cancelled, not waited for. Only then does the
   temporary caller of §12.1 publish once and read back: a legacy run started before the disable can
   still hold the old token and publish later, so the verified publication must follow the drain, not
   precede it, or it would not be the last write before the token changes.
-- **Revoke and re-issue.** `DELETE /_strata/admin/sync-sources/<id>`, then the `POST` of step 9 with
-  the same name and prefix, which keeps the id and answers `rotated`
+- - **Revoke and re-issue.** `DELETE /_strata/admin/sync-sources/<id>`, then the `POST` of step 9
+  with the same name and prefix, which keeps the id and answers `rotated`
   (`src/plugin/routes/sync-sources.ts:49-55`, `:65-69`). The new value is installed with `gh secret
   set STRATA_SYNC_TOKEN --env sync -R <the source's repository>` before anything reads it. Until the
   next step nothing can publish for the source and its pages stay as they were. A move interrupted
@@ -328,11 +333,15 @@ them; its first sync of step 9 is the publishing call.
   caller stays disabled, the inaccessible replacement is revoked with the same `DELETE`, and the
   `POST` is made again. A `DELETE` that answers 404 is ambiguous, since an already-revoked source
   and a wrong operator token both answer it, so the state is read by the `POST` that follows:
-  `rotated` says the revocation held and the move goes on; 409 says the source is still live, and
-  the `DELETE` is repeated; 404 says the operator token is wrong, and nothing has changed
-  (`src/plugin/routes/sync-sources.ts:21`, `:40-58`, `:65-69`). The new value is installed, and the
-  move returns to the fourth step, the pin change, as if nothing had happened. It is not complete
-  until the fifth step's proof, whatever was recorded before.
+  `rotated` says the revocation held and the move goes on; 404 says the operator token is wrong, and
+  nothing has changed; 409 says the source is still live, which a 409 cannot explain, since it
+  answers alike for a token nobody can read and for one another operator has issued and installed,
+  and the server revokes by the source's id, not by the token meant. So the record decides: if the
+  pull request still names this operator, the revocation did not happen and the `DELETE` is
+  repeated; if it shows a takeover, the operator stops, because a token someone else installed is
+  not theirs to revoke (`src/plugin/routes/sync-sources.ts:21`, `:40-58`, `:65-69`). The new value
+  is installed, and the move returns to the fourth step, the pin change, as if nothing had happened.
+  It is not complete until the fifth step's proof, whatever was recorded before.
 - **Change the pin.** The workflow is enabled again, `gh workflow enable sync.yml -R <the source's
   repository>`, and then the pull request of §12.1 merges; the merge's own push is what runs the
   real caller. Between the two a re-run of the old pin can start, and fails at the server, because
