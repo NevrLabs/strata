@@ -361,6 +361,15 @@ inventory no longer lists is withdrawn by hand where the rerun does not archive 
 acceptance of this residual is recorded before the first production source is created, or that
 source is left off (§5 step 9, §11 Q-R).
 
+**An empty inventory is a withdrawal, not a sync.** The source is created without `allow_empty`, so
+it refuses an empty tree: the client's finish request carries an empty paths list and is answered
+`400` (`src/plugin/routes/push.ts:205-209`), the client reports the failure and exits non-zero
+(`scripts/strata-sync.mjs:6,130-141`), and no finish proof exists. So when the last Markdown file is
+removed, the rerun rule above does not apply and nothing is forced through: the operator withdraws
+the pages by hand, each archived page recorded against the inventory, and that record is the
+acceptance — there is no finish line to read. The source keeps `allow_empty` unset; an empty first
+inventory is refused the same way before any source is created.
+
 A new source opts in and needs nothing more. Its token is installed in a `main`-restricted
 environment whose rule is read back first, its caller passes `main-head-only: true` beside
 `environment: sync` (both §5 step 9), and its first sync, made from `main`'s head, is proved against
@@ -1646,51 +1655,56 @@ by §4.4.
     thing: it is the writer hold of §4.1 step 9, taken before any read and by its one wording — the
     reservation with every authorized approver and every capable writer — dashboard and OAuth
     operators included — the other waiting writers denied or cancelled, and the drain — and kept
-    until the rollback's verification ends. The window
-    allows three writers and no others, each recorded when it is admitted: the release's own
-    dispatch, its named job by run id and attempt, which was started before the freeze was set and
-    waits for the environment's approval while the window is taken, and is approved only after the
-    baseline is recorded — a dispatch that has already passed that approval, or whose deploy has
-    started, is not one this capture can protect: its rollback target is the serving version its own
-    step 9 recorded before its first write, the operator's read must equal that id, and a difference
-    stops the window; path (b)'s reviewed revert, as one fresh dispatch of the verified head after
-    only the freeze is lifted for it, its run, job and attempt recorded and checked before the
-    approval; and path (a)'s rollback, the named operator action. Every other push or dispatch
-    admission is blocked through the reservation. No capable writer deploys anything in it except
-    that one recorded-baseline rollback, and no other run or person writes. The operator
-    then makes the hold's drain, the one census of §4.1 step 9, by its reads and its classification,
-    for the site's own repository and environment: every nonterminal run in the repository, whatever
-    its file and revision — the legacy workflow's id carried across the revisions of its file — and
-    every `production` deployment, each read by its current status and not its history. A run
-    already waiting for approval would never empty that census while the hold stands, since no
-    reviewer may approve it, so each one is cancelled first, `gh run cancel <run id> -R <site
-    repo>`, or its deployment review rejected; a deployment of `production` waiting for approval,
-    read through the pending-deployment read, is treated the same. Only when all of it is quiet is
-    the baseline recorded, and only then is the recorded dispatch approved — the baseline first, the
-    dispatch second — and the same census comes before path (a), so that no writer is approved or in
-    flight between a drain and the capture, because a separately approved production job could
-    otherwise replace the recorded baseline or supersede the restored version after its readback.
+    until the rollback's verification ends. The window allows three writers and no others, each
+    recorded when it is admitted: the release's own dispatch, its named job by run id and attempt,
+    which was started before the freeze was set and waits for the environment's approval while the
+    window is taken: it is exempt from the drain below and stays unapproved until the baseline is
+    recorded, and it has not passed the gate — the gate reads the freeze after the approval — so
+    once the baseline is recorded the freeze is lifted for that one recorded run id and attempt
+    before its approval is given, as path (b) does for its revert, while the hold stays; and a
+    dispatch that has already passed that approval, or whose deploy has started, is not one this
+    capture can protect: its rollback target is the serving version its own step 9 recorded before
+    its first write, the operator's read must equal that id, and a difference stops the window; path
+    (b)'s reviewed revert, as one fresh dispatch of the verified head after only the freeze is
+    lifted for it, its run, job and attempt recorded and checked before the approval; and path (a)'s
+    rollback, the named operator action. Every other push or dispatch admission is blocked through
+    the reservation. No capable writer deploys anything in it except that one recorded-baseline
+    rollback, and no other run or person writes. The operator then makes the hold's drain, the one
+    census of §4.1 step 9, by its reads and its classification, for the site's own repository and
+    environment: every nonterminal run in the repository, whatever its file and revision — the
+    legacy workflow's id carried across the revisions of its file — and every `production`
+    deployment, each read by its current status and not its history. A run already waiting for
+    approval — other than the recorded dispatch, whose pending deployment is exempt with it — would
+    never empty that census while the hold stands, since no reviewer may approve it, so each one is
+    cancelled first, `gh run cancel <run id> -R <site repo>`, or its deployment review rejected; a
+    deployment of `production` waiting for approval, read through the pending-deployment read, is
+    treated the same. Only when all of it is quiet is the baseline recorded, and only then is the
+    freeze lifted for the recorded dispatch and its approval given — the baseline first, the lifted
+    freeze second, the approval third — and the same census comes before path (a), so that no writer
+    is approved or in flight between a drain and the capture, because a separately approved
+    production job could otherwise replace the recorded baseline or supersede the restored version
+    after its readback.
 - **Recovery path (a): an operator's version rollback.** `wrangler rollback <version-id> --name
   <worker> --config <config> --message "…"`, with the account in `CLOUDFLARE_ACCOUNT_ID`, run from
   the site's directory by a person, outside the workflow, as the named operator action of the writer
-  hold's window — the one account-token write it allows — using the version id recorded as the
-  baseline before the deploy — the operator's capture of the paragraph above, or, where no window
-  was taken, the serving version id the run's own step 9 recorded before its first write — never an
-  id taken from the receipt of the release being rolled back, whose step 11 names the version that
-  release deployed, and the same target when that release has no receipt because its run ended
-  before step 11; and only after the ledger and data check of step 9 (F): a rollback restores code,
-  and the older code must be able to read and write the ledger as it stands. The target must also be
-  of the site's current mode and path: a version from before a completed public-only transition
-  signs in with bindings that no longer exist, and a version from before a completed pull retirement
-  expects the cron and the App secrets that retirement removed, so neither is one (§5, §10) — even
-  if Cloudflare accepts the switch. Returning to pull is a reviewed restoration, not a rollback: a
-  change that re-establishes the trigger and the credentials, merges through the gate, and whose
-  first pull run is verified. The receipt's separate operator record is then annotated with the
-  rollback and its own readback. Never the form without an id: Wrangler then skips the current
-  deployment and takes the newest older deployment with a version at 100 percent (`wrangler@4.172.1
-  wrangler/src/versions/rollback/index.ts:170-196`), which can be a secret-only deployment or
-  another intervening one rather than the recorded baseline. Never a historical id from a document
-  as the default target.
+  hold's window — the one write it allows with an account credential — using the version id recorded
+  as the baseline before the deploy — the operator's capture of the paragraph above, or, where no
+  window was taken, the serving version id the run's own step 9 recorded before its first write —
+  never an id taken from the receipt of the release being rolled back, whose step 11 names the
+  version that release deployed, and the same target when that release has no receipt because its
+  run ended before step 11; and only after the ledger and data check of step 9 (F): a rollback
+  restores code, and the older code must be able to read and write the ledger as it stands. The
+  target must also be of the site's current mode and path: a version from before a completed
+  public-only transition signs in with bindings that no longer exist, and a version from before a
+  completed pull retirement expects the cron and the App secrets that retirement removed, so neither
+  is one (§5, §10) — even if Cloudflare accepts the switch. Returning to pull is a reviewed
+  restoration, not a rollback: a change that re-establishes the trigger and the credentials, merges
+  through the gate, and whose first pull run is verified. The receipt's separate operator record is
+  then annotated with the rollback and its own readback. Never the form without an id: Wrangler then
+  skips the current deployment and takes the newest older deployment with a version at 100 percent
+  (`wrangler@4.172.1 wrangler/src/versions/rollback/index.ts:170-196`), which can be a secret-only
+  deployment or another intervening one rather than the recorded baseline. Never a historical id
+  from a document as the default target.
 - **Recovery path (b): a reviewed revert pull request**, merged through the same gate. There is no
   other path: the called workflow has no input that selects a commit, a dispatch takes the tip of
   the ref it selects, a re-run keeps its original commit and inputs, and a re-run is therefore never
@@ -1975,22 +1989,23 @@ that the exact source key — this name with this `path_prefix` — is unused on
 revoked or live, since a revoked one is rotated rather than created
 (`src/store/sync.ts:305-331,357`); the branch and repository rules the source depends on (§4.1 step
 2, and the rule of the Content paragraph below); that no repository or organisation secret of either
-name exists as a fallback (below); and the owner-approved inventory, which the tree is compared
-with before the commit merges (below). The approved inventory is never a substitute for the
-checkout-bound selection item 10 measures. Q-R (§11) recommends acceptance and requires an explicit
-recorded answer before this first production source `POST`; a refusal or no answer leaves the source
-off. To the first request only the fresh-source answer is accepted:
-`201`, which the route returns for a new source; `200` is a rotation of a revoked one and `409` a
-live conflict (`src/plugin/routes/sync-sources.ts:40-55`), and either, any other status or an
-ambiguous response stops here — the status is read, never piped on. A `201` whose answer was lost is
-a state of its own: the source exists and is live, and its token reached nobody, so installation
-stops here and the source is recovered under one record — the recorded fresh attempt, the exact key
-and the operator who made it. It is not repeated in the hope of a `201` — the repeat answers `409` —
-and no replacement is installed over it. On the same target, the new live row is uniquely attributed
-to that recorded attempt before any revoke: the exact key, its stable id and the creation evidence,
-read under that one authorized operator; a `409`, a list entry alone or any inference from the
-status is no attribution of identity or permission. If attribution, authorization or the unused,
-uninstalled state cannot be verified, stop without revoking.
+name exists as a fallback (below); and the owner-approved inventory — never empty, since the source
+refuses an empty tree (§1) — which the tree is compared with before the commit merges (below). The
+approved inventory is never a substitute for the checkout-bound selection item 10 measures. Q-R
+(§11) recommends acceptance and requires an explicit recorded answer before this first production
+source `POST`; a refusal or no answer leaves the source off. To the first request only the
+fresh-source answer is accepted: `201`, which the route returns for a new source; `200` is a
+rotation of a revoked one and `409` a live conflict (`src/plugin/routes/sync-sources.ts:40-55`), and
+either, any other status or an ambiguous response stops here — the status is read, never piped on. A
+`201` whose answer was lost is a state of its own: the source exists and is live, and its token
+reached nobody, so installation stops here and the source is recovered under one record — the
+recorded fresh attempt, the exact key and the operator who made it. It is not repeated in the hope
+of a `201` — the repeat answers `409` — and no replacement is installed over it. On the same target,
+the new live row is uniquely attributed to that recorded attempt before any revoke: the exact key,
+its stable id and the creation evidence, read under that one authorized operator; a `409`, a list
+entry alone or any inference from the status is no attribution of identity or permission. If
+attribution, authorization or the unused, uninstalled state cannot be verified, stop without
+revoking.
 
 The list is read, `GET /_strata/admin/sync-sources`, which shows every push source and whether it is
 revoked (`src/store/sync.ts:361-365`); revoke only that id with `DELETE
@@ -2039,31 +2054,30 @@ before the first production source `POST`, as step 9 requires. A file with no `l
 at the top level, so the approval is over the list and not over whatever the directory happens to
 contain. Warden is not in the list.
 
-10. **Sync acceptance.** The client prints one line per chunk —
-    `strata-sync: <n> files: <a> applied, <u> unchanged, <c> conflicts, <e> errors`
-    (`scripts/strata-sync.mjs:102-103`) — and one per finish round (`:138`), and it collects
-    `**/*.md` under the directory itself, skipping dot entries (`:37-44`). There is no overall
-    N-file line, no path list in its log, and a count is not the proof. So the acceptance
-    reconstructs, for the exact checkout the run executed, the path list the client selects — the
-    sorted list it builds (`:46-53`) — from the executed checkout, or from a separate selection
-    record measured on that checkout and bound to it; the approved inventory is never a substitute
-    for that measurement. It compares the two lists path for path and keeps the totals, the
-    current-head and authorized-reader checks below. It requires the total sent, summed over
-    the chunk lines, to equal that list's length; for every chunk, `applied + unchanged = sent`,
-    with zero conflicts and zero errors; and the finish rounds accounted across all of them: the
-    archived count of each round is summed, and must be 0 on the first sync, with
-    `finish: 0 archived, 0 remaining` on the last. Conflicts do not fail the client (`:105`), which
-    is why they are read from its lines and never from its exit status. An identical rerun may
-    report `unchanged` instead of `applied` and must still end at 0 conflicts, 0 errors and 0
-    archived. The run's SHA is then read against the current head of `main` once more, here at
-    acceptance and not only in the job's own admission. That is the proof of the first publication,
-    stated as what it is: the run of the current head accepted the expected inventory with no
-    reported conflicts or errors and finished. The required readback is a named sample: the record
-    names the pages read, and an authorized reader verifies each one's rendered body and clearance —
-    the rendered body against the body the inventory expects, never rendered HTML against the
-    Markdown byte for byte — with the lower-clearance negative of the next paragraph where the
-    page's clearance matters. It is called full only after the per-path checks of that paragraph
-    have been made for every page of the inventory.
+10. **Sync acceptance.** The client prints one line per chunk — `strata-sync: <n> files: <a>
+applied, <u> unchanged, <c> conflicts, <e> errors` (`scripts/strata-sync.mjs:102-103`) — and one per
+finish round (`:138`), and it collects `**/*.md` under the directory itself, skipping dot entries
+(`:37-44`). There is no overall N-file line, no path list in its log, and a count is not the proof.
+So the acceptance reconstructs, for the exact checkout the run executed, the path list the client
+selects — the sorted list it builds (`:46-53`) — from the executed checkout, or from a separate
+selection record measured on that checkout and bound to it; the approved inventory is never a
+substitute for that measurement. An empty list is not a sync but a withdrawal (§1): it has no finish
+line, and its acceptance is the operator's record of the pages withdrawn. It compares the two lists
+path for path and keeps the totals, the current-head and authorized-reader checks below. It requires
+the total sent, summed over the chunk lines, to equal that list's length; for every chunk, `applied
++ unchanged = sent`, with zero conflicts and zero errors; and the finish rounds accounted across all
+of them: the archived count of each round is summed, and must be 0 on the first sync, with `finish:
+0 archived, 0 remaining` on the last. Conflicts do not fail the client (`:105`), which is why they
+are read from its lines and never from its exit status. An identical rerun may report `unchanged`
+instead of `applied` and must still end at 0 conflicts, 0 errors and 0 archived. The run's SHA is
+then read against the current head of `main` once more, here at acceptance and not only in the job's
+own admission. That is the proof of the first publication, stated as what it is: the run of the
+current head accepted the expected inventory with no reported conflicts or errors and finished. The
+required readback is a named sample: the record names the pages read, and an authorized reader
+verifies each one's rendered body and clearance — the rendered body against the body the inventory
+expects, never rendered HTML against the Markdown byte for byte — with the lower-clearance negative
+of the next paragraph where the page's clearance matters. It is called full only after the per-path
+checks of that paragraph have been made for every page of the inventory.
 
     Then each page is fetched at the path the sync derives, not at the file's name:
     `strata/index.md` → `/docs/strata`, `strata/guide/intro.md` → `/docs/strata/guide/intro`, with
@@ -2573,12 +2587,12 @@ After the merge: the deploy log shows "No migrations to apply", the custom domai
 deployment id; routes, cron trigger, domain, headers and auth are read back in §4.3's order; and a
 real sign-in. Failure modes: CI green but the deploy reads the wrong directory, a secret not passed
 by the new caller, or the pull secrets dropped. Recovery is §4.4 path (a), to the version recorded
-before the merge, the one account-token deploy the window of step 3 allows, and it ends at that
-rollback's verification — §4.3's readback of the restored version, its cron, route, domain, headers
-and a real sign-in — not at the rollback command; at the time of writing the last recorded `main`
-deploy is run 48420863744, `Current Version ID: 8a4fb317-ad41-4cce-bb8b-73d35a067aa5`, which is a
-receipt for that run and not the target. The database needs nothing, because S3 ships no migration
-and applies none.
+before the merge, the one deploy with an account credential that the window of step 3 allows, and it
+ends at that rollback's verification — §4.3's readback of the restored version, its cron, route,
+domain, headers and a real sign-in — not at the rollback command; at the time of writing the last
+recorded `main` deploy is run 48420863744, `Current Version ID:
+8a4fb317-ad41-4cce-bb8b-73d35a067aa5`, which is a receipt for that run and not the target. The
+database needs nothing, because S3 ships no migration and applies none.
 
 **The one exception, and only the owner can grant it.** Restore the recorded compatible Worker first
 and keep production Deploy disabled and the other `main` merges held. If and only if the owner
