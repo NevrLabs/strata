@@ -222,10 +222,8 @@ jobs:
       OPERATOR_TOKEN: ${{ secrets.OPERATOR_TOKEN }}
       OIDC_CLIENT_SECRET: ${{ secrets.OIDC_CLIENT_SECRET }}   # the signed-in branch (§5.1)
       SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
-      # every mapped value is this repository's `production` environment secret, which the
-      # called job resolves through its environment (§4.1); on the deploy arm a name resolves
-      # from that environment whether or not the caller maps it, and arrives empty only where
-      # no environment holds it, as on the pull-request arm
+      # Pass each name. The called job resolves its environment value; omitted optional
+      # mappings supply no value. No repo/org fallback may exist.
   site-checks:                # pull requests only: the product's own gates, run in this site (§5.1)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -641,30 +639,39 @@ The `environment` is the caller repository's, and only `production` is protected
 `main`, a required approval with self-review prevented (§5 step 7), no admin bypass. It holds the
 deploy credentials and the Worker secrets as environment secrets. GitHub resolves an environment
 secret only for a job that references the environment, and the caller's own job cannot set one, so
-the caller maps the secret names into `workflow_call` and the callee's job supplies the environment
+the caller maps each secret name into `workflow_call` and the callee's job supplies the environment
 the values resolve from
 (https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows, environment secrets
-in a reusable workflow). `pull-request` holds none, and no repository or organisation secret of a
-mapped name may exist: on the pull-request arm the called job's environment has none, so a
-same-named repository or organisation secret is what the caller's `${{ secrets.NAME }}` resolves and
-the job receives (same page: precedence belongs to the job that sets the environment). This is §11
-Q-B's default; if the owner instead designates every workflow author a production operator, the
-security claim changes with the storage, not only the storage. The environment does not bind its
-secrets to this workflow: any job on `main` that names `production` and receives the approval can
-read them, with none of the pin, freeze, migration or binding checks of this gate; a
-credential-retirement hold therefore has to cover them all (§5), not this workflow's freeze alone.
-Workflow identity is therefore the reviewers' to enforce, and this design says so rather than
-implying a control GitHub does not offer: a change under `.github/workflows/` that adds or edits a
-job naming `production` is a deploy change and is reviewed as one, and the repository's ruleset
-requires the Code Owners' review for that path and for what else runs on the runner with the
-Cloudflare token: `scripts/deploy-preflight.mjs` on the wiki's own deploy (§4.1 step 7),
-`package.json` and `pnpm-lock.yaml`, which select the Wrangler the steps call — a script-only change
-can alter credential handling or a binding check as surely as a new job can. An administrator's read
-again, named beside the bypass-list read in step 2. The token's least privilege (U6) bounds what
-such a change could do; it does not make that change this workflow. The code that is deployed
-receives the Worker secrets at run time whatever the path rule says; it is trusted by the review
-every change to `main` receives, as all deployed code is. Cloudflare bootstrap credentials stay
-separate (§5 step 2).
+in a reusable workflow). The mapping's contract is the caller comment's of §1, in full: pass each
+name, `X: ${{ secrets.X }}`, which a caller may do for a name that exists only as the called
+environment's secret; the called job, which sets the environment, receives that environment's value,
+and an environment secret takes precedence over a repository or organisation secret of the same
+name; an optional mapping the caller omits supplies no value and the run shows no error for it, so
+it is step 7's preflight, not the mapping, that fails a deploy lacking a value it needs; and no
+repository or organisation secret of a mapped name may exist, because `pull-request` holds none, and
+where the called job's environment has none — that arm — a same-named repository or organisation
+secret is what the caller's `${{ secrets.NAME }}` passes and the job receives. A calling job cannot
+itself select or read an environment's value. This is §11 Q-B's default; if the owner instead
+designates every workflow author a production operator, the security claim changes with the storage,
+not only the storage. The environment does not bind its secrets to this workflow: any job on `main`
+that names `production` and receives the approval can read them, with none of the pin, freeze,
+migration or binding checks of this gate; a credential-retirement hold therefore has to cover them
+all (§5), not this workflow's freeze alone. Workflow identity is therefore the reviewers' to
+enforce, and this design says so rather than implying a control GitHub does not offer: a change
+under `.github/workflows/` that adds or edits a job naming `production` is a deploy change and is
+reviewed as one, and the repository's ruleset requires the Code Owners' review for that path and for
+everything else that executes or selects tooling under the Cloudflare token, as §5 step 4 lists it
+before any credential is installed: `scripts/deploy-preflight.mjs` and `scripts/check-site.mjs` with
+the modules they import, the selected workspace and site manifests (`package.json`,
+`pnpm-workspace.yaml`, `sites/*/package.json`), the tool configuration (`astro.config.mjs`,
+`eslint.config.mjs`, `eslint.k1.mjs`) and the lockfiles (`pnpm-lock.yaml`,
+`sites/*/pnpm-lock.yaml`), which select the Wrangler and the adapter the steps call — a script-only
+change can alter credential handling or a binding check as surely as a new job can, and so can a
+lockfile. An administrator's read again, named beside the bypass-list read in step 2. The token's
+least privilege (U6) bounds what such a change could do; it does not make that change this workflow.
+The code that is deployed receives the Worker secrets at run time whatever the path rule says; it is
+trusted by the review every change to `main` receives, as all deployed code is. Cloudflare bootstrap
+credentials stay separate (§5 step 2).
 
 **One job, and what that does not buy.** The build (steps 3–6) and the steps that hold the
 production credentials (7–11) run on one runner. Step-local secret scope keeps a value out of a
@@ -681,9 +688,10 @@ Steps, in order:
    `fetch-depth: 1`, at the repository root, checking out the exact `github.sha`. Nothing else runs
    before it: the gate needs the tree, and `git ls-files` needs a checkout. Step inputs and `env`
    carry contexts — `site` as `SITE`, `strata-commit` as `STRATA_COMMIT`, `github.sha`,
-   `github.repository` — into the commands; no context is interpolated into shell source. Every step
-   that calls GitHub sets `GH_TOKEN: ${{ github.token }}` explicitly, step 9's commit and contents
-   reads included; the build, Worker and Cloudflare steps never carry it.
+   `github.repository` — into the commands; no context is interpolated into shell source. Step 2 and
+   only the GitHub reads in step 9 set `GH_TOKEN: ${{ github.token }}`; build and Cloudflare
+   commands do not. The private-repo path authenticates its `git fetch` and head read without
+   persisting a credential.
 
 2. **Gate — no production secret in scope, no Cloudflare mutation.** At the runner root, with only
    `inputs`, `github`, `vars` and the run's own `GITHUB_TOKEN` (never a Cloudflare value):
@@ -779,15 +787,16 @@ Steps, in order:
 
 4. **Pin check and the importer.** If `job.workflow_repository` is not `github.repository` (another
    repository's caller): `job.workflow_sha` must equal `strata-commit`, and the frozen lockfile's
-   resolution of `@nevrlabs/strata` must name that same full commit — in its hosted tarball URL
-   or in `resolution.commit` (U9) — or the job fails, also when the entry or the field is
-   missing. If it is the caller's own repository (the wiki): `job.workflow_sha` and
-   `strata-commit` must both equal `github.sha`, and the importer's specifier must be
-   `workspace:*`; that specifier is not a resolved version, so the proof is the commit identity
-   of the run itself. Read the actual site importer in the frozen lockfile, not a string
-   somewhere in YAML: a Git install needs the expected repository and the full commit, and the
-   workspace install needs the resolved `link:` to this checkout root as well as `workspace:*`.
-   Then set `STRATA_SHA` from the verified full commit on both arms.
+   resolution of `@nevrlabs/strata` must name that same full commit — in its hosted tarball URL or
+   in `resolution.commit` (U9) — or the job fails, also when the entry or the field is missing. If
+   it is the caller's own repository (the wiki): `job.workflow_sha` and `strata-commit` must both
+   equal `github.sha`, and the importer's specifier must be `workspace:*`; that specifier is not a
+   resolved version, so the proof is the commit identity of the run itself. Read the actual site
+   importer in the frozen lockfile, not a string somewhere in YAML: a Git install needs the expected
+   repository and the full commit, and the workspace install needs the resolved `link:` to this
+   checkout root as well as `workspace:*`. Then set `STRATA_SHA` from the verified full commit on
+   both arms; it exists only from here on, and the steps before this one read the input
+   `strata-commit`, which is not yet verified — `STRATA_SHA` is not the pre-install input.
 
 5. **Types, check, build.** `pnpm exec wrangler types`,
    `pnpm exec astro sync && pnpm exec astro check`, `pnpm exec astro build` — all with the site's
@@ -807,9 +816,12 @@ Steps, in order:
    scope before this point and why the deploy arm exists only behind step 2's gate.
 
 7. **Preflight and config parity, before any remote work.** Only on the deploy arm, and on the
-   pull-request arm in `--plan` mode. This step's `env` holds exactly the six Worker/App names
-   and the two Cloudflare names; nothing else. It runs the packaged preflight from the selected
-   site, including its workspace link, resolving Wrangler from that site's pinned installation:
+   pull-request arm in `--plan` mode. This step's `env` holds exactly the six Worker/App names and
+   the two Cloudflare names; nothing else. A value the environment retains for a name the candidate
+   does not take is therefore present in this step's environment; the preflight evaluates only the
+   names the candidate takes, and that — present, used by nothing — is what "not read" means
+   throughout this section. It runs the packaged preflight from the selected site, including its
+   workspace link, resolving Wrangler from that site's pinned installation:
    `node node_modules/@nevrlabs/strata/scripts/deploy-preflight.mjs`, a file shipped in the
    package's `files` (§2.4) and never copied into a site. For the wiki, whose package is the
    checkout's root, the same file is `scripts/deploy-preflight.mjs`. It:
@@ -847,24 +859,32 @@ Steps, in order:
      none, and the file never holds any other count. A value the environment retains for a name the
      candidate does not take is not counted.
    - names exactly the applicable Worker secrets for the file, omitting absent keys and never
-     emitting an empty or undefined value. `--plan` verifies every predicate that needs no
-     value, including that the emitted asset and entry files exist, and prints only the names
-     it checked; on the deploy arm, without the flag, the same run adds the value and account
-     predicates and fails before any Cloudflare write.
+     emitting an empty or undefined value. `--plan` verifies every predicate that needs no value,
+     including that the emitted asset and entry files exist, and prints only the names it checked;
+     on the deploy arm, without the flag, the same run adds the value and account predicates and
+     fails before any Cloudflare write. The value predicates — the App trio's and the sign-in
+     pair's, the session secret's length included — are tested in the canary of §5.1 against
+     populated environments on a disposable site, in both modes; a secret-free `--plan` run, a lint
+     or a pull request exercises the name predicates alone and is never cited as their proof.
    - Steps 9–11 use this same account, name and config.
 
 8. **Secrets file.** Under `umask 077`, Node writes `$RUNNER_TEMP/secrets.json` with
    `JSON.stringify` from the step's `env` (no shell interpolation of a value), with exact target
-   names: `OPERATOR_TOKEN`, and, when the sign-in pair is set, `OIDC_CLIENT_SECRET` and
-   `SESSION_SECRET`; and, when the App trio is set, `STRATA_GH_APP_ID` → `GITHUB_APP_ID`,
-   `STRATA_GH_APP_PRIVATE_KEY` → `GITHUB_APP_PRIVATE_KEY`, `STRATA_GH_INSTALLATION_ID` →
-   `GITHUB_INSTALLATION_ID` (the mapping of `deploy.yml:83-85`). Names not applicable are omitted
-   from the file, never written empty. Applicable is what step 7 named for this candidate: the names
-   its `secrets.required` lists, and the App trio of a pull site. A value the environment holds for
-   a name the candidate does not take — the sign-in pair on a site's first public-only release, for
-   instance — is neither read nor written, and stays where the serving version uses it. Which names
-   the environment holds is not which names the candidate takes. GitHub refuses repository secret
-   names that start with `GITHUB_` (https://docs.github.com/en/actions/reference/security/secrets,
+   names, and with what the candidate takes and nothing else — the list step 7 named, never which
+   names the environment happens to hold: `OPERATOR_TOKEN`, and, when the candidate takes the
+   sign-in pair, `OIDC_CLIENT_SECRET` and `SESSION_SECRET`; and, when it takes the App trio,
+   `STRATA_GH_APP_ID` → `GITHUB_APP_ID`, `STRATA_GH_APP_PRIVATE_KEY` → `GITHUB_APP_PRIVATE_KEY`,
+   `STRATA_GH_INSTALLATION_ID` → `GITHUB_INSTALLATION_ID` (the mapping of `deploy.yml:83-85`). A
+   value set in the environment for a name the candidate does not take does not put that name in the
+   file: retention of an existing value is allowed even while the value is present, and the file
+   never carries it. Names not applicable are omitted from the file, never written empty. Applicable
+   is what step 7 named for this candidate: the names its `secrets.required` lists, and the App trio
+   of a pull site. This step's `env` holds the six Worker/App names, so a value the environment
+   retains for a name the candidate does not take — the sign-in pair on a site's first public-only
+   release, for instance — is present in the step's environment; the step does not use it and does
+   not write it to the file, and it stays where the serving version uses it. Which names the
+   environment holds is not which names the candidate takes. GitHub refuses repository secret names
+   that start with `GITHUB_` (https://docs.github.com/en/actions/reference/security/secrets,
    naming); `scripts/guards.mjs:82-84` explains our own mapping and `:85-91` checks it, which is not
    the authority for the rule.
 
@@ -1245,14 +1265,20 @@ Steps, in order:
 
 12. `if: always()`: delete `$RUNNER_TEMP/secrets.json`.
 
-**What carries a secret, step by step.** Steps 1–6 carry none: the gate uses the run's own
-`GITHUB_TOKEN` for the rules and identity reads and an anonymous `git ls-remote` for the head, and
-the pull-request arm's `--plan` run holds no Cloudflare value. Step 7 carries the six Worker/App
-names and the two Cloudflare names, because it checks exactly those. Step 8 carries the six
-Worker/App names and neither Cloudflare name — it never calls the API. Step 9 carries the two
-Cloudflare names and no Worker secret. Step 10 carries the two Cloudflare names and reads the
-secrets file from disk; the Worker secrets travel in the uploaded version, not in the step's
-environment. Step 11 carries the two Cloudflare names. Step 12 carries nothing.
+**What carries a secret, step by step.** Steps 1–6 carry no Cloudflare value and no Worker secret:
+the gate uses the run's own `GITHUB_TOKEN` for the rules and identity reads and an anonymous
+`git ls-remote` for the head, and the pull-request arm's `--plan` run holds no Cloudflare value.
+Step 2 and only the GitHub reads in step 9 set `GH_TOKEN`; build and Cloudflare commands do not. The
+private-repo path authenticates its `git fetch` and head read without persisting a credential. Step
+7's `env` holds the six Worker/App names and the two Cloudflare names, because it checks those; its
+preflight evaluates the names the candidate takes. Step 8's `env` holds the six Worker/App names and
+neither Cloudflare name — it never calls the API — and writes to the file only the names the
+candidate takes, which step 7 named. A value the environment retains for a name the candidate does
+not take is therefore present in those two steps' environments and is used by neither: not used, and
+not included in the candidate. Step 9 carries the two Cloudflare names and no Worker secret. Step 10
+carries the two Cloudflare names and reads the secrets file from disk; the Worker secrets travel in
+the uploaded version, not in the step's environment. Step 11 carries the two Cloudflare names. Step
+12 carries nothing.
 
 Step 10 replaces today's `wrangler secret put` calls (`deploy.yml:53-55,83-85`). Each of those
 "creates a new version of the Worker and deploys it immediately"
@@ -1431,7 +1457,12 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     with the panel's writes, its client endpoint and the rest of its HTML and data routes. The
     `SocialIcons` override renders no Sign in or Sign out control
     (`src/components/SignIn.astro:11-25`, omitted or made to render nothing under this option).
-  - **Secrets.** `secrets.required` is `["OPERATOR_TOKEN"]`: that is the only Worker secret the site holds, and the two Cloudflare credentials are the pipeline's, not the Worker's. Session-secret length validation (`src/auth/config.ts:30,37`) is unchanged and applies to the signed-in branch, which still needs `SESSION_SECRET`.
+  - **Secrets.** `secrets.required` is `["OPERATOR_TOKEN"]`: that is the only Worker secret the site
+    holds once the signed-in to public-only transition's cleanup is done; while that transition
+    runs, the serving version still carries the retained sign-in bindings, unused (below). The two
+    Cloudflare credentials are the pipeline's, not the Worker's. Session-secret length validation
+    (`src/auth/config.ts:30,37`) is unchanged and applies to the signed-in branch, which still needs
+    `SESSION_SECRET`.
   - **Acceptance, both modes.** A signed-in session cookie and an agent bearer token, presented to a
     public-only site, get nothing they could not get anonymously. Probe every former HTML,
     script, data and write URL with the methods it accepted, against an equally unmatched URL,
@@ -1448,48 +1479,51 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     `STRATA_DEPLOY_FREEZE`; then drain the site's `deploy.yml` runs by the five nonterminal statuses
     of §4.4; and only then run the public-mode check. That first release supplies its candidate with
     `OPERATOR_TOKEN` alone: step 8 writes only the names step 7 named for that candidate, so no
-    sign-in value is read or written for it. Deploy preserves the previous version's secret bindings
-    on the candidate (§4 step 10): the candidate still carries the sign-in bindings, unused, until
-    the cleanup deletes them, after the public-only version is verified serving. From that check to
-    the end of the cleanup the hold stays in force: the freeze is set and no rollback is run,
-    because a reviewed release or an authorized rollback can put a signed-in version back at 100
-    percent, and the cleanup would then revoke the client or remove bindings that version needs. The
-    hold covers every writer the trust model of §4.1 admits, not this workflow alone. Before the
-    first destructive step the operator lists `environment:` in every workflow file on `main` and in
-    each reusable workflow those files call, read at its pinned revision, and names every job that
-    can resolve to `production`: a caller without an `environment:` key can still select it through
-    its callee. That record is for whoever reads the hold; the drain does not depend on it, because
-    a workflow file that `main` no longer names, or that has lost its key, can still have an
-    approved run. The drain is by environment, read completely: `gh api --paginate
-    "repos/{owner}/{repo}/deployments?environment=production&per_page=100"` names every deployment
-    `production` has, whatever file and revision created it and however many pages that takes, and
-    each one's `statuses_url` must show a terminal state — `success`, `failure`, `error` or
-    `inactive` — before the cleanup goes on; `queued`, `in_progress`, `waiting` and `pending` are
-    writers not yet done. The deployment list is not every production job's trace, though: a job can
-    take an environment's secrets and variables and create no deployment
+    sign-in value is used for it or written to its file — not used, and not included in the
+    candidate — although the environment still holds the pair, which retention allows. Deploy
+    preserves the previous version's secret bindings on the candidate (§4 step 10): the candidate
+    still carries the sign-in bindings, unused, until the cleanup deletes them, after the
+    public-only version is verified serving. "Only `OPERATOR_TOKEN`" is that steady state after the
+    cleanup, not the transition. From that check to the end of the cleanup the hold stays in force:
+    the freeze is set and no rollback is run, because a reviewed release or an authorized rollback
+    can put a signed-in version back at 100 percent, and the cleanup would then revoke the client or
+    remove bindings that version needs. The hold covers every writer the trust model of §4.1 admits,
+    not this workflow alone. Before the first destructive step the operator lists `environment:` in
+    every workflow file on `main` and in each reusable workflow those files call, read at its pinned
+    revision, and names every job that can resolve to `production`: a caller without an
+    `environment:` key can still select it through its callee. That record is for whoever reads the
+    hold; the drain does not depend on it, because a workflow file that `main` no longer names, or
+    that has lost its key, can still have an approved run. The drain is by environment, read
+    completely:
+    `gh api --paginate "repos/{owner}/{repo}/deployments?environment=production&per_page=100"` names
+    every deployment `production` has, whatever file and revision created it and however many pages
+    that takes, and each one's `statuses_url` must show a terminal state — `success`, `failure`,
+    `error` or `inactive` — before the cleanup goes on; `queued`, `in_progress`, `waiting` and
+    `pending` are writers not yet done. The deployment list is not every production job's trace,
+    though: a job can take an environment's secrets and variables and create no deployment
     (`jobs.<job_id>.environment.deployment: false`;
     https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax, "Example:
     Using an environment without creating a deployment"), so an approved run of such a job is in no
     deployment list. The drain therefore also asks for every nonterminal run in the repository,
-    whatever its file and revision — `gh api --paginate
-    "repos/{owner}/{repo}/actions/runs?status=<status>&per_page=100"` for each of `requested`,
-    `queued`, `in_progress`, `waiting` and `pending`, every page read — and for each run listed
-    reads its workflow file at the run's own `head_sha` and each workflow it calls at the `sha` the
-    run's `referenced_workflows` names. A run with a job that can resolve to `production`, with a
-    deployment or without, is a writer not yet done: the cleanup waits for its terminal state, and a
-    run waiting for approval is refused rather than waited for. A run whose files cannot be read at
-    those SHAs is taken for a writer. And for the whole window the environment's required reviewers
-    approve no other run — the gate every production job that deploys passes, so a withheld approval
-    holds every such writer, and the run read covers the rest. A deployment or a run that does not
-    reach a terminal state, or a page or a status that cannot be read, ends the cleanup before
-    anything is revoked. Before each destructive step the operator reads what serves and continues
-    only while it is the public-only version; a different version ends the cleanup, and the removal
-    is planned again. One exception is expected and proved: a `wrangler secret delete` makes and
-    deploys a new version of its own and prints no id (`wrangler@4.172.1
-    wrangler/src/secret/index.ts:295-308`) — the freeze stops workflow deploys, not that. Before
-    each deletion the operator records the serving version; after it, the version now serving is
-    adopted as that step's successor only when it is proved to be that deletion's product. `wrangler
-    versions view <it> --name <worker> --config <config> --json`
+    whatever its file and revision —
+    `gh api --paginate "repos/{owner}/{repo}/actions/runs?status=<status>&per_page=100"` for each of
+    `requested`, `queued`, `in_progress`, `waiting` and `pending`, every page read — and for each
+    run listed reads its workflow file at the run's own `head_sha` and each workflow it calls at the
+    `sha` the run's `referenced_workflows` names. A run with a job that can resolve to `production`,
+    with a deployment or without, is a writer not yet done: the cleanup waits for its terminal
+    state, and a run waiting for approval is refused rather than waited for. A run whose files
+    cannot be read at those SHAs is taken for a writer. And for the whole window the environment's
+    required reviewers approve no other run — the gate every production job that deploys passes, so
+    a withheld approval holds every such writer, and the run read covers the rest. A deployment or a
+    run that does not reach a terminal state, or a page or a status that cannot be read, ends the
+    cleanup before anything is revoked. Before each destructive step the operator reads what serves
+    and continues only while it is the public-only version; a different version ends the cleanup,
+    and the removal is planned again. One exception is expected and proved: a
+    `wrangler secret delete` makes and deploys a new version of its own and prints no id
+    (`wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`) — the freeze stops workflow deploys,
+    not that. Before each deletion the operator records the serving version; after it, the version
+    now serving is adopted as that step's successor only when it is proved to be that deletion's
+    product. `wrangler versions view <it> --name <worker> --config <config> --json`
     (`wrangler/src/versions/view.ts:67-70`) shows it created after the recorded one, by the
     operator's own account (`metadata.created_on`, `metadata.author_email`), with
     `resources.bindings` equal to the recorded version's except that the deleted name is gone; and
@@ -1530,6 +1564,23 @@ In order (👤 = a person in a browser or a console):
    (`repos/{owner}/{repo}/rules/branches/main`) with the applicable rulesets' bypass lists read by
    an administrator. None of it is inferred from today's settings, from an org-wide default, or from
    `ref_protected`.
+
+   Before any credential is installed (step 7), the same record carries the production trust model
+   as a named decision row — Q-B's choice, with its owner, its date and the acceptance evidence that
+   proved it — and the named owners: a base-branch `CODEOWNERS` file, which must exist on `main` to
+   count for any pull request
+   (https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners,
+   "CODEOWNERS file location"), covering itself and every path that executes or selects tooling
+   under the token (§4.1: `.github/CODEOWNERS` and `.github/workflows/**`, the privileged scripts
+   and the modules they import, the selected workspace and site manifests, the tool configuration,
+   the lockfiles); and an enforced review rule with Code Owners review required and self-review
+   prevented. Neither the file nor the rule exists in the product tree today: at `65024ec` there is
+   no `CODEOWNERS` under `.github/`, in the root or under `docs/`. The default of Q-B is usable only
+   after both are installed and proven on `NevrLabs/strata` and `NevrLabs/strata-site`: the operator
+   records the actual base-branch ownership of those paths and exercises two pull requests on each
+   repository before provisioning — a workflow-only change and a preflight-only change — and
+   requires the Code Owners' review to be demanded of each.
+
 5. **D1 and R2.** In a checkout of the site with its dependencies installed, so the pinned Wrangler runs, the operator, authenticated to the account of step 1, runs `pnpm exec wrangler d1 create strata-nevrlabs` — it "provides the binding and UUID that you will put in your config file" (https://developers.cloudflare.com/d1/wrangler-commands/) — and `pnpm exec wrangler r2 bucket create strata-nevrlabs-files` (https://developers.cloudflare.com/r2/buckets/create-buckets/).
 6. **First commit: only what runs.** `package.json`, `pnpm-lock.yaml`, `tsconfig.json`, `eslint.config.mjs`, `.gitignore`, `astro.config.mjs`, `wrangler.jsonc` with the real D1 id, `src/worker.ts`, `src/env.d.ts`, `src/content.config.ts`, `public/_headers`, the landing page and its CSS and assets once the mockup is approved, and `deploy.yml` with the `pull_request` trigger only. No `docs/` and no `sync.yml` yet. The pull request's dry run (§4 steps 1–6) must pass; `wrangler.jsonc` is committed and on `main` before any deploy.
 7. **Environment secrets.** `gh secret set --env production -R NevrLabs/strata-site` for
@@ -1593,7 +1644,21 @@ the list.
 
     Then each page is fetched at the path the sync derives, not at the file's name: `strata/index.md` → `/docs/strata`, `strata/guide/intro.md` → `/docs/strata/guide/intro`, with the file's case (`src/sync/reconcile.ts:72-78`: the extension drops and `index.md` maps to its directory). Status and body are checked at each clearance the page is meant for — anonymous for level 1, a signed-in reader per level on the signed-in branch.
 
-**Content.** The first `docs/` is written for the site and approved for public reading at `level: 1` explicitly, against the inventory above. Warden is excluded from the content inventory and from this acceptance. The product's own `docs/` tree is not pushed as public content until it is cleaned: at `65024ec`, `docs/design.md:129` still carries a Warden example. The inventory is not re-checked by the sync: `level: 1` is read from frontmatter on every later push, and the push endpoint takes it. What stands behind it is the docs repository's own rule: the sync runs from a push to its `main`, and Q-B's branch protection is asked for that repository too, with its stale approvals dismissed on push, so that every later file and every replacement body arrives through a pull request reviewed on the revision that merged: an approval given to an earlier revision is dismissed by the next push and carries nothing, where a ruleset that keeps stale approvals would let a later, unreviewed body publish under it. The sync does not check that itself, because no run token can read a ruleset: an administrator's read of that setting is a precondition of registering the source, as the bypass-list read is of arming deploy (§4.1 step 2). A repository without that rule gets no sync source.
+**Content.** The first `docs/` is written for the site and approved for public reading at `level: 1`
+explicitly, against the inventory above. Warden is excluded from the content inventory and from this
+acceptance. The product's own `docs/` tree is not pushed as public content until it is cleaned: at
+`65024ec`, `docs/design.md:129` still carries a Warden example. The inventory is not re-checked by
+the sync: `level: 1` is read from frontmatter on every later push, and the push endpoint takes it.
+What stands behind it is the docs repository's own rule: the sync runs from a push to its `main`,
+and Q-B's branch protection is asked for that repository too, with its stale approvals dismissed on
+push, so that every later file and every replacement body arrives through a pull request reviewed on
+the revision that merged: an approval given to an earlier revision is dismissed by the next push and
+carries nothing, where a ruleset that keeps stale approvals would let a later, unreviewed body
+publish under it. The sync does not check that itself: an administrator's read of that setting —
+`dismiss_stale_reviews_on_push`, a ruleset parameter (https://docs.github.com/en/rest/repos/rules) —
+is a precondition of registering the source, as the bypass-list read is of arming deploy (§4.1 step
+2); the active rules of a branch are readable with Metadata, which the run token has; that read does
+not replace the administrator's. A repository without that rule gets no sync source.
 
 Browser or console steps: 1, 2, 3 and 4.
 
@@ -1638,12 +1703,16 @@ and the operator prove a fresh, disposable, git-installed site end to end: the s
 preflight configuration, the token boundary and environment, the approved merge and check reads, an
 authenticated first-deploy detection (the no-deployments outcome of §4 step 9), the initial
 migrations and secret upload, the actual serving status, headers and auth mode, and a subsequent
-no-op migration. `d1 migrations list` has no `--json` at the pin
-(`wrangler@4.172.1 packages/wrangler/src/d1/migrations/list.ts:24-50`, its options), so the
-workflow parses what it prints, and the canary exercises that parse. No successful canary
-receipt means production is not armed, and the first
-deployment stays the separately authorised step of §5 step 8, behind Q-T's confirmation (§10). The
-canary is not the production rollout.
+no-op migration. It also covers the signed-in to public-only transition with the retained values
+present, the positive transition, which a site that never held the values cannot show: a disposable
+signed-in site's environment keeps its sign-in values while the public-only candidate is built and
+deployed, the preflight counts `OPERATOR_TOKEN` alone, the file omits the pair, the deploy passes
+and the readback shows the public mode; and the App trio's and the sign-in pair's value predicates
+run there against populated environments, in both modes. `d1 migrations list` has no `--json` at the
+pin (`wrangler@4.172.1 packages/wrangler/src/d1/migrations/list.ts:24-50`, its options), so the
+workflow parses what it prints, and the canary exercises that parse. No successful canary receipt
+means production is not armed, and the first deployment stays the separately authorised step of §5
+step 8, behind Q-T's confirmation (§10). The canary is not the production rollout.
 
 ## 6. The home rule
 
@@ -1950,12 +2019,18 @@ request produces neither context, deployment stays frozen and the operator asks 
    credential release must be bound to the intended workflow, which a GitHub environment cannot do
    (§4.1) and which must therefore be built and proven first. The default is the first, stated as
    such. The second holds the rollout until that mechanism exists. Either way the owner's answer is
-   recorded on this document before §5 step 7 installs anything. **Third, separate decision:** must
-   a build-to-deploy boundary exist before the first production deploy — a second job that deploys
-   an uploaded artifact on a fresh runner (§4.1)? Recommend no for the wiki in v0.7, whose allowlist
-   is empty today (`package.json:1-31`, no `pnpm-workspace.yaml`, at `65024ec`), so pnpm runs no
-   dependency build, and whose lockfile is reviewed, and yes, before any site whose lockfile admits
-   one deploys through this caller.
+   recorded on this document as a named decision row — the model chosen, its owner, its date and the
+   acceptance evidence — before §5 step 7 installs anything, and the row names the owners: a
+   base-branch `CODEOWNERS` file covering itself and every path that executes or selects tooling
+   under the token (§5 step 4 lists them), and an enforced review rule with Code Owners review
+   required and self-review prevented. Neither the file nor the rule exists in the product tree
+   today, so the recommended default is usable only after both are installed and proven on
+   `NevrLabs/strata` and `NevrLabs/strata-site`; until then no credential is installed. **Third,
+   separate decision:** must a build-to-deploy boundary exist before the first production deploy — a
+   second job that deploys an uploaded artifact on a fresh runner (§4.1)? Recommend no for the wiki
+   in v0.7, whose allowlist is empty today (`package.json:1-31`, no `pnpm-workspace.yaml`, at
+   `65024ec`), so pnpm runs no dependency build, and whose lockfile is reviewed, and yes, before any
+   site whose lockfile admits one deploys through this caller.
 8. **Q4.** Analytics (§7): is per-page traffic counting acceptable on a classified wiki, and at what
    granularity? Default: no per-page or per-reader counting in v0.7.
 9. **S3's emergency exception.** After restoring and verifying the compatible Worker, may the
