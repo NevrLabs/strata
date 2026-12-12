@@ -1,0 +1,23 @@
+/**
+ * K1: the D1 surface. ESLint cannot express "only `src/store/`", so the rule
+ * block that says it lives here and not in `eslint.config.mjs` (§3, §5.1): a
+ * site's own ESLint config imports it from the installed package as
+ * `@nevrlabs/strata/eslint/k1`, and the repository's config imports this file.
+ */
+
+/** K1: the D1 surface belongs to `src/store/`. */
+export const K1 = 'K1: D1 access belongs in src/store/.';
+export const D1_SYNTAX = [
+  { selector: "MemberExpression[object.name='env'][property.name='DB']", message: K1 },
+  { selector: "MemberExpression[object.name='env'][property.value='DB']", message: K1 },
+  // Dotted and computed (`db['prepare']`) calls alike.
+  { selector: 'CallExpression[callee.property.name=/^(prepare|batch|exec|withSession)$/]', message: K1 },
+  { selector: 'CallExpression[callee.property.value=/^(prepare|batch|exec|withSession)$/]', message: K1 },
+  // `await import('cloudflare:workers')` would dodge `no-restricted-imports`.
+  { selector: "ImportExpression[source.value='cloudflare:workers']", message: 'K1: only src/store/ reads env.' },
+];
+
+/** K1: only `src/store/` imports `env` from the Workers runtime module. */
+export const ENV_IMPORT = {
+  paths: [{ name: 'cloudflare:workers', importNames: ['env'], message: 'K1: only src/store/ reads env.' }],
+};

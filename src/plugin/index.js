@@ -1,32 +1,39 @@
-import type { StarlightPlugin } from '@astrojs/starlight/types';
+// @ts-check
+import { authRoutes } from '../auth/routes/index.js';
+import { configPlugin } from './config.js';
 
-import { authRoutes } from '../auth/routes';
-import { configPlugin } from './config';
-
-export interface StrataOptions {
-  /** Ordered classification labels; the first is public. 1–9 entries. */
-  levels?: string[];
-}
+/**
+ * @typedef {object} StrataOptions
+ * @property {string[]} [levels] Ordered classification labels; the first is public. 1–9 entries.
+ */
 
 /** The default ladder; `src/levels.ts` always reads what the plugin resolved. */
 const DEFAULT_LEVELS = ['Public', 'Internal', 'Confidential', 'Restricted'];
 
 const ROUTES = new URL('./routes/', import.meta.url);
 
-const route = (file: string) => new URL(file, ROUTES).pathname;
+/**
+ * @param {string} file
+ * @returns {string}
+ */
+const route = (file) => new URL(file, ROUTES).pathname;
 
 /**
  * Strata: pages from D1, rendered through Starlight's layout.
  *
  * The page route lives under /docs/ because Starlight always injects its own
  * `[...slug]` and an identical pattern would lose the tie. See docs/decisions/0001-routing.md.
+ *
+ * @param {StrataOptions} [options]
+ * @returns {import('@astrojs/starlight/types').StarlightPlugin}
  */
-export function strata({ levels = DEFAULT_LEVELS }: StrataOptions = {}): StarlightPlugin {
+export function strata({ levels = DEFAULT_LEVELS } = {}) {
   if (levels.length < 1 || levels.length > 9) {
     throw new Error('strata: `levels` must have 1–9 labels');
   }
 
-  return {
+  /** @type {import('@astrojs/starlight/types').StarlightPlugin} */
+  const plugin = {
     name: 'strata',
     hooks: {
       'config:setup'({ addIntegration, config, logger }) {
@@ -36,7 +43,11 @@ export function strata({ levels = DEFAULT_LEVELS }: StrataOptions = {}): Starlig
         addIntegration({
           name: 'strata-routes',
           hooks: {
-            'astro:config:setup': ({ injectRoute, updateConfig }) => {
+            'astro:config:setup': ({ addMiddleware, injectRoute, updateConfig }) => {
+              // §2.3: the request middleware ships in the package, so the plugin
+              // registers it; Astro resolves only `<srcDir>/middleware` on its own.
+              // `pre` keeps today's order: Starlight's locals, then this.
+              addMiddleware({ entrypoint: new URL('./middleware.ts', import.meta.url), order: 'pre' });
               // F13: the one ladder the runtime sees is this list, as a virtual
               // module (`src/levels.ts` re-exports it).
               updateConfig({ vite: { plugins: [configPlugin(levels)] } });
@@ -66,4 +77,6 @@ export function strata({ levels = DEFAULT_LEVELS }: StrataOptions = {}): Starlig
       },
     },
   };
+
+  return plugin;
 }

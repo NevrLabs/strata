@@ -1,24 +1,11 @@
 import tseslint from 'typescript-eslint';
 
-/** K1: the D1 surface belongs to `src/store/`. */
-const K1 = 'K1: D1 access belongs in src/store/.';
-const D1_SYNTAX = [
-  { selector: "MemberExpression[object.name='env'][property.name='DB']", message: K1 },
-  { selector: "MemberExpression[object.name='env'][property.value='DB']", message: K1 },
-  // Dotted and computed (`db['prepare']`) calls alike.
-  { selector: 'CallExpression[callee.property.name=/^(prepare|batch|exec|withSession)$/]', message: K1 },
-  { selector: 'CallExpression[callee.property.value=/^(prepare|batch|exec|withSession)$/]', message: K1 },
-  // `await import('cloudflare:workers')` would dodge `no-restricted-imports`.
-  { selector: "ImportExpression[source.value='cloudflare:workers']", message: 'K1: only src/store/ reads env.' },
-];
+// K1's rules ship with the package (`eslint.k1.mjs`, exported as `./eslint/k1`).
+import { D1_SYNTAX, ENV_IMPORT } from './eslint.k1.mjs';
 
 /** Every script extension, so a `.js`/`.mjs`/`.tsx` file cannot step around K1. */
 const EXT = '{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
 
-/** K1: only `src/store/` imports `env` from the Workers runtime module. */
-const ENV_IMPORT = {
-  paths: [{ name: 'cloudflare:workers', importNames: ['env'], message: 'K1: only src/store/ reads env.' }],
-};
 
 export default [
   {
@@ -65,7 +52,7 @@ export default [
     // Auth routes and the middleware read OIDC vars and secrets from `env`
     // (design §5) and pass it to `src/auth/`; the syntax rules still forbid D1.
     // No other route sees `env`: they get `locals.refreshNow` (a capability) instead.
-    files: ['src/auth/routes/**', 'src/middleware.ts'],
+    files: ['src/auth/routes/**', 'src/plugin/middleware.ts'],
     rules: { 'no-restricted-imports': 'off' },
   },
   {
