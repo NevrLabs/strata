@@ -464,9 +464,18 @@ so every release reads the ledger of the exact database it deploys to and `list`
 **The rules for the package from v0.7.**
 
 1. The migration history is immutable and named: a migration file is never edited, renamed or
-   removed once the release that adds it has merged, applied or not, so one name is one SQL.
-   S1 adds to `ci.yml` a check that fails a pull request whose diff against its merge base
-   edits, renames or deletes a file under `migrations/`.
+   removed once the release that adds it has merged, applied or not, so one name is one SQL. The
+   rule starts at merge: a package that was installed from a tree before its final commit is not
+   made immutable retroactively, because nothing merged ever carried that tree. S1 adds to `ci.yml`
+   the check that enforces the rule, and no pin may rely on the rule until that check is required in
+   CI. The check compares every path and blob pair under `migrations/` at the pull request's merge
+   base with the candidate tree, all of them before any path filter, so a rename is seen and never
+   filtered out, and permits additions alone — a path added and then modified inside the same pull
+   request is one, since nothing merged carried it —: a pre-existing path whose blob differs from
+   the base's, a deleted path, a rename into the subtree and a rename out of it each fail it, and
+   those four are its fixtures. It is a check on Git paths and blobs and on nothing else:
+   `migrations_dir` and its pattern, and the proof of which files the installed package carries, are
+   read separately (below, §4 step 9, U4).
 2. **A migration-bearing release is compatible with the actual running release**, not merely with
    N−1, and that is proved on one database migrated to the running release's schema: the old
    release reads and writes through every remaining prefix, the new release reads the rows the old
@@ -535,7 +544,8 @@ Paths: the repository root is `./`; the wiki site, if Q-W keeps it here, is `sit
 | `src/env.d.ts` | minus line 1, plus a reference to `./virtual.d.ts` (§2.4) | root `pnpm check` still passes (it includes `.astro/types.d.ts`, `tsconfig.json:3`) |
 | `package.json` | the S1 delta of §2.4 | — |
 | new `pnpm-lock.yaml` | committed; `ci.yml` and `deploy.yml` install frozen | — |
-| `.github/workflows/ci.yml`, `deploy.yml` | pnpm from `packageManager`, Node `22.23.5`, frozen install | — |
+| `.github/workflows/ci.yml`, `deploy.yml` | pnpm from `packageManager`, Node `22.23.5`, frozen install; `ci.yml` also gains §2.6 rule 1's check: every path and blob pair under `migrations/` at the merge base is compared with the candidate tree before any path filter, and additions alone are permitted | the check's four fixtures — a changed blob, a deleted path, a rename into and a rename out of the subtree — each fail it; it is required in CI before the first pin may rely on the rule |
+| new `eslint.k1.mjs` | the root's K1 block (`K1`, `D1_SYNTAX`, `ENV_IMPORT`, `eslint.config.mjs:4-21`) moves into it; the root config imports it, and the package exports it as `./eslint/k1` and packs it in `files` (§2.4) | the K1 fixture proof (`scripts/guards.mjs:47-69`) is unchanged and runs through the imported block |
 | `astro.config.mjs` | `:6` imports `./src/plugin/index.js` | — |
 | new `test/fixtures/consumer/` and a CI step "package installs into a clean site" | §10, S1 | the proof that a packed tarball works outside the workspace |
 
@@ -562,10 +572,10 @@ Paths: the repository root is `./`; the wiki site, if Q-W keeps it here, is `sit
 | `.github/workflows/deploy.yml` | the wiki's caller: `uses: ./.github/workflows/site-deploy.yml`, `site: sites/wiki`, `strata-commit: ${{ github.sha }}`, `deploy` from the named facts, `migrate: false` (§2.6 rule 5), the three required names — their values from the repository's `production` environment (§4.1) — and the three `STRATA_GH_*` by name; with `permissions: { contents: read, pull-requests: read, actions: read, deployments: read }`, the four the called workflow states, since a called workflow can only narrow its caller's grant and a caller that grants fewer blocks its own deploy, and a pull-request-only `site-checks` job running the wiki's full CI path under that name (B). A local reference runs "from the same commit as the caller" (https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows), which is not a reason to deploy: the caller passes `deploy: true` explicitly and the called workflow still gates it (§4.1) | guard 5 (`scripts/guards.mjs:85-91`) reads `deploy.yml` and requires the three `STRATA_GH_*` mappings now; S3 extends it to verify both the caller mappings and the callee's named translation, and Q-P retires the expectation with the feature |
 | new `.github/workflows/site-deploy.yml` | §4 | — |
 | `.github/workflows/sync.yml` | gains an optional `environment` input (string, default empty); its job sets `environment: ${{ inputs.environment }}`. A caller that passes nothing must be unaffected — U12, proved by a disposable probe before S3 ships it (§12.1). Its publishing job also gains, as its first step and on every attempt, the check of §1: its own ref must be `refs/heads/main`, and the caller's `main` head must equal `github.sha`, or the job ends before its first write. A caller takes the pin only with a trigger on `main`'s head; an existing caller keeps the pin it has (§1) | the example site's sync token sits behind a `main`-restricted environment (§5 step 9): a repository secret is readable by any same-repository pull-request run |
-| `.github/workflows/ci.yml` | below, and the rule 1 check (§2.6): a pull request whose diff against its merge base edits, renames or deletes a file under `migrations/` fails | — |
+| `.github/workflows/ci.yml` | below; §2.6 rule 1's check is already in it from S1 (the S1 table above) and is not changed here | — |
 | `scripts/smoke.sh` | addresses its inputs from its own location: `ROOT=$(cd "$(dirname "$0")/.." && pwd)`, then `$ROOT/test/fixtures/seed.sql` and `$ROOT/scripts/csp-hashes.mjs` (`scripts/smoke.sh:15,213` are relative paths today); A1's `--persist-to` isolation stays; its Wrangler commands name the D1 database `strata-wiki` and the R2 bucket `strata-wiki-files` (`:15,19,194`), which are the names behind the Worker's `DB` and `FILES` bindings (`wrangler.jsonc`), so the move keeps both names in one place; every Wrangler command keeps A1's `--persist-to` | every existing assertion is kept; CI calls `bash ../../scripts/smoke.sh` from `sites/wiki`; and A1's two later checks, a port taken from `STRATA_SMOKE_PORT` and a who-answers probe before any check (`docs/design.md:311-322` at the pin), which A1 adds to the script before S3 (§10's order) and S3 carries; the script at `65024ec` has neither (`scripts/smoke.sh:8`, `:29-32`) |
 | `scripts/guards.mjs` | `sources` (`:24`) adds every script file under `sites/<name>/` — the whole site, because a page can import a module from anywhere in it (`src/pages/x.astro` from `../../lib/db.ts`) — except `node_modules`, `dist`, `.astro`, `.wrangler`, `.worker-snapshot` and `public`, and `sites/*/astro.config.mjs`; the K1 scan's path predicate (`:73`, `path.startsWith('src/')`) becomes `/^(src\|sites\/[^/]+)\//`, with the exceptions of `:72` kept for `src/` only; the K12 scan's extension filter (`:39`, `ts\|mjs\|astro`) becomes every script extension of `eslint.config.mjs:16` plus `astro`; a new self-check runs both predicates over two fixtures read as site paths (`test/fixtures/site-k1.astro` as `sites/wiki/src/pages/k1.astro`, `test/fixtures/site-k12.js` as `sites/wiki/src/k12.js`, `test/fixtures/site-k1-outside.ts` as `sites/wiki/lib/db.ts` — a module outside `src` that reads `env.DB`) and fails unless all are reported; the K1 frontmatter scan gains a predicate that fails any import from `cloudflare:workers`, with `test/fixtures/site-k1-alias.astro` as its negative | the K1 fixture proof (`:47-69`) unchanged; the new self-check is the negative fixture for site code |
-| `eslint.config.mjs` | `files` (`:52`) adds `sites/**/*.${EXT}` — the whole site tree, not `src/**` alone, because a page can import a module from anywhere in the site; ignores (`:25-34`) add `sites/*/public/**`, `sites/*/dist/**`, `sites/*/.astro/**`, `sites/*/.wrangler/**`, `sites/*/.worker-snapshot/**`, `sites/*/worker-configuration.d.ts`; its K1 block (`K1`, `D1_SYNTAX`, `ENV_IMPORT`, `:4-21`) moves to `eslint.k1.mjs` — a file S1 creates, which the root config imports and the package exports and packs as `./eslint/k1` — `@nevrlabs/strata/eslint/k1` to a site (§2.1, §2.4) | K1's lint rules then apply to all of a site's code, wherever a page imports it from (§5.1) |
+| `eslint.config.mjs` | `files` (`:52`) adds `sites/**/*.${EXT}` — the whole site tree, not `src/**` alone, because a page can import a module from anywhere in the site; ignores (`:25-34`) add `sites/*/public/**`, `sites/*/dist/**`, `sites/*/.astro/**`, `sites/*/.wrangler/**`, `sites/*/.worker-snapshot/**`, `sites/*/worker-configuration.d.ts`; its K1 block (`K1`, `D1_SYNTAX`, `ENV_IMPORT`, `:4-21`) is not in this file any more: S1 moved it to `eslint.k1.mjs` (the S1 table above), which this config imports and the package exports and packs as `./eslint/k1`, so a site imports `@nevrlabs/strata/eslint/k1` (§2.1, §2.4) | K1's lint rules then apply to all of a site's code, wherever a page imports it from (§5.1) |
 | new `scripts/check-site.mjs`, `scripts/deploy-preflight.mjs` | `scripts/deploy-preflight.mjs` is packed (`files`, §2.4), because the deploy's preflight runs from the installed package (§4.1 step 7); `scripts/check-site.mjs` is not packed, because it runs from the Strata checkout that the `site-checks` job makes (§1, §5.1) | the S5 canary runs both end to end on a fresh install; neither runs in the root's `test` |
 | `AGENTS.md` | layout block (`AGENTS.md:15-27`) updated; `src/pages/_strata/` (`:24`) was already wrong (routes live in `src/plugin/routes/`) | — |
 | `README.md` | adds "Make a site" pointing at `NevrLabs/strata-site` | — |
@@ -726,22 +736,23 @@ Steps, in order:
      `repos/{owner}/{repo}/actions/permissions/access` is producer exposure for internal and
      private repositories, not caller permission, and it answered 422 for this public one.
    - Under `deploy: true`, **PR identity.**
-     `gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls"` must return exactly one
-     pull request, merged into this repository's `main`, whose recorded merge commit equals
-     `github.sha`, and GraphQL must show that pull request with `reviewDecision: APPROVED`.
-     The approval must also cover the revision that merged: among that pull request's reviews
-     (`gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/<number>/reviews"`), at least one
-     `APPROVED` review has a `commit_id` equal to the pull request's `head.sha`, the last revision
-     before it merged. `reviewDecision` alone is the pull request's aggregate state: where the ruleset
-     keeps stale approvals, a push made after an approval leaves it `APPROVED` for a revision nobody
-     reviewed, and the production environment's approval does not establish review of the change
-     either.
-     Errors, null, a wrong base or an ambiguous association fail closed. Use a merge method for
-     which a disposable reviewed PR proves that identity and the approvable post-merge state.
-     A pull request does not make this check: its `github.sha` is its own merge commit, tied to a
-     pull request that is open and merged into nothing, so the check could not pass there. That
-     arm's proof is the build and the dry run that follow; the identity is read when the merge
-     commit is deployed.
+     `gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls"` must return exactly one pull
+     request, merged into this repository's `main`, whose recorded merge commit equals `github.sha`,
+     and GraphQL must show that pull request with `reviewDecision: APPROVED`. The approval must also
+     cover the revision that merged: among that pull request's reviews (`gh api --paginate
+     "repos/${GITHUB_REPOSITORY}/pulls/<number>/reviews"`), at least one `APPROVED` review has a
+     `commit_id` equal to the pull request's `head.sha`, the last revision before it merged, and is
+     still current: not dismissed after it was given, and not superseded — the newest review its
+     reviewer submitted is the one that counts. Only a current eligible approval is evidence, and
+     the branch rule remains what makes its author eligible. `reviewDecision` alone is the pull
+     request's aggregate state: where the ruleset keeps stale approvals, a push made after an
+     approval leaves it `APPROVED` for a revision nobody reviewed, and the production environment's
+     approval does not establish review of the change either. Errors, null, a wrong base or an
+     ambiguous association fail closed. Use a merge method for which a disposable reviewed PR proves
+     that identity and the approvable post-merge state. A pull request does not make this check: its
+     `github.sha` is its own merge commit, tied to a pull request that is open and merged into
+     nothing, so the check could not pass there. That arm's proof is the build and the dry run that
+     follow; the identity is read when the merge commit is deployed.
    - `reviewDecision` alone is not a bypass detector. An administrator with write access to **each
      applicable ruleset** verifies a present empty bypass list in its UI or with the
      ruleset-detail endpoint, inspecting parent rulesets as applicable; no run token can read
@@ -812,8 +823,10 @@ Steps, in order:
      at `packages/wrangler/src/api/integrations/platform/index.ts:64`, with the validated signature
      at `packages/wrangler/src/config/index.ts:156-165`. A raw text read or a fallback config is
      forbidden.
-   - compares Worker `name`, every `d1_databases` entry's `binding`, `database_name` and
-     `database_id`, every `r2_buckets` entry's `binding`, `bucket_name` and `jurisdiction` — absent
+   - compares Worker `name`, and, for every `d1_databases` and `r2_buckets` entry of both files, its
+     `binding` with its `database_name` and `database_id`, or with its `bucket_name` and
+     `jurisdiction` — `DB` and `FILES` being selected by binding name and each required to be named
+     exactly once in each file: an absent name, or a second entry of that name, fails there — absent
      is the default (`workers-utils/src/config/environment.ts:1293-1294`), and one account may hold
      two buckets of one name, one per jurisdiction — the resolved deploy account for each file (the
      file's `account_id` when it sets one, otherwise the supplied account, in that order at
@@ -868,183 +881,266 @@ Steps, in order:
      `pnpm exec wrangler versions view <version-id> --name <worker> --config <config> --json` gives
      that version's tag, `strata-<site 12 hex>-<strata 12 hex>`: its last 12 hex are the Strata
      commit it was built from and its first 12 hex the site commit (the tag of step 10). The read
-     must be in the same account and config step 7 resolved. A version deployed before
-     this design has no such tag: the operator identifies the actual serving version ID and matches
-     it to that deployment's evidence and full source commit; the latest CI summary alone is not
-     identity. A first deploy has no serving version, and `deployments status` answers "The Worker
-     <name> has no deployments." only after a successful deployments query returns an empty array
+     must be in the same account and config step 7 resolved. A version deployed before this design
+     has no such tag: the operator identifies the actual serving version ID and matches it to that
+     deployment's evidence and full source commit; the latest CI summary alone is not identity. A
+     first deploy has no serving version, and `deployments status` answers "The Worker <name> has no
+     deployments." only after a successful deployments query returns an empty array
      (`versions/deployments/status.ts:55-69`,
      `deploy-helpers/src/deploy/helpers/versions-api.ts:58-83`). A truly nonexistent Worker's API
      response is not proven by that branch, so the empty baseline is accepted only from that
      documented outcome on a disposable first install; any other status or authentication error
      stops the release before any migration is applied, and stays fail-closed until the S5 canary
-     verifies a documented, scoped no-Worker result on a fresh install. **A production first
-     deploy is authorized in the release itself:** its pull request adds `deploy/first-install`,
-     read from this release's commit like the two files below and naming the Worker, the account,
-     the D1 id, the attachment bucket and its jurisdiction step 7 resolves, which must equal them;
-     without that file no release is a first deploy. With it the baseline is accepted from the
-     `deployments status` read only, and only as the documented no-deployments message after a
-     successful query or the not-found result the canary recorded verbatim, code and text. An
-     authentication or permission error, a timeout or any other status stops the release and is
-     never read as an empty baseline; provisioned D1 and R2 then wait, as they are, for the cause to
-     be fixed. The operator may create the Worker beforehand with a version and no deployment —
-     `pnpm exec wrangler versions upload` with the site's `--config`, unexecuted at the time of
-     writing — so that the first read is the documented message. Which run may resume an authorized
-     first install that stopped after applying some or all of its files is decided by one record the
-     gate can read, `main`'s own history. After `git fetch --unshallow origin main` — step 1's clone
-     is one commit deep, and a private repository authenticates the fetch with the run token — `git
-     log --first-parent --diff-filter=AM --format=%H origin/main -- <the site's path to it>` lists,
-     oldest last, every commit that added or modified `deploy/first-install` on the `main` it landed
-     on; the oldest added it, and that commit is the release that owns the install. That record is
-     kept for as long as the repository is, where a workflow's run records are deleted after their
-     retention, and no merge method distorts it: the first-parent line is what landed on `main`.
-     Such a run is a retry of that release only when `github.sha` is that commit — a re-run, or a
-     second dispatch of it: `deploy/first-install` present and no serving version, the live ledger
-     must be an ordered prefix of the package's `migrations/` at `strata-commit` and hold nothing
-     else — the empty baseline then admits exactly that ledger, not only an empty one — and the
-     release applies what is left. A ledger holding any other name is not this install's database
-     and stops it. Any other commit is a successor, and a successor writes only when its own commit
-     is the newest entry of that listing, the one that last modified the file, and the file carries
-     a reviewed handoff: that modification was reviewed as a first install. A commit that merely
-     carries the file into `main` — below a handoff it did not add, or beside a pin it alone changes
-     — was reviewed as no first install and stops, whether the ledger is empty or not; it may write
+     verifies a documented, scoped no-Worker result on a fresh install. Those are two different
+     reads, and neither stands for the other: a Worker that exists and has no deployment answers the
+     documented message, and a Worker that does not exist answers what the canary recorded verbatim,
+     code and text. Each write boundary of this step repeats the read its baseline needs — a first
+     install its no-deployment or no-Worker read, an ordinary release its serving-version read, as
+     the write-boundary bullet below says — and a deployment, or a Worker, where the baseline had
+     none ends the release there. **A production first deploy is authorized in the release itself:**
+     its pull request adds `deploy/first-install`, read from this release's commit like the two
+     files below and naming the Worker, the account, the D1 id, the attachment bucket and its
+     jurisdiction step 7 resolves, which must equal them; without that file no release is a first
+     deploy. With it the baseline is accepted from the `deployments status` read only, and only as
+     the documented no-deployments message after a successful query or the not-found result the
+     canary recorded verbatim, code and text. An authentication or permission error, a timeout or
+     any other status stops the release and is never read as an empty baseline; provisioned D1 and
+     R2 then wait, as they are, for the cause to be fixed. The operator may create the Worker
+     beforehand with a version and no deployment — `pnpm exec wrangler versions upload` with the
+     site's `--config`, unexecuted at the time of writing — so that the first read is the documented
+     message. Which run may resume an authorized first install that stopped after applying some or
+     all of its files is decided by one record the gate can read, `main`'s own history; the
+     pull-request arm's dry run does not enter this step. Step 1's clone is one commit deep, so the
+     handoff first fetches the first-parent line whole under an explicit refspec,
+     `git fetch --unshallow origin refs/heads/main:refs/remotes/origin/main`, with the credential
+     passed to that one command and never persisted in the checkout, which step 1 keeps free of one:
+     for a private repository that is the read-only token Q-B agrees, and a public one needs none.
+     It validates the ref before it traverses any history — the tip it fetched equals the `main`
+     head this step re-read, and the repository is no longer shallow
+     (`git rev-parse --is-shallow-repository` answers `false`) — and holds
+     `refs/remotes/origin/main` immutable for the step; nothing fetches into it again.
+     `git log --first-parent --diff-filter=AM --format=%H refs/remotes/origin/main -- <path>` lists,
+     oldest last, every commit that added or modified the file on the `main` it landed on, where
+     `<path>` is the site's fixed path to the marker: `deploy/first-install` at a root install,
+     `sites/<name>/deploy/first-install` in the workspace; the oldest added it, and that commit is
+     the release that owns the install. That record is kept for as long as the repository is, where
+     a workflow's run records are deleted after their retention. The marker's path is fixed and
+     normalized per site, never a second spelling of it; a path relocation of an active install, or
+     a `main` history that is not append-only — a force-push, a rewrite — is refused unless a
+     separately authorized, persistent recovery record names the owner and the target, because
+     inspecting rewritten history cannot give a removed owner back. Identifying the owner and asking
+     whether the owner's SHA can ever be run are two different questions, and the listing answers
+     only the first. A two-parent merge or a squash that brings the marker makes the merge commit
+     itself the first-parent addition, and that commit is `main`'s head, so the recognized deploy
+     SHA is the marker-introducing commit. A rebase merge keeps the branch's commits, and the commit
+     that added the marker then sits below `main`'s head: the recognized deploy SHA is a successor,
+     which the rule below refuses, and the owner can never run as itself. So the repository uses a
+     rehearsed merge method with which the recognized deploy SHA — the merged pull request's merge
+     commit that step 2 admits — is the marker-introducing first-parent commit, and the disposable
+     reviewed pull request of step 2 proves it on a marker of its own before the first install;
+     where it is not, nothing is written until an explicit authorized handoff names that owner. Such
+     a run is a retry of that release only when `github.sha` is that commit — a re-run, or a second
+     dispatch of it: `deploy/first-install` present and no serving version, the live ledger must be
+     an ordered prefix of the package's `migrations/` at `strata-commit` and hold nothing else — the
+     empty baseline then admits exactly that ledger, not only an empty one — and the release applies
+     what is left. A ledger holding any other name is not this install's database and stops it. Any
+     other commit is a successor, and a successor writes only when its own commit is the newest
+     entry of that listing, the one that last modified the file, and the file carries a reviewed
+     handoff: that modification was reviewed as a first install. A commit that merely carries the
+     file into `main` — below a handoff it did not add, or beside a pin it alone changes — was
+     reviewed as no first install and stops, whether the ledger is empty or not; it may write
      nothing to the database, not even the first file of an empty one. A revert that removed the
      file and a later pull request that added it again change nothing: both are younger than the
      owner's commit, which stays the oldest entry. If `main` moved before that release served — the
      freshness check below stops it, and a stopped release can no longer retry — that handoff is the
      only way on, written where the authorization is: its `deploy/first-install` — four `Key: value`
-     lines, `Worker: <name>`, `Account: <account id>`, `D1: <database id>` and `Bucket: <the
-     attachment bucket's name> @ <its jurisdiction>`, `default` when the config sets none, to which
-     a handoff adds two — also holds `Resumes: <full SHA of the interrupted release> at <its Strata
-     commit>` — one SHA twice on the wiki — and `Ledger: <the applied names, comma-separated, in
-     Wrangler's order>`, the observed ledger, with nothing after the colon when it is empty. The run
-     requires that list to equal the live ledger's names in order, and no run of the named release's
-     commit to be in a nonterminal state (`gh api --paginate
+     lines, `Worker: <name>`, `Account: <account id>`, `D1: <database id>` and
+     `Bucket: <the attachment bucket's name> @ <its jurisdiction>`, `default` when the config sets
+     none, to which a handoff adds two — also holds
+     `Resumes: <full SHA of the interrupted release> at <its Strata commit>` — one SHA twice on the
+     wiki — and `Ledger: <the applied names, comma-separated, in Wrangler's order>`, the observed
+     ledger, with nothing after the colon when it is empty. The run requires that list to equal the
+     live ledger's names in order, and no run of the named release's commit to be in a nonterminal
+     state (`gh api --paginate
      "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=<SHA>&status=<status>&per_page=100"` answers
      `total_count: 0` with an empty `workflow_runs` on every page, for each of `requested`,
      `queued`, `in_progress`, `waiting` and `pending`; a page that cannot be read, or that lacks
      either field, ends the run), so that nothing applies after the snapshot was taken. The named
-     release's own file, read at its SHA (`gh api "repos/${GITHUB_REPOSITORY}/contents/<the site's
-     path to it>?ref=<SHA>"`), and this release's, must each declare the same `Worker:`, `Account:`,
-     `D1:` and `Bucket:` as the file of the release that owns the install, the oldest entry of the
-     listing: authority over the target comes from that one authorization and from nothing since. A
-     handoff that changes any of the four is refused, and a later handoff that carries or repeats
-     the change is refused with it, so a handoff cannot move the install to another Worker, account,
-     database or bucket. Its Strata commit is not the successor's to choose: on the wiki it is the
-     named SHA itself, and on an installed site it is the commit the named release's own lockfile
-     records for `@nevrlabs/strata` — the selected site's own directory:
-     `sites/<name>/pnpm-lock.yaml`, or the repository root's when the site is installed there, read
-     as `contents/<site>/pnpm-lock.yaml?ref=<SHA>` (`pnpm-lock.yaml` for a root install) — which the
-     `Resumes:` line must repeat. The named release must be the last one that could have left the
-     ledger the database holds: the newest entry of that listing older than this release that passes
-     three tests, and an entry that fails any of them is passed over, whatever it was refused for.
-     Its file declares the owner's four values; a handoff that changed the target never acquired
-     authority. For a handoff, its own `Ledger:` line is an ordered prefix of the live ledger: one
-     refused because that line did not match could not have left what the database holds, and naming
-     it would force the next release to carry a pin that never wrote. And its own migration list
-     holds the live ledger as an ordered prefix. An entry that passes is indistinguishable from one
-     that was adopted and stopped before applying anything, so it is named. Any other name stops the
-     gate, so that a new handoff cannot pass over the one that last touched the ledger. Every
-     release that may write to the database is in that listing by that rule: a successor writes only
-     as the commit that last modified the file, so no writer is missing when the next handoff looks
-     for its predecessor. That list is read at the named Strata commit, as every list is, and the
-     live ledger must be an ordered prefix of the package's `migrations/` at that commit and at this
-     release's: a ledger the named release's own list cannot contain was not left by it. The named
-     Strata commit must be contained in this release's (`gh api
-     repos/NevrLabs/strata/compare/<named>...<this release's>` answering `ahead` or `identical`), so
-     that by rule 1 the interrupted release's files are an ordered prefix of the target's; then the
-     empty baseline admits the live ledger as above and the release applies what is left. A handoff
-     is adopted once, on that exact ledger; one that itself stopped after applying files is not
-     retried, because nothing can tell its progress from another release's — it is named by a new
-     handoff, with the ledger it left, and the gate checks that it is named. The file is deleted in
-     the first release after a receipt shows a serving version: a release that carries it afterwards
-     finds a Worker with deployments and is an ordinary one. On the empty baseline `added` is every
-     file in the package's `migrations/` at this release's commit, and the upgrade-edge check does
-     not apply.
+     release's own file, read at its SHA
+     (`gh api "repos/${GITHUB_REPOSITORY}/contents/<the site's path to it>?ref=<SHA>"`), and this
+     release's, must each declare the same `Worker:`, `Account:`, `D1:` and `Bucket:` as the file of
+     the release that owns the install, the oldest entry of the listing: authority over the target
+     comes from that one authorization and from nothing since. A handoff that changes any of the
+     four is refused, and a later handoff that carries or repeats the change is refused with it, so
+     a handoff cannot move the install to another Worker, account, database or bucket. Its Strata
+     commit is not the successor's to choose: on the wiki it is the named SHA itself, and on an
+     installed site it is the commit the named release's own lockfile records for `@nevrlabs/strata`
+     — the selected site's own directory: `sites/<name>/pnpm-lock.yaml`, or the repository root's
+     when the site is installed there, read as `contents/<site>/pnpm-lock.yaml?ref=<SHA>`
+     (`pnpm-lock.yaml` for a root install) — which the `Resumes:` line must repeat. A contents
+     response that is absent, is not a file, or cannot be parsed as a lockfile ends the run: the pin
+     is never taken from the handoff's word alone. The predecessor is the newest eligible candidate,
+     never the release that last wrote the ledger: the newest entry of that listing older than this
+     release whose file passes the tests below, and an entry that fails any of them is passed over.
+     The rule does not prove who wrote the ledger, and no earlier review, failed run or refused
+     handoff is read as evidence that anything did. The tests: its file parses — the owner's four
+     `Key: value` lines, and for a handoff also `Resumes:` with a full 40-hex SHA and a Strata
+     commit, and `Ledger:`, empty or not; a handoff that lacks either line or the pin's syntax is
+     refused as a predecessor, and only the owner is exempt from handoff syntax; its file declares
+     the owner's four values, so a handoff that changed the target never acquired authority; for a
+     handoff, its own `Ledger:` line is an ordered prefix of the live ledger, since one whose line
+     did not match could not have left what the database holds; and its own migration list holds the
+     live ledger as an ordered prefix. That last test compares lists, not ancestry: the
+     predecessor's `migrations/` is listed at its named Strata commit and the target's at this
+     release's, and the first as many entries of the target's list as the live ledger holds names
+     must equal the predecessor's list of that length, name for name and blob `sha` for blob `sha`;
+     that the named Strata commit is contained in this release's
+     (`gh api repos/NevrLabs/strata/compare/<named>...<this release's>` answering `ahead` or
+     `identical`) is a necessary condition of the handoff and is not the prefix proof, which is
+     never inferred from Git reachability. A ledger the named release's own list cannot contain was
+     not left by it. The pin this release must carry or descend from is the predecessor's, so the
+     handoff names the newest passing candidate and no other: it may not name an older one to get
+     round a nonterminal run of a newer one, which stops it as above. The rule cannot tell a
+     candidate that was admitted and stopped before applying anything from one that was refused yet
+     compatible, so a newer candidate can be named whose pin never wrote; the release then carries
+     that pin or stops for recovery, and the gate does not pretend otherwise. Every release that may
+     write to the database is in that listing by that rule: a successor writes only as the commit
+     that last modified the file, so no writer is missing when the next handoff looks for its
+     predecessor. Then the empty baseline admits the live ledger as above and the release applies
+     what is left. A handoff's reads are ordered, and its write comes last: (1) the immutable
+     identity and target — this run's commit, the owner's and the predecessor's, each read at its
+     SHA, the four values and the pin — and one non-mutating read of the ledger, which selects the
+     predecessor; (2) the predecessor's nonterminal-run read and the held-writer check below; (3) a
+     re-read of the exact ledger, by name and in order, while the release's hold is held, equal to
+     the first read and to the `Ledger:` line adopted; (4) only then initialize or apply, under the
+     freshness rechecks below. A handoff may be re-run while it is still the head of `main` and made
+     no progress: its file is byte-identical to the reviewed one and the live ledger still equals
+     its own `Ledger:` line, so the first read and the re-read show that nothing was adopted and no
+     new evidence is needed — the exact-equality same-head rerun. After any ledger progress, a live
+     ledger longer than the handoff's `Ledger:` line, a new reviewed handoff is required, naming the
+     one that stopped with the ledger it left, and the gate checks that it is named; a handoff is
+     adopted once, on one exact ledger. The file is deleted in the first release after a receipt
+     shows a serving version: a release that carries it afterwards finds a Worker with deployments
+     and is an ordinary one. On the empty baseline `added` is every file in the package's
+     `migrations/` at this release's commit, and the upgrade-edge check does not apply.
    - **Two comparisons, named.** *Live ledger ahead of the serving release* is an interrupted
      upgrade. *Live ledger containing a file outside the target* is a revert or a deployment on
      an older pin. They are checked differently, and neither is a set comparison.
    - **What this release adds is computed, not declared.** `added` is the set of files present in
      the package's `migrations/` at this release's Strata commit and absent at the running
      release's, or every file at this release's commit when there is no running release. Both lists
-     come from `gh api repos/{owner}/{repo}/contents/migrations?ref=<sha>`, the prefix resolved to a
-     full sha by `repos/{owner}/{repo}/commits/<prefix>`: for the wiki the repository is this one,
-     for an installed site it is `NevrLabs/strata`. §2.6 rule 1 makes the history immutable, so a
-     changed file is a new name — and that is read back here, not assumed: every name present at
-     both commits must answer the same blob `sha` in both listings, and one that differs stops the
-     release, because the ledger holds the name and the new code would expect the other body. A name
-     the target does not carry is not compared here: a reviewed revert to an older pin is left to
-     the ledger check and the upgrade edge below.
-   - **The database and the attachment bucket are the serving version's.** `pnpm exec wrangler
-     versions view <the serving version id read above> --name <worker> --config <config> --json`
-     prints the serving version (`wrangler@4.172.1 wrangler/src/versions/view.ts:67-70`), whose
-     `resources.bindings` (`:99`) hold each resource binding — the `d1` binding's `id`, and the `r2`
-     binding's `bucket_name` and `jurisdiction`
+     come from the package tree at the verified pin,
+     `gh api repos/{owner}/{repo}/contents/migrations?ref=<sha>`, the prefix resolved to a full sha
+     by `repos/{owner}/{repo}/commits/<prefix>`: for the wiki the repository is this one and the
+     directory is the root's `migrations/`, for an installed site it is `NevrLabs/strata`; never
+     `sites/<name>/migrations`, which no ledger tracks. A listing that is absent or cannot be parsed
+     stops the release. §2.6 rule 1 makes the history immutable, so a changed file is a new name —
+     and that is read back here, not assumed: every name present at both commits must answer the
+     same blob `sha` in both listings, and one that differs stops the release, because the ledger
+     holds the name and the new code would expect the other body. A name the target does not carry
+     is not compared here: a reviewed revert to an older pin is left to the ledger check and the
+     upgrade edge below.
+   - **The database and the attachment bucket are the serving version's.**
+     `pnpm exec wrangler versions view <the serving version id read above> --name <worker> --config
+     <config> --json` prints the serving version (`wrangler@4.172.1
+     wrangler/src/versions/view.ts:67-70`), whose `resources.bindings` (`:99`) hold each resource
+     binding — the `d1` binding's `id`, and the `r2` binding's `bucket_name` and `jurisdiction`
      (`deploy-helpers/src/deploy/helpers/create-worker-upload-form.ts:315-321`; absent is the
      default); those are the API's field names, which the canary reads back once before S5 relies on
-     them. Wrangler itself takes an R2 binding for the same one only when name and jurisdiction
-     match (`deploy-helpers/src/deploy/helpers/provision-bindings.ts:230-243`), and so does this
-     gate. Each must equal what step 7 resolved from the config, or the release stops before any
-     ledger is read. That comparison belongs to a release that has a serving version. A first
-     install has none, so the `versions view` read is not made: its source is the file that
-     authorized it, and there the `d1` binding's `id` must equal the `D1:` line of
-     `deploy/first-install` and the `FILES` binding's `bucket_name` and `jurisdiction` its `Bucket:`
-     line, or the release stops before any ledger is read. The same two values, from the one place
-     reviewed with the owner. A config that pointed at another database, or at another bucket the
-     token can reach, would otherwise pass every check above against that resource: attachments are
-     authorised by rows in D1 and served by key from `FILES`, so a new bucket would make authorised
-     downloads vanish or serve bytes no row covers. Either change would leave the serving version
-     unavailable as a rollback target as well. Changing a site's database, bucket or the bucket's
-     jurisdiction is therefore a separate, reviewed transfer of the paired data, outside this
-     workflow, never a release.
+     them. `DB` and `FILES` are selected from `resources.bindings` by their `name`, never as the
+     first binding of a type, and each must appear exactly once: an absent binding, a second binding
+     of that name, or an id or jurisdiction that cannot be read or that disagrees with the config
+     stops the release before any ledger is read. Wrangler itself takes an R2 binding for the same
+     one only when name and jurisdiction match
+     (`deploy-helpers/src/deploy/helpers/provision-bindings.ts:230-243`), and so does this gate.
+     Each must equal what step 7 resolved from the config, or the release stops before any ledger is
+     read. That comparison belongs to a release that has a serving version. A first install has
+     none, so the `versions view` read is not made: its source is the file that authorized it, and
+     there the `DB` binding's `id` must equal the `D1:` line of `deploy/first-install` and the
+     `FILES` binding's `bucket_name` and `jurisdiction` its `Bucket:` line, each selected by name
+     and each named once, or the release stops before any ledger is read. The same two values, from
+     the one place reviewed with the owner. A config that pointed at another database, or at another
+     bucket the token can reach, would otherwise pass every check above against that resource:
+     attachments are authorised by rows in D1 and served by key from `FILES`, so a new bucket would
+     make authorised downloads vanish or serve bytes no row covers. Either change would leave the
+     serving version unavailable as a rollback target as well. Changing a site's database, bucket or
+     the bucket's jurisdiction is therefore a separate, reviewed transfer of the paired data,
+     outside this workflow, never a release.
   - **The ledger is read and preserved.**
-`pnpm exec wrangler d1 execute DB --remote --config <config> --command "SELECT name FROM d1_migrations ORDER BY id" --json`
-     against the account and database ID step 7 validated gives `applied`, the complete ordered
-     ledger. On an existing database the absence of that ledger is a stop, not an opportunity to
-     initialize it. Only for an expressly authorized new database may `d1 migrations list`
-     initialize it (`wrangler/src/d1/migrations/list.ts:91-99`), only after the empty baseline above
-     proves the database is the newly provisioned target, and only under `migrate: true`. On the
-     empty baseline a release without that permission stops before `list` is called: `list` would
-     create the ledger table, a write to D1 the release may not make, and every file the package
-     carries would be pending in any case. Migration authority is therefore read before any command
-     that can create the ledger, not at the `apply` step alone. `list` is parsed as ordered names,
-     never by exit status: it exits normally with pending files and prints them (`:117-122`).
-     `to-apply` is `added` minus `applied`, and the names `list` reports pending must equal
-     `to-apply` exactly, **in Wrangler's order**.
+    `pnpm exec wrangler d1 execute DB --remote --config <config> --command "SELECT name FROM
+    d1_migrations ORDER BY id" --json` against the account and database ID step 7 validated gives
+    `applied`, the complete ordered ledger. On an existing database the absence of that ledger is a
+    stop, not an opportunity to initialize it, and that `SELECT` is also what proves the table
+    exists before `list` is called, because `list` is not a pure read: it runs
+    `CREATE TABLE IF NOT EXISTS` for the ledger table on every call, a caught-up database included
+    (`wrangler/src/d1/migrations/list.ts:91-99` calls `initMigrationsTable`, `helpers.ts:410-439`,
+    whose statement is `:146-153`), which creates nothing where the table is and creates it where it
+    is not. So the two terms are these. **No initialization** means no `CREATE TABLE` that creates:
+    on an existing database the table is proven present first, so the statement `list` issues
+    changes nothing. **No SQL mutation** means no write at all, and only the first read above, a
+    `SELECT`, is held to it. Only for an expressly authorized new database may `d1 migrations list`
+    initialize it, only after the empty baseline above proves the database is the newly provisioned
+    target, and only under `migrate: true`. On the empty baseline a release without that permission
+    stops before `list` is called: `list` would create the ledger table, a write to D1 the release
+    may not make, and every file the package carries would be pending in any case. Migration
+    authority is therefore read before any command that can create the ledger, not at the `apply`
+    step alone. `list` is parsed as ordered names, never by exit status: it exits normally with
+    pending files and prints them (`:117-122`). `to-apply` is `added` minus `applied`, and the names
+    `list` reports pending must equal `to-apply` exactly, **in Wrangler's order**.
    - **The ordered-prefix rule.** On the normal migration path the live ledger must be an ordered
      prefix of the tested target history; an out-of-order history fails, whatever its set of
      names. A pending file outside `added` was left by another release or by a failed run of a
      release this one does not carry, and fails here.
-   - **When the ledger differs.** Whenever the live ledger differs from the serving release's
-     expected ledger, or contains names outside the target, the release needs
-     `deploy/ledger.expected` to equal the exact ordered live state, and reviewed evidence for
-     the actual serving release, the target site configuration and that ledger. A revert leaves
-     D1 unchanged and needs that evidence even when it is an operator rollback and the data or
-     schema changed. A release that changes which paths run — sign-in turned on or off — on a
-     ledger that differs records its own evidence, because the release that applied those files
-     was proved for its configuration, not for this one.
-   - **A retry is not such a release.** When the live ledger holds every file of the serving
-     release's list and, after them in Wrangler's order, only files this release adds — part of
-     `added` or all of it — the difference is what an interrupted run of this release leaves: its
-     files, some or all, applied before activation. The ledger records names, not bytes; the
+   - **A differing ledger needs evidence — one rule.** Whenever the live ledger differs from the
+     serving release's expected ledger — it is not exactly the serving release's list — or contains
+     names outside the target, the release needs `deploy/ledger.expected` to equal the exact ordered
+     live state, and reviewed evidence for the actual serving release, the target site configuration
+     and that ledger, with one exception, the exact reviewed retry of the next bullet and no other.
+     A revert leaves D1 unchanged and needs that evidence even when it is an operator rollback and
+     the data or schema changed. A release that changes which paths run — sign-in turned on or off —
+     on a ledger that differs records its own evidence, because the release that applied those files
+     was proved for its configuration, not for this one. A ledger that lacks a file of the serving
+     release, or holds a name this release does not carry, is not a retry: it takes this rule, or
+     the reviewed revert below if it is eligible, and is never excused on same names alone. Older
+     pins and reverts pass only through their reviewed edge and the exact ledger.
+   - **The exception: the exact reviewed retry.** The live ledger holds the serving release's whole
+     list and, after it in Wrangler's order, only files this release adds — part of `added` or all
+     of it: the difference is what an interrupted run of this very release leaves, its files, some
+     or all, applied before activation. The exception is granted only on the exact tuple the
+     rehearsal tested: the same actual serving release, read as above, the same target, and the
+     exact tested ordered ledger prefix with identical installed bytes — the bytes `list` and
+     `apply` will use, read from the installed package and equal to the verified package inputs of
+     steps 2 and 4, not only the repository blobs whose names match. Where the installed and
+     effective SQL is not demonstrated so, the exception is not granted: the release requires the
+     exact `ledger.expected` plus new reviewed evidence. The ledger records names, not bytes; the
      gate's merged-pin check (step 2) and §2.6 rule 1 are what make a name this release's SQL — a
-     file a merged predecessor introduced is never edited after that merge — so a file this
-     release carries is a retry too, and a pin from an unmerged branch never reaches this step.
-     Each such state is a prefix this release's pull request tested, the new release reading what
-     the old one wrote at it (§2.6 rule 2), so the release needs neither `deploy/ledger.expected`
-     nor new evidence: it keeps the upgrade edge and the evidence it was reviewed with, computes
+     file a merged predecessor introduced is never edited after that merge — so a file this release
+     carries is a retry too, and a pin from an unmerged branch never reaches this step. Each such
+     state is a prefix this release's pull request tested, the new release reading what the old one
+     wrote at it (§2.6 rule 2), so the exception needs neither `deploy/ledger.expected` nor new
+     evidence: the release keeps the upgrade edge and the evidence it was reviewed with, computes
      `to-apply` as above, and applies only what is left. The run that left the ledger may have been
-     another release's, and the exemption does not rest on that release's review: a name binds
-     bytes, so the database stands at a prefix this release's own rehearsal covered with this
-     release's own configuration while the serving release ran against it. The evidence kept is
-     that one, and it must be attributable to this release's reviewed change, as the upgrade edge
-     below requires; a release that changed its effective configuration after that rehearsal is
-     not covered and fails there. A ledger that lacks a file of the
-     serving release, or holds a name this release does not carry, is not a retry and stops as
-     above.
-   - **The upgrade edge.** Two files carry the upgrade evidence, and `deploy/first-install` the
-     first-install target; all are read from this release's commit, because all are in its pull
-     request's diff; nothing repository-wide is consulted. `deploy/upgrade-from` holds the
+     another release's, and the exception rests neither on that release's review nor on its
+     ancestry: a name binds bytes, so the database stands at a prefix this release's own rehearsal
+     covered with this release's own configuration while the serving release ran against it. The
+     evidence kept is that one, and it must be attributable to this release's reviewed change, as
+     the upgrade edge below requires; a release that changed its effective configuration after that
+     rehearsal — sign-in or pull mode included — is not covered and fails there. A missing or
+     ambiguous GitHub, Worker or ledger fact — a read that fails, a page that cannot be read, a
+     binding, version or ledger entry that cannot be identified — stops the release; nothing in this
+     rule is inferred.
+   - **The upgrade edge.** Three files are read from this release's commit, and nothing
+     repository-wide is consulted; being read from that commit does not put each one in its pull
+     request's diff, so each has a rule for when it must change there: `deploy/upgrade-from` is
+     added or changed in the pull request whenever the Strata pin changes and the release adds a
+     migration file, and for a different-pin revert whose target already carries files the ledger
+     holds; `deploy/ledger.expected` is added or changed in the pull request whenever the live
+     ledger it must equal differs from the serving release's expected ledger, as the rule above
+     requires, while a same-pin caught-up release needs neither file, as below says;
+     `deploy/first-install` is added by the pull request that authorizes the first install, changed
+     only by a reviewed handoff — its `Resumes:` and `Ledger:` lines — and removed by the first
+     release after a receipt shows a serving version. A file carried byte-identical needs no change;
+     a release that must change one and does not fails here. `deploy/upgrade-from` holds the
      space-separated tags of the releases this one may start from, in the form step 10 writes them,
      `strata-<site 12 hex>-<strata 12 hex>`; the running release's tag, read above, must be in it.
      An entry binds both halves of the serving release: its Strata half carries the supported edges
@@ -1062,11 +1158,13 @@ Steps, in order:
      pattern, or to order that invalidate the tested prefix fail.
    - **Only then `apply`, and only what the database lacks.** With `migrate: true` and `to-apply`
      non-empty: `pnpm exec wrangler d1 migrations apply DB --remote --config <config>`, which
-     applies the pending files in their order; then `list` again, which must report no pending
-     file. With `migrate: false`, `to-apply` must be empty and nothing is applied: a release
-     that carries a file the database lacks fails here. A retry of a release whose files were
-     applied before its deploy failed is the retry case above: it finds `to-apply` empty,
-     applies nothing and deploys; a revert to an older pin does the same; neither reapplies a
+     applies the pending files in their order; then `list` again, which must report no pending file.
+     With `migrate: false`, `to-apply` must be empty and nothing is applied: a release that carries
+     a file the database lacks fails here. A retry of a release whose files were applied before its
+     deploy failed is the retry case above: it finds `to-apply` empty, applies nothing and deploys;
+     a revert to an older pin whose `to-apply` is empty mutates nothing likewise, and only after the
+     older target passed the compatibility evidence and the upgrade edge and its own zero-pending
+     read — "does the same" is no mutation, never an exemption from those gates; neither reapplies a
      file nor skips one it carries and the database lacks. `migrate` is a permission the caller
      grants a release, never a statement of what it contains.
    - **The compatibility evidence is review evidence.** The sequence of §2.6 rule 2 — old reads and
@@ -1087,29 +1185,33 @@ Steps, in order:
      `apply` would then run against a Worker this release was never rehearsed with. So the
      boundaries above each re-read the serving version id as step 9 did, and it must be the id step
      9 recorded; a different one, or a Worker with no serving version where step 9 read one, ends
-     the release before that write: nothing is applied at the first boundary, and at the last, after
-     `apply`, the D1 changes already made remain, as the freshness check above says. A read cannot
-     see what starts after it, so from step 9's read to step 11's receipt the release is under the
-     all-writer hold of §5: the run reads, with its own token and completely, `production`'s
-     deployments and the repository's nonterminal runs, judges each as §5 judges it, by the workflow
-     files at its own SHAs, and goes on only while every nonterminal deployment of `production`
-     carries the `sha` of this run or of a run so judged, and no job that can resolve to
-     `production` is in flight or waiting outside this run's own concurrency group,
-     `strata-deploy-<repository>-main`, where it cannot start until this run ends. The judgement is
-     by job, not by run, and this run's own jobs are read the same way: a run is left alone only
-     when it cannot write or every job of it that can resolve to `production` sits in that group,
-     and a second such job of this run, or of a queued one, outside the group is a writer like any
-     other. A run that cannot write, a pull-request check or a dry run, is left alone; a writer in
-     another group is waited for, and one waiting for approval is refused. An unreadable page, or a
-     run whose files cannot be read, ends the release before the write. The writers no list shows
-     are held by an acknowledged hold with a start and an end. Its start is the approval that lets
-     this job run: it precedes every step of the release, these reads included, and the required
-     reviewers approve no other deployment of `production` from it while this release's own shows
-     `in_progress` on the environment's page. Its end is the terminal state of that deployment, step
-     11's receipt or a failure. Whoever holds an account token deploys nothing in the same window.
+     the release before that write, and a first install re-reads its own baseline instead, no
+     deployments or no Worker, and a deployment or a Worker where there was none ends it the same
+     way: nothing is applied at the first boundary, and at the last, after `apply`, the D1 changes
+     already made remain, as the freshness check above says. A read cannot see what starts after it,
+     so from step 9's read to step 11's receipt the release is under the all-writer hold of §5: the
+     run reads, with its own token and completely, `production`'s deployments and the repository's
+     nonterminal runs, judges each as §5 judges it, by the workflow files at its own SHAs, and goes
+     on only while every nonterminal deployment of `production` carries the `sha` of this run or of
+     a run so judged, and no job that can resolve to `production` is in flight or waiting outside
+     this run's own concurrency group, `strata-deploy-<repository>-main`, where it cannot start
+     until this run ends. The judgement is by job, not by run, and this run's own jobs are read the
+     same way: a run is left alone only when it cannot write or every job of it that can resolve to
+     `production` sits in that group, and a second such job of this run, or of a queued one, outside
+     the group is a writer like any other. A run that cannot write, a pull-request check or a dry
+     run, is left alone; a writer in another group is waited for, and one waiting for approval is
+     refused. An unreadable page, or a run whose files cannot be read, ends the release before the
+     write. The writers no list shows are held by an acknowledged hold with a start and an end. Its
+     start is the approval that lets this job run: it precedes every step of the release, these
+     reads included, and the required reviewers approve no other deployment of `production` from it
+     while this release's own shows `in_progress` on the environment's page. Its end is the terminal
+     state of that deployment, step 11's receipt or a failure. Whoever holds an account token
+     deploys nothing in the same window.
    - **With `migrate: false` there is a second condition.** Zero pending files, and for S3
-     additionally A2's deployed receipt for this same database and its exact frozen ordered
-     ledger, before the upload; S3 must not initialize or apply on it (§10).
+     additionally A2's deployed receipt for this same database and its exact frozen ordered ledger,
+     before the upload; S3 neither initializes nor applies on it (§10): its `list` is permitted only
+     on the proven table, where the `CREATE TABLE IF NOT EXISTS` it issues creates nothing, and that
+     is the whole of what it may do.
 
 10. **Deploy.**
 `pnpm exec wrangler deploy --secrets-file "$RUNNER_TEMP/secrets.json" --tag "strata-${GITHUB_SHA:0:12}-${STRATA_SHA:0:12}" --message "site ${GITHUB_SHA} strata ${STRATA_SHA}"`,
@@ -1127,9 +1229,10 @@ Steps, in order:
 
 11. **Receipt, before anything calls the release finished.** Read `Current Version ID` from
     `deploy.log` (`deploy.ts:1018`). Record the exact version, deployment, tag, Worker name,
-    effective account, D1 ID, the site and package full SHAs, and a retrievable clean config
-    reference — the commit plus path, or a non-secret retained config artifact — and verify it
-    before release. Query both `deployments status --json --name <worker> --config <config>`
+    effective account, the D1 ID and the attachment bucket's name and jurisdiction, the site and
+    package full SHAs, and a retrievable clean config reference — the commit plus path, or a
+    non-secret retained config artifact — and verify it before release. Query both
+    `deployments status --json --name <worker> --config <config>`
     (`wrangler/src/versions/deployments/status.ts:67-69`; the normal output deliberately omits the
     deployment id, `:104-110`) and
     `versions view <version-id> --name <worker> --config <config> --json`
@@ -1202,15 +1305,16 @@ by §4.4.
 
 - **Before a risky deploy** (S3, and a site's first deploy after a package update) the operator
   records what serves at 100 percent, with the receipt fields of §4 step 11: the exact version,
-  deployment and tag, the Worker name, the effective account, the D1 ID, the site and package full
-  SHAs, and the config path and account the rollback command will need, plus a retrievable clean
-  config reference. The version id is the rollback target. Competing deploys and re-runs are frozen
-  for the window: `STRATA_DEPLOY_FREEZE` is set, so step 2 refuses every deploy arm, and no manual
-  dispatch or re-run is started either. The freeze stops what has not started; a deploy that passed
-  the gate before it was set runs on. The hold is taken before any read: from the moment the freeze
-  is set the environment's required reviewers approve no other run, and whoever holds an account
-  token deploys nothing, until the end of the rollback's verification. The operator then asks for
-  the active runs, for the site's repository: `gh api --paginate
+  deployment and tag, the Worker name, the effective account, the D1 ID and the attachment bucket
+  with its jurisdiction, the site and package full SHAs, and the config path and account the
+  rollback command will need, plus a retrievable clean config reference. The version id is the
+  rollback target. Competing deploys and re-runs are frozen for the window: `STRATA_DEPLOY_FREEZE`
+  is set, so step 2 refuses every deploy arm, and no manual dispatch or re-run is started either.
+  The freeze stops what has not started; a deploy that passed the gate before it was set runs on.
+  The hold is taken before any read: from the moment the freeze is set the environment's required
+  reviewers approve no other run, and whoever holds an account token deploys nothing, until the end
+  of the rollback's verification. The operator then asks for the active runs, for the site's
+  repository: `gh api --paginate
   "repos/{owner}/{repo}/actions/workflows/deploy.yml/runs?status=<status>&per_page=100"` for each of
   `requested`, `queued`, `in_progress`, `waiting` and `pending`, every page read, and waits until
   all five answer `total_count: 0` with an empty `workflow_runs` on every page; a page that cannot
@@ -1657,7 +1761,7 @@ The response-header section, `docs/design.md` §8, gains one sentence: a site's 
 
 | PR | Scope | Test that proves it |
 |---|---|---|
-| **S1** package shape | §2.2 JSDoc conversion; §2.3 middleware move and registration; §2.4 S1 delta, `pnpm-lock.yaml`, toolchain pin, frozen installs; `src/push-worker.ts`; `docs/design.md:16,21` correction. The root stays the wiki's install. | Existing CI unchanged and green. New job "package installs into a clean site": `pnpm pack`; a scratch project from `test/fixtures/consumer/` outside the workspace (its own `package.json` naming the tarball and the three peers, `astro.config.mjs`, `wrangler.jsonc` with local bindings, `src/worker.ts` shim, `src/env.d.ts`, `tsconfig.json`, `src/content.config.ts`); `pnpm install`; `node -e "import('@nevrlabs/strata').then(m => { if (typeof m.strata !== 'function') process.exit(1) })"`; `wrangler types`; `astro sync && astro check`; `astro build`; `wrangler d1 migrations apply DB --local --config wrangler.jsonc`; preview, then `/docs/` 200 with the seeded page, `Cache-Control: private, no-store` and the CSP (proof that the registered middleware ran and built a Reader), then `node_modules/@nevrlabs/strata/scripts/csp-hashes.mjs` over that page's HTML and the header it received. The fixture installs the pinned pnpm and Node, `astro check`, TypeScript, Wrangler and all three peers; its migrations and its preview use one fixture-only state path, never the default shared state; and S1 is blocked on the package-source check, this clean-consumer check and the rendered request (H). |
+| **S1** package shape | §2.2 JSDoc conversion; §2.3 middleware move and registration; §2.4 S1 delta — `eslint.k1.mjs` created, imported by the root config, exported and packed as `./eslint/k1` — `pnpm-lock.yaml`, toolchain pin, frozen installs; §2.6 rule 1's check in `ci.yml`, required there before the first pin relies on the rule; `src/push-worker.ts`; `docs/design.md:16,21` correction. The root stays the wiki's install. | Existing CI unchanged and green, plus the rule 1 check with its four fixtures. New job "package installs into a clean site": `pnpm pack`; a scratch project from `test/fixtures/consumer/` outside the workspace (its own `package.json` naming the tarball and the three peers, `astro.config.mjs`, `wrangler.jsonc` with local bindings, `src/worker.ts` shim, `src/env.d.ts`, `tsconfig.json`, `src/content.config.ts`); `pnpm install`; `node -e "import('@nevrlabs/strata').then(m => { if (typeof m.strata !== 'function') process.exit(1) })"`; `wrangler types`; `astro sync && astro check`; `astro build`; `wrangler d1 migrations apply DB --local --config wrangler.jsonc`; preview, then `/docs/` 200 with the seeded page, `Cache-Control: private, no-store` and the CSP (proof that the registered middleware ran and built a Reader), then `node_modules/@nevrlabs/strata/scripts/csp-hashes.mjs` over that page's HTML and the header it received. The fixture installs the pinned pnpm and Node, `astro check`, TypeScript, Wrangler and all three peers; its migrations and its preview use one fixture-only state path, never the default shared state; and S1 is blocked on the package-source check, this clean-consumer check and the rendered request (H). |
 | **S2** home rule | §6: `home` option, `src/plugin/routes/home.ts`, the guard; `src/pages/index.astro` deleted with `home: 'docs'` in the same commit; `signIn: false` if Q3 is answered "public only" by then (§5) | `test/plugin/home.test.ts`; the fixture builds of §6; smoke: `/` → 302 `/docs/` with CSP and `private, no-store` |
 | **A1, A2, A5** | §12.11 rows, unchanged | as §12.11 |
 | **S3** move the wiki into `sites/wiki` (**risky; gated on Q-W and Q-T**) | every row of §3 under S3; `site-deploy.yml`; `deploy.yml` as caller with `migrate: false` | below: both projects' checks pass before the root install is removed, A2's deployed run receipt for the same database and the exact frozen ordered ledger, and the cutover rehearsal G requires |
@@ -1710,27 +1814,28 @@ only after the cleanup's readback.
 on `main` (Q-B) with a `required_status_checks` rule naming `site / site` and `site-checks` and a
 `pull_request` rule with a required review and no bypass actor — the rules read back from
 `repos/{owner}/{repo}/rules/branches/main` (§4 step 2), and each applicable ruleset's bypass list
-read back by hand, by an administrator, on the ruleset settings page or with `gh api
-repos/{owner}/{repo}/rulesets/{id}` under an administrator's own login, because no workflow token
-can read it; and a deploy only from a merged pull request that an approval covers, which the gate
-reads on every deploy — the repository is unprotected today (`gh api
+read back by hand, by an administrator, on the ruleset settings page or with
+`gh api repos/{owner}/{repo}/rulesets/{id}` under an administrator's own login, because no workflow
+token can read it; and a deploy only from a merged pull request that an approval covers, which the
+gate reads on every deploy — the repository is unprotected today (`gh api
 repos/NevrLabs/strata/branches/main` → `"protected": false`, no rulesets, read 2026-12-11); A2's
 deployed ledger, evidenced by its run receipt; **no pending migration and no `apply`** — S3's caller
 passes `migrate: false`, and step 9 reads the exact frozen ordered ledger and requires zero pending,
 failing instead of applying, which is what makes S3 schema-neutral; and the serving deployment and
 version recorded with `deployments status --json --name <worker> --config <config>` together with
-that config path, the account, the D1 ID and the two full SHAs, with deploys frozen (§4.4). The
-wiki's production values are set in its `production` environment and the repository-level secrets of
-those names are deleted (`gh secret delete`, which errors on a name that is not there — the App trio
-was not there on 2026-12-11), both read back again afterwards and the organisation's list for the
-wiki read as §5 step 7 has it, before the pull request that adds the mapping caller first runs: its
-own check run maps the names on the pull-request arm, and a repository-level copy is what a
-same-repository pull request's `${{ secrets.NAME }}` resolves there. Today's workflow reads its
-Cloudflare credentials and the App trio as repository secrets (`.github/workflows/deploy.yml:20-21`,
-`scripts/guards.mjs:86-87`), and until those copies are gone the pull-request arm receives them and
-the boundary of §4.1 does not hold for the wiki. From that deletion until S3 merges — for as long as
-that pull request stays open, so it is opened when its merge is planned — the legacy workflow cannot
-deploy, its values being gone: nothing deploys in that interval, by design.
+that config path, the account, the D1 ID, the attachment bucket and its jurisdiction, and the two
+full SHAs, with deploys frozen (§4.4). The wiki's production values are set in its `production`
+environment and the repository-level secrets of those names are deleted (`gh secret delete`, which
+errors on a name that is not there — the App trio was not there on 2026-12-11), both read back again
+afterwards and the organisation's list for the wiki read as §5 step 7 has it, before the pull
+request that adds the mapping caller first runs: its own check run maps the names on the
+pull-request arm, and a repository-level copy is what a same-repository pull request's
+`${{ secrets.NAME }}` resolves there. Today's workflow reads its Cloudflare credentials and the App
+trio as repository secrets (`.github/workflows/deploy.yml:20-21`, `scripts/guards.mjs:86-87`), and
+until those copies are gone the pull-request arm receives them and the boundary of §4.1 does not
+hold for the wiki. From that deletion until S3 merges — for as long as that pull request stays open,
+so it is opened when its merge is planned — the legacy workflow cannot deploy, its values being
+gone: nothing deploys in that interval, by design.
 
 The window is controlled as one merge:
 
