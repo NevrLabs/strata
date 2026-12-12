@@ -16,15 +16,13 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 22.23.5
 
-      # No lockfile is committed yet (the build gate is CI); freeze it once one exists.
-      - run: pnpm install --no-frozen-lockfile
+      # pnpm-lock.yaml is committed; the pin is packageManager's.
+      - run: pnpm install --frozen-lockfile
 
       - name: Generate Worker types
         run: pnpm types
