@@ -1157,8 +1157,9 @@ Steps, in order:
      each of `requested`, `queued`, `in_progress`, `waiting` and `pending`, lists every run of that
      commit; each listed run is then read by its jobs, as the census below reads it, and the
      requirement is that none of them can write to this database — a known non-writing check, a CI
-     run on that SHA included, is left alone, and `total_count` by itself is no answer; a page that
-     cannot be read, or that lacks either field, ends the run), the `head_sha` filter being the
+     run on that SHA included, is left alone, and the query has no raw zero-count condition —
+     `total_count: 0` or an empty `workflow_runs` array is no answer by itself; a page that cannot
+     be read, or that lacks either field, ends the run), the `head_sha` filter being the
      exact-SHA check that binds the query to that commit, so that nothing applies after the snapshot
      was taken. For the current, owner, named and other candidate releases the marker and, where
      needed, the selected lockfile are resolved at their exact SHAs by verifying the regular
@@ -1523,7 +1524,10 @@ Steps, in order:
        production deployments, carrying the legacy workflow's id across the revisions of its file,
        and resolving each entry to its exact execution identity and its current status from complete
        result sets: a SHA alone, a displayed status alone, or an unreadable or capped response
-       clears nobody. What a window allows is written with it, as the jobs it admits, each recorded
+       clears nobody. At each boundary repeat the complete classified run/deployment census — every
+       approval, capture and write this contract names depends on it, and the predecessor query of
+       step 9 keeps its exact SHA and full result checks but has no raw zero-count condition. What a
+       window allows is written with it, as the jobs it admits, each recorded
        when it is admitted. A normal release allows only its named job, its own dispatch by run id
        and attempt. A risky release (§4.4, §5, §10) reserves, freezes, drains, captures its
        baseline, and only then lifts only the freeze for that one recorded, protected dispatch. A
@@ -1575,15 +1579,18 @@ Steps, in order:
      nonterminal set includes `requested`, which the four older names miss. The census carries the
      legacy workflow's id, observed where §10's window records it, across the revisions of the file
      that window edits; that file is queried by name separately only when the census needs it for
-     complete coverage. A joined same-group queued job is exempt only if it cannot be admitted
-     through the entire reservation, including recovery, not just while the current job is running:
-     it cannot start until this run ends, it must pass the head gate again when it does, and the
-     reservation outlasts it through the recovery the window names. That is the evidence the
-     exemption rests on, and any deployment record related to that job is cleared with it on that
-     same proof, never on the run listing alone. Where that evidence is missing, the job is denied
-     or cancelled and drained like any other writer. The
-     approval-to-terminal read of a deployment and the operator's rollback verification of §4.3 are
-     different reads of different endpoints; neither is inferred from the other.
+     complete coverage. A joined same-group queued job and its deployment are exempt only with
+     evidence that its admission remains blocked after the current job terminates and through all
+     recovery: the group slot does not admit it until this run ends, no reviewer approves it while
+     the window stands, and every gate it would read when it does start — the freeze and the head
+     gate — still refuses it, with the reservation outlasting it through the recovery the window
+     names. That evidence is read at each boundary, not once: a job already approved, or one whose
+     approval-time reads cannot be shown to refuse it while the freeze is lifted for another
+     recorded run, is not exempt. Otherwise it is denied or cancelled and drained like any other
+     writer, and any deployment record related to it is cleared only on the same proof, never on
+     the run listing alone. The approval-to-terminal read of a deployment and the operator's
+     rollback verification of §4.3 are different reads of different endpoints; neither is inferred
+     from the other.
    - **What the hold does not see.** A Worker/version or GitHub read is a readback, not a lock
      across writers: it proves what serves and what runs at the moment of the read, and the
      reservation of the approvers and the account writers is what holds the rest. The drain is
@@ -1696,27 +1703,33 @@ by §4.4.
     Worker name, the effective account, the D1 ID and the attachment bucket with its jurisdiction,
     the site and package full SHAs, and the config path and account the rollback command will need,
     plus a retrievable clean config reference. The version id is the rollback target. Competing
-    deploys and re-runs are frozen for the window: `STRATA_DEPLOY_FREEZE` is set, so step 2 refuses
-    every deploy arm, and no manual dispatch or re-run is started either. The freeze stops what has
-    not started; a deploy that passed the gate before it was set runs on. The hold is a different
-    thing: it is the writer hold of §4.1 step 9, taken before any read and by its one wording — the
-    reservation with every authorized approver and every capable writer — dashboard and OAuth
-    operators included — the other waiting writers denied or cancelled, and the drain — and kept
-    until the rollback's verification ends. The window allows three writers and no others, each
+    deploys and re-runs are frozen for the window: `STRATA_DEPLOY_FREEZE` is set, so step 2
+    refuses every deploy arm, and no competing manual dispatch or re-run is started either — the
+    one recorded dispatch this path names below is the only one admitted, and it is admitted at
+    its own stage. The freeze stops what has not started; a deploy that passed the gate before it
+    was set runs on. The hold is a different thing: it is the writer hold of §4.1 step 9, taken
+    before any read and by its one wording — the reservation with every authorized approver and
+    every capable writer — dashboard and OAuth operators included — the other waiting writers
+    denied or cancelled, and the drain — and kept until the rollback's verification ends. The
+    window allows three writers and no others, each
     recorded when it is admitted: the release's own dispatch, its named job by run id and attempt,
     which was started before the freeze was set and waits for the environment's approval while the
     window is taken: it is exempt from the drain below and stays unapproved until the baseline is
     recorded, and it has not passed the gate — the gate reads the freeze after the approval — so
     once the baseline is recorded the freeze is lifted for that one recorded run id and attempt
-    before its approval is given, as path (b) does for its revert, while the hold stays; and a
+    before its approval is given, as path (b) does for its revert, while the hold stays. The lift is
+    verified by its own readback before the approval, and the rehearsal records what that parked
+    attempt actually reads at approval time; where that approval-time freeze read cannot be proved,
+    this path uses the fresh dispatch of path (b) or stops, never a re-run. And a
     dispatch that has already passed that approval, or whose deploy has started, is not one this
     capture can protect: its rollback target is the serving version its own step 9 recorded before
     its first write, the operator's read must equal that id, and a difference stops the window; path
     (b)'s reviewed revert, as one fresh dispatch of the verified head after only the freeze is
     lifted for it, its run, job and attempt recorded and checked before the approval; and path (a)'s
     rollback, the named operator action. Every other push or dispatch admission is blocked through
-    the reservation. No capable writer deploys anything in it except that one recorded-baseline
-    rollback, and no other run or person writes. The operator then makes the hold's drain, the one
+    the reservation. No capable writer deploys anything in it except the writers the window names
+    — the release's recorded dispatch, path (b)'s one fresh dispatch, or path (a)'s named rollback
+    — and no other run or person writes. The operator then makes the hold's drain, the one
     census of §4.1 step 9, by its reads and its classification, for the site's own repository and
     environment: every nonterminal run in the repository, whatever its file and revision — the
     legacy workflow's id carried across the revisions of its file — and every `production`
@@ -1731,6 +1744,11 @@ by §4.4.
     is approved or in flight between a drain and the capture, because a separately approved
     production job could otherwise replace the recorded baseline or supersede the restored version
     after its readback.
+    If the recorded dispatch fails its checks, the freeze is re-set and that census repeated
+    before either recovery path — path (a)'s exact-baseline rollback or path (b)'s reviewed revert
+    — and, where a return of the legacy workflow is possible, that workflow is disabled and read
+    back first, because an ungated file would deploy over the restored version without this
+    window's gate.
 - **Recovery path (a): an operator's version rollback.** `wrangler rollback <version-id> --name
   <worker> --config <config> --message "…"`, with the account in `CLOUDFLARE_ACCOUNT_ID`, run from
   the site's directory by a person, outside the workflow, as the named operator action of the writer
@@ -1885,8 +1903,9 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     and classification (§4.1 step 9), made here by environment — `production`'s deployments, each
     read by its current status and not its history — and over every nonterminal run in the
     repository, whatever its file and revision, with that contract's exemptions and its fail-closed
-    rules: a joined same-group queued job is exempt only on the same-group proof, a known non-writer
-    is left alone, and an unreadable run, page or status stops the cleanup. The reservation names
+    rules: a joined same-group queued job is exempt only on §4.1 step 9's evidence that its
+    admission stays blocked through this whole window and its recovery, a known non-writer is left
+    alone, and an unreadable run, page or status stops the cleanup. The reservation names
     every authorized reviewer and every capable writer for the whole window — the complete eligible
     set, since the required-reviewers setting serializes nothing (§4.1 step 9) — and they approve no
     other run: the approval is the gate every production job that deploys passes, so a withheld
@@ -2629,8 +2648,11 @@ procedure — carrying the legacy workflow's id across the revisions of the file
 no separate legacy query is made once the repository-wide inventory is shown to carry that id;
 disabling does not cancel a run already started, which is why those runs are drained rather than
 assumed gone, and a run already waiting is cancelled or denied first, read through the
-pending-deployment read. Only when the census is quiet is the serving baseline captured, with
-the receipt fields of §4.4. It is the rollback target that a failure after the merge uses.
+   pending-deployment read. At each boundary this window has — the merge readback, the dispatch's
+   record and check, the approval and the rollback — the same classified census is repeated in
+   full, because each of them depends on nothing else writing. Only when the census is quiet is
+   the serving baseline captured, with the receipt fields of §4.4. It is the rollback target that
+   a failure after the merge uses.
 4. **One merge.** Merge only the authorized S3 PR. Read back its exact merge SHA and verify it is
    still `main` and carries the caller; authorize no different SHA. If the head changes, stop; do
    not deploy a successor against the S3 baseline.
