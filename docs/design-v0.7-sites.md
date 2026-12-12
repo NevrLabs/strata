@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8s, answer the automated reviewer's passes on `8ca8f6f`
-through `600bdb7`.
+TypeScript. The fix rounds after it, 8b to 8t, answer the automated reviewer's passes on `8ca8f6f`
+through `96ef5fd`.
 
 ## 0. Where each decision comes from
 
@@ -777,10 +777,14 @@ Steps, in order:
    `SESSION_SECRET`; and, when the App trio is set, `STRATA_GH_APP_ID` → `GITHUB_APP_ID`,
    `STRATA_GH_APP_PRIVATE_KEY` → `GITHUB_APP_PRIVATE_KEY`, `STRATA_GH_INSTALLATION_ID` →
    `GITHUB_INSTALLATION_ID` (the mapping of `deploy.yml:83-85`). Names not applicable are omitted
-   from the file, never written empty. GitHub refuses repository secret names that start with
-   `GITHUB_` (https://docs.github.com/en/actions/reference/security/secrets, naming);
-   `scripts/guards.mjs:82-84` explains our own mapping and `:85-91` checks it, which is not the
-   authority for the rule.
+   from the file, never written empty. Applicable is what step 7 named for this candidate: the names
+   its `secrets.required` lists, and the App trio of a pull site. A value the environment holds for
+   a name the candidate does not take — the sign-in pair on a site's first public-only release, for
+   instance — is neither read nor written, and stays where the serving version uses it. Which names
+   the environment holds is not which names the candidate takes. GitHub refuses repository secret
+   names that start with `GITHUB_` (https://docs.github.com/en/actions/reference/security/secrets,
+   naming); `scripts/guards.mjs:82-84` explains our own mapping and `:85-91` checks it, which is not
+   the authority for the rule.
 
 9. **Head re-read, then the database.** Still on the deploy arm, with the two Cloudflare names in
    scope and `GH_TOKEN` set only on the reads that call GitHub. Re-read `refs/heads/main` as in
@@ -803,70 +807,71 @@ Steps, in order:
      documented outcome on a disposable first install; any other status or authentication error
      stops the release before any migration is applied, and stays fail-closed until the S5 canary
      verifies a documented, scoped no-Worker result on a fresh install. **A production first
-     deploy is authorized in the release itself:** its pull request adds `deploy/first-install`,
-     read from this release's commit like the two files below and naming the Worker, the account
-     and the D1 id step 7 resolves, which must equal it; without that file no release is a first
-     deploy. With it the baseline is accepted from the `deployments status` read only, and only as
-     the documented no-deployments message after a successful query or the not-found result the
-     canary recorded verbatim, code and text. An authentication or permission error, a timeout or
-     any other status stops the release and is never read as an empty baseline; provisioned D1 and
-     R2 then wait, as they are, for the cause to be fixed. The operator may create the Worker
-     beforehand with a version and no deployment — `pnpm exec wrangler versions upload` with the
-     site's `--config`, unexecuted at the time of writing — so that the first read is the documented
-     message. Which run may resume an authorized first install that stopped after applying some or
-     all of its files is decided by one record the gate can read, `main`'s own history. After `git
-     fetch --unshallow origin main` — step 1's clone is one commit deep, and a private repository
-     authenticates the fetch with the run token — `git log --first-parent --diff-filter=AM
-     --format=%H origin/main -- <the site's path to it>` lists, oldest last, every commit that added
-     or modified `deploy/first-install` on the `main` it landed on; the oldest added it, and that
-     commit is the release that owns the install. That record is kept for as long as the repository
-     is, where a workflow's run records are deleted after their retention, and no merge method
-     distorts it: the first-parent line is what landed on `main`. Such a run is a retry of that
-     release only when `github.sha` is that commit — a re-run, or a second dispatch of it:
-     `deploy/first-install` present and no serving version, the live ledger must be an ordered
-     prefix of the package's `migrations/` at `strata-commit` and hold nothing else — the empty
-     baseline then admits exactly that ledger, not only an empty one — and the release applies what
-     is left. A ledger holding any other name is not this install's database and stops it. Any other
-     commit is a successor, and a successor stops unless the file carries a reviewed handoff,
-     whether the ledger is empty or not: the authorization was reviewed with the owner, a release
-     that merely carries the file into `main` was reviewed as no first install, and so may write
-     nothing to the database, not even the first file of an empty one. A revert that removed the
-     file and a later pull request that added it again change nothing: both are younger than the
-     left the ledger. If `main` moved before that release served — the freshness check below stops
-     it, and a stopped release can no longer retry — that handoff is the only way on, written where
-     the authorization is: its `deploy/first-install` — three `Key: value` lines, `Worker: <name>`,
-     `Account: <account id>` and `D1: <database id>`, to which a handoff adds two — also holds
-     `Resumes: <full SHA of the interrupted release> at <its Strata commit>` — one SHA twice on the
-     wiki — and `Ledger: <the applied names, comma-separated, in Wrangler's order>`, the observed
-     ledger, with nothing after the colon when it is empty. The run requires that list to equal the
-     live ledger's names in order, and every run of the named release's commit to have ended (`gh
-     run list -R ${GITHUB_REPOSITORY} --commit <SHA> --json status` answers `completed` for each),
-     so that nothing applies after the snapshot was taken. The named release's own file, read at its
-     SHA (`gh api "repos/${GITHUB_REPOSITORY}/contents/<the site's path to it>?ref=<SHA>"`), must
-     declare the same `Worker:`, `Account:` and `D1:` as this release's, so that a handoff cannot
-     move the install to another Worker or database. Its Strata commit is not the successor's to
-     choose: on the wiki it is the named SHA itself, and on an installed site it is the commit the
-     named release's `pnpm-lock.yaml` records for `@nevrlabs/strata`
-     (`contents/pnpm-lock.yaml?ref=<SHA>`), which the `Resumes:` line must repeat. The named release
-     must be the last one authorized for the install: the newest entry of that listing older than
-     this release — a handoff that modified the file is one such entry — whose own migration list
-     holds the live ledger as an ordered prefix, so that a new handoff cannot name an earlier
-     release and pass over the one that last touched the ledger; any other name stops the gate.
-     Every release that may write to the database is in that listing, because a successor writes
-     only under a handoff, which modifies the file. That list is read at the named Strata commit, as
-     every list is, and the live ledger must be an ordered prefix of the package's `migrations/` at
-     that commit and at this release's: a ledger the named release's own list cannot contain was not
-     left by it. The named Strata commit must be contained in this release's (`gh api
-     repos/NevrLabs/strata/compare/<named>...<this release's>` answering `ahead` or `identical`), so
-     that by rule 1 the interrupted release's files are an ordered prefix of the target's; then the
-     empty baseline admits the live ledger as above and the release applies what is left. A handoff
-     is adopted once, on that exact ledger; one that itself stopped after applying files is not
-     retried, because nothing can tell its progress from another release's — it is named by a new
-     handoff, with the ledger it left, and the gate checks that it is named. The file is deleted in
-     the first release after a receipt shows a serving version: a release that carries it afterwards
-     finds a Worker with deployments and is an ordinary one. On the empty baseline `added` is every
-     file in the package's `migrations/` at this release's commit, and the upgrade-edge check does
-     not apply.
+      deploy is authorized in the release itself:** its pull request adds `deploy/first-install`,
+      read from this release's commit like the two files below and naming the Worker, the account,
+      the D1 id and the attachment bucket step 7 resolves, which must equal them; without that file
+      no release is a first deploy. With it the baseline is accepted from the `deployments status`
+      read only, and only as the documented no-deployments message after a successful query or the
+      not-found result the canary recorded verbatim, code and text. An authentication or permission
+      error, a timeout or any other status stops the release and is never read as an empty baseline;
+      provisioned D1 and R2 then wait, as they are, for the cause to be fixed. The operator may
+      create the Worker beforehand with a version and no deployment — `pnpm exec wrangler versions
+      upload` with the site's `--config`, unexecuted at the time of writing — so that the first read
+      is the documented message. Which run may resume an authorized first install that stopped after
+      applying some or all of its files is decided by one record the gate can read, `main`'s own
+      history. After `git fetch --unshallow origin main` — step 1's clone is one commit deep, and a
+      private repository authenticates the fetch with the run token — `git log --first-parent
+      --diff-filter=AM --format=%H origin/main -- <the site's path to it>` lists, oldest last, every
+      commit that added or modified `deploy/first-install` on the `main` it landed on; the oldest
+      added it, and that commit is the release that owns the install. That record is kept for as
+      long as the repository is, where a workflow's run records are deleted after their retention,
+      and no merge method distorts it: the first-parent line is what landed on `main`. Such a run is
+      a retry of that release only when `github.sha` is that commit — a re-run, or a second dispatch
+      of it: `deploy/first-install` present and no serving version, the live ledger must be an
+      ordered prefix of the package's `migrations/` at `strata-commit` and hold nothing else — the
+      empty baseline then admits exactly that ledger, not only an empty one — and the release
+      applies what is left. A ledger holding any other name is not this install's database and stops
+      it. Any other commit is a successor, and a successor stops unless the file carries a reviewed
+      handoff, whether the ledger is empty or not: the authorization was reviewed with the owner, a
+      release that merely carries the file into `main` was reviewed as no first install, and so may
+      write nothing to the database, not even the first file of an empty one. A revert that removed
+      the file and a later pull request that added it again change nothing: both are younger than
+      the left the ledger. If `main` moved before that release served — the freshness check below
+      stops it, and a stopped release can no longer retry — that handoff is the only way on, written
+      where the authorization is: its `deploy/first-install` — four `Key: value` lines, `Worker:
+      <name>`, `Account: <account id>`, `D1: <database id>` and `Bucket: <the attachment bucket's
+      name>`, to which a handoff adds two — also holds `Resumes: <full SHA of the interrupted
+      release> at <its Strata commit>` — one SHA twice on the wiki — and `Ledger: <the applied
+      names, comma-separated, in Wrangler's order>`, the observed ledger, with nothing after the
+      colon when it is empty. The run requires that list to equal the live ledger's names in order,
+      and every run of the named release's commit to have ended (`gh run list -R
+      ${GITHUB_REPOSITORY} --commit <SHA> --json status` answers `completed` for each), so that
+      nothing applies after the snapshot was taken. The named release's own file, read at its SHA
+      (`gh api "repos/${GITHUB_REPOSITORY}/contents/<the site's path to it>?ref=<SHA>"`), must
+      declare the same `Worker:`, `Account:`, `D1:` and `Bucket:` as this release's, so that a
+      handoff cannot move the install to another Worker, database or bucket. Its Strata commit is
+      not the successor's to choose: on the wiki it is the named SHA itself, and on an installed
+      site it is the commit the named release's `pnpm-lock.yaml` records for `@nevrlabs/strata`
+      (`contents/pnpm-lock.yaml?ref=<SHA>`), which the `Resumes:` line must repeat. The named
+      release must be the last one authorized for the install: the newest entry of that listing
+      older than this release — a handoff that modified the file is one such entry — whose own
+      migration list holds the live ledger as an ordered prefix, so that a new handoff cannot name
+      an earlier release and pass over the one that last touched the ledger; any other name stops
+      the gate. Every release that may write to the database is in that listing, because a successor
+      writes only under a handoff, which modifies the file. That list is read at the named Strata
+      commit, as every list is, and the live ledger must be an ordered prefix of the package's
+      `migrations/` at that commit and at this release's: a ledger the named release's own list
+      cannot contain was not left by it. The named Strata commit must be contained in this release's
+      (`gh api repos/NevrLabs/strata/compare/<named>...<this release's>` answering `ahead` or
+      `identical`), so that by rule 1 the interrupted release's files are an ordered prefix of the
+      target's; then the empty baseline admits the live ledger as above and the release applies what
+      is left. A handoff is adopted once, on that exact ledger; one that itself stopped after
+      applying files is not retried, because nothing can tell its progress from another release's —
+      it is named by a new handoff, with the ledger it left, and the gate checks that it is named.
+      The file is deleted in the first release after a receipt shows a serving version: a release
+      that carries it afterwards finds a Worker with deployments and is an ordinary one. On the
+      empty baseline `added` is every file in the package's `migrations/` at this release's commit,
+      and the upgrade-edge check does not apply.
    - **Two comparisons, named.** *Live ledger ahead of the serving release* is an interrupted
      upgrade. *Live ledger containing a file outside the target* is a revert or a deployment on
      an older pin. They are checked differently, and neither is a set comparison.
@@ -877,19 +882,23 @@ Steps, in order:
      resolved to a full sha by `repos/{owner}/{repo}/commits/<prefix>`: for the wiki the
      repository is this one, for an installed site it is `NevrLabs/strata`. §2.6 rule 1 makes
      the history immutable, so a changed file is a new name and a name comparison is enough.
-   - **The database and the attachment bucket are the serving version's.** `pnpm exec wrangler
-     versions view <the serving version id read above> --name <worker> --config <config> --json`
-     prints the serving version (`wrangler@4.172.1 wrangler/src/versions/view.ts:67-70`), whose
-     `resources.bindings` (`:99`) hold each resource binding — the `d1` binding's `id` and the
-     `r2` binding's `bucket_name`; those are the API's field names, which the canary reads back
-     once before S5 relies on them. Each must equal what step 7 resolved from the config, or the
-     release stops before any ledger is read. A config that pointed at another database, or at
-     another bucket the token can reach, would otherwise pass every check above against that
-     resource: attachments are authorised by rows in D1 and served by key from `FILES`, so a new
-     bucket would make authorised downloads vanish or serve bytes no row covers. Either change
-     would leave the serving version unavailable as a rollback target as well. Changing a site's
-     database or bucket is therefore a separate, reviewed transfer of the paired data, outside
-     this workflow, never a release.
+    - **The database and the attachment bucket are the serving version's.** `pnpm exec wrangler
+      versions view <the serving version id read above> --name <worker> --config <config> --json`
+      prints the serving version (`wrangler@4.172.1 wrangler/src/versions/view.ts:67-70`), whose
+      `resources.bindings` (`:99`) hold each resource binding — the `d1` binding's `id` and the `r2`
+      binding's `bucket_name`; those are the API's field names, which the canary reads back once
+      before S5 relies on them. Each must equal what step 7 resolved from the config, or the release
+      stops before any ledger is read. That comparison belongs to a release that has a serving
+      version. A first install has none, so the `versions view` read is not made: its source is the
+      file that authorized it, and there the `d1` binding's `id` must equal the `D1:` line of
+      `deploy/first-install` and the `FILES` binding's `bucket_name` its `Bucket:` line, or the
+      release stops before any ledger is read. The same two values, from the one place reviewed with
+      the owner. A config that pointed at another database, or at another bucket the token can
+      reach, would otherwise pass every check above against that resource: attachments are
+      authorised by rows in D1 and served by key from `FILES`, so a new bucket would make authorised
+      downloads vanish or serve bytes no row covers. Either change would leave the serving version
+      unavailable as a rollback target as well. Changing a site's database or bucket is therefore a
+      separate, reviewed transfer of the paired data, outside this workflow, never a release.
   - **The ledger is read and preserved.**
 `pnpm exec wrangler d1 execute DB --remote --config <config> --command "SELECT name FROM d1_migrations ORDER BY id" --json`
      against the account and database ID step 7 validated gives `applied`, the complete ordered
@@ -1193,38 +1202,41 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     the signed-in branch adds the sign-in round trip, the reader's name, sign-out, and a
     manager's 200 against a non-manager's 404 on the settings data route.
   - **Signed-in to public-only is a transition, not a switch.** The new code must be proven to serve
-    public mode on the site before the operator revokes or removes the OIDC client and the
-    session bindings and their deployment mappings. The order is fixed, because a deploy that
-    already passed the gate can activate after any single read: deploy the public-only version
-    first; then set `STRATA_DEPLOY_FREEZE`; then drain the site's `deploy.yml` runs by the five
-    nonterminal statuses of §4.4; and only then run the public-mode check. From that check to the
-    end of the cleanup the hold stays in force: the freeze is set and no rollback is run, because
-    a reviewed release or an authorized rollback can put a signed-in version back at 100 percent,
-    and the cleanup would then revoke the client or remove bindings that version needs. Before
-    each destructive step the operator reads what serves and continues only while it is the
-    public-only version; a different version ends the cleanup, and the removal is planned again.
-    One exception is expected and proved: a `wrangler secret delete` makes and deploys a new
-    version of its own and prints no id (`wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`)
-    — the freeze stops workflow deploys, not that. Before each deletion the operator records the
-    serving version; after it, the version now serving is adopted as that step's successor only
-    when it is proved to be that deletion's product. `wrangler versions view <it> --name <worker>
-    --config <config> --json` (`wrangler/src/versions/view.ts:67-70`) shows it created after the
-    recorded one, by the operator's own account (`metadata.created_on`,
-    `metadata.author_email`), with `resources.bindings` equal to the recorded version's except
-    that the deleted name is gone; and `wrangler deployments list` shows it as the only
-    deployment since the recorded one. A resumed cleanup adopts an unrecorded serving version by
-    the same test — never for being what serves — and goes on with the names `wrangler secret
-    list` still shows. A version that fails the test ends the cleanup, which is planned again.
-    The operator then reads back the actual binding-name set and re-runs this acceptance before
-    calling the site public-only complete. From then on a version older than the public-only
-    release is not a rollback target (§4.4 path (a)): it signs in with the client and session
-    bindings just removed. The receipt marks those versions signed-in-retired; rolling back to
-    one is a new transition that first restores the client and those bindings and reads them
-    back, and after any rollback the readback of §4.3 tests the mode the target serves.
-    Omitting a name from `--secrets-file` is not deletion (§4 step 10), and removal first would
-    break code that is still serving signed-in. If the removal and its readback cannot be done
-    under the approved transition, the site is not claimed "only `OPERATOR_TOKEN`" and the
-    rollout is not completed silently.
+     public mode on the site before the operator revokes or removes the OIDC client and the session
+     bindings and their deployment mappings. The order is fixed, because a deploy that already
+     passed the gate can activate after any single read: deploy the public-only version first; then
+     set `STRATA_DEPLOY_FREEZE`; then drain the site's `deploy.yml` runs by the five nonterminal
+     statuses of §4.4; and only then run the public-mode check. That first release supplies its
+     candidate with `OPERATOR_TOKEN` alone: step 8 writes only the names step 7 named for that
+     candidate, so the sign-in values the environment still holds for the version that serves are
+     not passed to the candidate, and omitting them removes nothing (§4 step 10); they are revoked
+     only by the cleanup below, after the public-only version is verified serving. From that check
+     to the end of the cleanup the hold stays in force: the freeze is set and no rollback is run,
+     because a reviewed release or an authorized rollback can put a signed-in version back at 100
+     percent, and the cleanup would then revoke the client or remove bindings that version needs.
+     Before each destructive step the operator reads what serves and continues only while it is the
+     public-only version; a different version ends the cleanup, and the removal is planned again.
+     One exception is expected and proved: a `wrangler secret delete` makes and deploys a new
+     version of its own and prints no id (`wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`) —
+     the freeze stops workflow deploys, not that. Before each deletion the operator records the
+     serving version; after it, the version now serving is adopted as that step's successor only
+     when it is proved to be that deletion's product. `wrangler versions view <it> --name <worker>
+     --config <config> --json` (`wrangler/src/versions/view.ts:67-70`) shows it created after the
+     recorded one, by the operator's own account (`metadata.created_on`, `metadata.author_email`),
+     with `resources.bindings` equal to the recorded version's except that the deleted name is gone;
+     and `wrangler deployments list` shows it as the only deployment since the recorded one. A
+     resumed cleanup adopts an unrecorded serving version by the same test — never for being what
+     serves — and goes on with the names `wrangler secret list` still shows. A version that fails
+     the test ends the cleanup, which is planned again. The operator then reads back the actual
+     binding-name set and re-runs this acceptance before calling the site public-only complete. From
+     then on a version older than the public-only release is not a rollback target (§4.4 path (a)):
+     it signs in with the client and session bindings just removed. The receipt marks those versions
+     signed-in-retired; rolling back to one is a new transition that first restores the client and
+     those bindings and reads them back, and after any rollback the readback of §4.3 tests the mode
+     the target serves. Omitting a name from `--secrets-file` is not deletion (§4 step 10), and
+     removal first would break code that is still serving signed-in. If the removal and its readback
+     cannot be done under the approved transition, the site is not claimed "only `OPERATOR_TOKEN`"
+     and the rollout is not completed silently.
 
 In order (👤 = a person in a browser or a console):
 
