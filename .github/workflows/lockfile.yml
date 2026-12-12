@@ -1,0 +1,43 @@
+name: Lockfile
+
+# TEMPORARY (S1, design v0.7 D10): pnpm-lock.yaml is generated only by the
+# pinned pnpm on CI, from this branch, and committed back to it. Removed in the
+# commit that switches ci.yml and deploy.yml to --frozen-lockfile.
+on:
+  push:
+    branches: [lane/s1-package-shape]
+    paths: [.github/workflows/lockfile.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  lockfile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.5
+
+      - name: Resolve the lockfile only
+        run: pnpm install --lockfile-only
+
+      - name: Commit it back to this branch
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add pnpm-lock.yaml
+          if git diff --cached --quiet; then
+            echo 'lockfile unchanged'
+            exit 0
+          fi
+          git commit -m 'chore: pnpm-lock.yaml from the pinned pnpm (temporary workflow)'
+          git push
