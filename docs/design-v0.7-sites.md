@@ -1099,13 +1099,14 @@ Steps, in order:
      tree — the entry's mode and blob, a symlink never followed — so an addition, a modification, a
      removal and a type change are each seen, where a path filter on added and modified entries
      alone (`git log --first-parent --diff-filter=AM -- <path>`) leaves removals and type changes
-     out (https://git-scm.com/docs/git-diff, `--diff-filter`). In the verified append-only
-     first-parent history the oldest commit whose tree carries the marker as a regular file where
-     its parent's tree does not added it, and that commit is the release that owns the install. That
-     is the history arm. In the record arm the separately authorized, persistent record, and not the
-     oldest entry of a history that could not be verified, alone binds the owner and the target, and
-     it supplies the immutable evidence for any identity the fetched history no longer contains; a
-     record whose named identity or immutable evidence cannot be resolved stops the release. That
+     out (https://git-scm.com/docs/git-diff, `--diff-filter`). In verified append-only history the
+     oldest regular introducing marker supplies the owner SHA: the oldest commit whose tree
+     carries the marker as a regular file where its parent's tree did not, added it, and that
+     commit is the release that owns the install. That is the history arm. In the record arm the
+     separately authorized, persistent record — and not the oldest entry of a history that could
+     not be verified — alone supplies the owner's exact SHA, the target and the immutable evidence
+     resolvable from it, for any identity the fetched history no longer contains; a record whose
+     named identity or immutable evidence cannot be resolved stops the release. That
      record is kept for as long as the repository is, where a workflow's run records are deleted
      after their retention. The marker's path is fixed and normalized per site, never a second
      spelling of it; a path relocation of an active install is refused unless a separately
@@ -1121,10 +1122,13 @@ Steps, in order:
      as `main`'s head, is not excluded where the rehearsed identity holds. So the repository uses a
      rehearsed merge method with which the recognized deploy SHA — the merged pull request's merge
      commit that step 2 admits — is the marker-introducing first-parent commit, and the disposable
-     reviewed pull request of step 2 proves it on a marker of its own before the first install. The
-     introducing first-parent SHA must itself be admissible in that rehearsed merge; where it is
-     not, nothing is written until a reviewed handoff names that owner. Such a run is a retry of
-     that release only when `github.sha` is that commit — a re-run, or a second dispatch of it:
+     reviewed pull request of step 2 proves it on a marker of its own before the first install.
+     Use the owner's SHA for the original-owner retry test in either arm — the oldest regular
+     introducing marker of a verified history, or the record's — and that SHA must itself be
+     admissible in the rehearsed merge. If it is not admissible as itself, require an exact
+     reviewed handoff before writing: nothing is written until that handoff names the owner, and
+     the oldest surviving marker does not become owner. Such a run is a retry of that release only
+     when `github.sha` is the owner's SHA — a re-run, or a second dispatch of it:
      `deploy/first-install` present and no serving version, the live ledger must be an ordered
      prefix of the package's `migrations/` at `strata-commit` and hold nothing else — the empty
      baseline then admits exactly that ledger, not only an empty one — and the release applies what
@@ -1191,12 +1195,14 @@ Steps, in order:
      last wrote the ledger: an entry whose lookup succeeded and that fails any of the tests below is
      passed over. The rank does not prove actual admission, nor who wrote the ledger: no earlier
      review, failed run or refused handoff is read as evidence that anything did. A stopped or
-     incompatible lookup cannot be worked around by naming an older candidate: an unreadable or
-     unresolved candidate stops ranking, and where the lookup of an entry stops — its file cannot be
-     read, its entry is not a regular file or its pin cannot be resolved — the release stops; only a
-     resolved but ineligible candidate is ever passed over. The tests: its file parses — the owner's
-     four `Key: value` lines, and for a handoff also `Resumes:` with a full 40-hex SHA and a Strata
-     commit, and `Ledger:`, empty or not; a handoff that lacks either line or the pin's syntax is
+     incompatible lookup cannot be worked around by naming an older candidate: resolve and parse
+     each candidate's immutable inputs before ranking, and unresolved or unreadable evidence stops
+     — where the lookup of an entry stops, its file cannot be read, its entry is not a regular
+     file or its pin cannot be resolved, the release stops. Skip only an intelligible, resolved
+     candidate that fails the eligibility tests. Those tests, on a candidate so resolved, begin
+     with its file's four `Key: value` lines — and for a handoff also `Resumes:` with a full
+     40-hex SHA and a Strata commit, and `Ledger:`, empty or not; a handoff that lacks either line
+     or the pin's syntax is
      refused as a predecessor, and only the owner is exempt from handoff syntax; its file declares
      the owner's four values, so a handoff that changed the target never acquired authority; for a
      handoff, its own `Ledger:` line is an ordered prefix of the live ledger; and its own migration
