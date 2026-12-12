@@ -24,9 +24,9 @@ jobs:
         with:
           node-version: 22.23.5
 
-      # Design v0.7 §2.6 rule 1. Each refusal — the design's five and the
-      # quoted-name rename review found — is built in a throwaway repository and
-      # must be refused, so the check cannot pass by refusing nothing.
+      # Design v0.7 §2.6 rule 1. Each refusal — the design's five and the ones
+      # review found — is built in a throwaway repository and must be refused,
+      # so the check cannot pass by refusing nothing.
       - name: The check's own refusals
         run: node scripts/migration-history.mjs --fixtures
 

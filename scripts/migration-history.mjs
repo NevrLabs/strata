@@ -134,13 +134,14 @@ export function check(cwd, base, head = 'HEAD') {
   return problems;
 }
 
-/* ---- Fixtures: the five refusals the design names and one review found, each built and reported. ---- */
+/* ---- Fixtures: the five refusals the design names and the ones review found, each built and reported. ---- */
 
 const FIXTURES = [
   'changed blob',
   'deleted path',
   'rename into the subtree',
   'rename into the subtree under a quoted name',
+  'a changed blob under a name UTF-8 cannot decode',
   'rename out of the subtree',
   'stale base',
 ];
@@ -217,6 +218,22 @@ function fixtures() {
     run('mv', 'docs/notes.md', 'migrations/0002_\u00e9.sql');
     commit(run, 'rename a file into the migration history under a non-ASCII name');
     return 'rename into';
+  });
+
+  // Review (PR #28): read as UTF-8, two names that differ only in bytes it
+  // cannot decode became one key, so an edit to the one that sorted first was
+  // compared against the other and passed.
+  build('a changed blob under a name UTF-8 cannot decode', (repo, run) => {
+    const raw = (byte) =>
+      Buffer.concat([Buffer.from(`${repo}/migrations/0002_`), Buffer.from([byte]), Buffer.from('.sql')]);
+    mkdirSync(join(repo, 'migrations'), { recursive: true });
+    writeFileSync(raw(0xfe), 'SELECT 254;\n');
+    writeFileSync(raw(0xff), 'SELECT 255;\n');
+    commit(run, 'base');
+    run('checkout', '-q', '-b', 'candidate');
+    writeFileSync(raw(0xfe), 'SELECT 2;\n');
+    commit(run, 'edit one of two migrations whose names differ by one byte');
+    return 'changed blob';
   });
 
   build('rename out of the subtree', (repo, run) => {
