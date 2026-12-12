@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8ae, answer the automated reviewer's passes on `8ca8f6f`
-through `9e48b94`.
+TypeScript. The fix rounds after it, 8b to 8af, answer the automated reviewer's passes on `8ca8f6f`
+through `ebfb920`.
 
 ## 0. Where each decision comes from
 
@@ -1037,6 +1037,20 @@ Steps, in order:
      initialization, before `apply` if it is used, and before the upload when no migration runs
      or after migration finishes. A mismatch stops further writes; D1 changes already applied
      remain. This is a freshness check, not an atomic lock on GitHub merges.
+   - **A `main` recheck does not see a change of the Worker.** Another writer with the account's
+     credentials, an operator's own `wrangler deploy` or an approved job outside the release group,
+     can activate a different version against the same database and bucket after step 9's read, and
+     `apply` would then run against a Worker this release was never rehearsed with. So the
+     boundaries above each re-read the serving version id as step 9 did, and it must be the id step
+     9 recorded; a different one, or a Worker with no serving version where step 9 read one, ends
+     the release before that write, with nothing applied. A read cannot see what starts after it, so
+     from step 9's read to step 11's receipt the release is under the all-writer hold of §5: the run
+     reads, with its own token and completely, `production`'s deployments and the repository's
+     nonterminal runs, and goes on only while every nonterminal run is this one (`github.run_id`)
+     and every nonterminal deployment carries this run's `github.sha`; an unreadable page ends the
+     release before the write. The writers no list shows are held by rule: whoever holds an account
+     token deploys nothing in that window, and the environment's required reviewers approve no other
+     run.
    - **With `migrate: false` there is a second condition.** Zero pending files, and for S3
      additionally A2's deployed receipt for this same database and its exact frozen ordered
      ledger, before the upload; S3 must not initialize or apply on it (§10).
