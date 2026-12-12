@@ -17,7 +17,8 @@ through `624382e`. Fix round 9 answers closure review R6 (REVISE) and the owner'
 removes the move of an existing sync source and the server change that move needed from this
 document, and corrects the rest of that review's list. A second commit of that round answers the
 automated reviewer's pass on `f00a442`. Fix round 10 carries closure review R7 (REVISE): its nine
-clause replacements, the one structure defect and the two defaults Q-B lacked.
+clause replacements, the one structure defect and the two defaults Q-B lacked. A later commit of
+that round answers the automated reviewer's pass on `3d45024`.
 
 ## 0. Where each decision comes from
 
@@ -343,8 +344,13 @@ site's own syncs need; it is not an ordering protocol for requests already sent.
 stays, and this design records its choice: it bounds that exposure, it does not fence it. A request
 of a job that ended — one that timed out or was cancelled after sending it — can still write after a
 newer run has published, and the page it replaced stays stale until the next sync, which sends that
-file again because the copy the server holds no longer matches the tree. On a repository that syncs
-on every push that is the next push; an operator who cancels a sync re-runs it or waits for one.
+file again because the copy the server holds no longer matches the tree. A finish request sent late
+does worse for a moment: it archives the pages the newer run added, because the archive is decided
+by page, source and origin path and not by revision (`src/store/sync.ts:212-226`), and the
+empty-source guard stops only a total archive. So the exposure recorded here as bounded is all three
+— an older body, an older clearance, a page missing — each until the next successful current-head
+sync. On a repository that syncs on every push that is the next push; an operator whose sync failed
+or was cancelled re-runs it before anything else.
 
 A new source opts in and needs nothing more. Its token is installed in a `main`-restricted
 environment whose rule is read back first, its caller passes `main-head-only: true` beside
@@ -642,7 +648,7 @@ Paths: the repository root is `./`; the wiki site, if Q-W keeps it here, is `sit
 | `.github/workflows/sync.yml` | gains two optional inputs: `environment` (string, default empty), which its job sets as `environment: ${{ inputs.environment }}`, and `main-head-only` (boolean, default `false`), the opt-in of §1. A caller that passes neither must be unaffected, head check and all — U12, unverified before S3 and proved by a disposable probe before S3 ships it (§12.1). Only an opted-in caller's publishing job gains, as its first step and on every attempt, the check of §1: exactly one valid `refs/heads/main` SHA equal to `github.sha`, and its own ref `refs/heads/main`, or the job ends before its first write. An existing caller — by a mutable ref or by a direct dispatch — passes nothing and keeps the behaviour it has (§1) | the example site's sync token sits behind a `main`-restricted environment (§5 step 9): a repository secret is readable by any same-repository pull-request run |
 | `.github/workflows/ci.yml` | below; §2.6 rule 1's check is already in it from S1 (the S1 table above) and is not changed here | — |
 | `scripts/smoke.sh` | addresses its inputs from its own location: `ROOT=$(cd "$(dirname "$0")/.." && pwd)`, then `$ROOT/test/fixtures/seed.sql` and `$ROOT/scripts/csp-hashes.mjs` (`scripts/smoke.sh:15,213` are relative paths today); A1's `--persist-to` isolation stays; its Wrangler commands name the D1 database `strata-wiki` and the R2 bucket `strata-wiki-files` (`:15,19,194`), which are the names behind the Worker's `DB` and `FILES` bindings (`wrangler.jsonc`), so the move keeps both names in one place; every Wrangler command keeps A1's `--persist-to` | every existing assertion is kept; CI calls `bash ../../scripts/smoke.sh` from `sites/wiki`; and A1's two later checks, a port taken from `STRATA_SMOKE_PORT` and a who-answers probe before any check (`docs/design.md:311-322` at the pin), which A1 adds to the script before S3 (§10's order) and S3 carries; the script at `65024ec` has neither (`scripts/smoke.sh:8`, `:29-32`) |
-| `scripts/guards.mjs` | `sources` (`:24`) becomes one site-owned scope when S3 gives the guard a site root as an argument (§5.1): every script file under that root, site-relative — the whole site, for the root install (`src/` under the repository root), the wiki (`sites/<name>/`) and a standalone site (`../site`) alike, because every path is normalized against the verified root before any predicate tests it — except the one named exclusion set, `node_modules`, `dist`, `.astro`, `.wrangler`, `.worker-snapshot`, `public` and the generated declarations (`worker-configuration.d.ts`), which the lint below reads as its ignores; the site's `astro.config.mjs` included as the root's is, its frontmatter scanned as every `.astro` file's is; the K1 scan's path predicate (`:73`, `path.startsWith('src/')`) is applied to the site-relative path, never to the spelled path, with the exceptions of `:72` kept for `src/` only; the K12 scan's extension filter (`:39`, `ts\|mjs\|astro`) becomes every script extension of `eslint.config.mjs:16` plus `astro`, and that scan carries A2's scan of the publication table and A5's whole-file `INSERT INTO audit` rule over the site scope, whole-file as they are here (admin §12.11, the A2 and A5 rows); a new self-check runs both predicates over three fixtures read as site paths (`test/fixtures/site-k1.astro` as `sites/wiki/src/pages/k1.astro`, `test/fixtures/site-k12.js` as `sites/wiki/src/k12.js`, `test/fixtures/site-k1-outside.ts` as `sites/wiki/lib/db.ts` — a module outside `src` that reads `env.DB`) and fails unless all are reported, the outside one by the guard for its own rule and by the site lint of §5.1 for `no-restricted-imports` — each fails it for its own rule, and neither is accepted as proof of the other; the K1 frontmatter scan gains a predicate that fails any import from `cloudflare:workers`, with `test/fixtures/site-k1-alias.astro` as its negative | the K1 fixture proof (`:47-69`) unchanged; the new self-check is the negative fixture for site code |
+| `scripts/guards.mjs` | `sources` (`:24`) becomes one site-owned scope when S3 gives the guard a site root as an argument (§5.1): every script file under that root, site-relative — the whole site, for the root install (`src/` under the repository root), the wiki (`sites/<name>/`) and a standalone site (`../site`) alike, because every path is normalized against the verified root before any predicate tests it — except the one named exclusion set, `node_modules`, `dist`, `.astro`, `.wrangler`, `.worker-snapshot`, `public` and the generated declarations (`worker-configuration.d.ts`), which the lint below reads as its ignores; the site's `astro.config.mjs` included as the root's is, its frontmatter scanned as every `.astro` file's is; the K1 scan's path predicate (`:73`, `path.startsWith('src/')`) stays for the root's own sources, with the exceptions of `:72`; a site has no such restriction — every site-owned script file inside the scanned scope is scanned, `src/pages/x.astro` and `lib/db.ts` alike, because a page can import a module from anywhere in it, and the exceptions are matched against the site-relative path; the K12 scan's extension filter (`:39`, `ts\|mjs\|astro`) becomes every script extension of `eslint.config.mjs:16` plus `astro`, and that scan carries A2's scan of the publication table and A5's whole-file `INSERT INTO audit` rule over the site scope, whole-file as they are here (admin §12.11, the A2 and A5 rows); a new self-check runs both predicates over three fixtures read as site paths (`test/fixtures/site-k1.astro` as `sites/wiki/src/pages/k1.astro`, `test/fixtures/site-k12.js` as `sites/wiki/src/k12.js`, `test/fixtures/site-k1-outside.ts` as `sites/wiki/lib/db.ts` — a module outside `src` that reads `env.DB`) and fails unless all are reported, the outside one by the guard for its own rule and by the site lint of §5.1 for `no-restricted-imports` — each fails it for its own rule, and neither is accepted as proof of the other; the K1 frontmatter scan gains a predicate that fails any import from `cloudflare:workers`, with `test/fixtures/site-k1-alias.astro` as its negative | the K1 fixture proof (`:47-69`) unchanged; the new self-check is the negative fixture for site code |
 | `eslint.config.mjs` | `files` (`:52`) adds `sites/**/*.${EXT}` — the whole site tree, not `src/**` alone, because a page can import a module from anywhere in the site; ignores (`:25-34`) add the same named exclusion set, site-relative — `sites/*/public/**`, `sites/*/dist/**`, `sites/*/.astro/**`, `sites/*/.wrangler/**`, `sites/*/.worker-snapshot/**`, `sites/*/worker-configuration.d.ts`, `node_modules` being ESLint's own default — the one set the guard reads, so neither scans what the other excepts; its K1 block (`K1`, `D1_SYNTAX`, `ENV_IMPORT`, `:4-21`) is not in this file any more: S1 moved it to `eslint.k1.mjs` (the S1 table above), which this config imports and the package exports and packs as `./eslint/k1`, so a site imports `@nevrlabs/strata/eslint/k1` (§2.1, §2.4) | K1's lint rules then apply to every script file of that scope, wherever a page imports it from (§5.1) |
 | new `scripts/check-site.mjs`, `scripts/deploy-preflight.mjs` | `scripts/deploy-preflight.mjs` is packed (`files`, §2.4), because the deploy's preflight runs from the installed package (§4.1 step 7); `scripts/check-site.mjs` is not packed, because it runs from the Strata checkout that the `site-checks` job makes (§1, §5.1) | the S5 canary runs both end to end on a fresh install; neither runs in the root's `test` |
 | `AGENTS.md` | layout block (`AGENTS.md:15-27`) updated; `src/pages/_strata/` (`:24`) was already wrong (routes live in `src/plugin/routes/`) | — |
@@ -1577,25 +1583,26 @@ by §4.4.
   and path (a)'s rollback, the named operator action. Every other push or dispatch admission is
   blocked through the reservation. Whoever holds an account token deploys nothing in it except that
   one recorded-baseline rollback, and no other run or person writes. The operator then makes the
-  hold's drain, one complete census for the site's repository:
-  `gh api --paginate "repos/{owner}/{repo}/actions/runs?status=<status>&per_page=100"` for each of
-  `requested`, `queued`, `in_progress`, `waiting` and `pending`, every page read — every nonterminal
-  run in the repository, whatever its file and revision, the legacy workflow's id carried across the
-  revisions of its file, and that file queried by name separately only when the census needs it for
-  complete coverage — and `production`'s deployments,
-  `gh api --paginate "repos/{owner}/{repo}/deployments?environment=production&per_page=100"`, each
-  read by its current status and not its history. The operator waits until the five run reads answer
-  `total_count: 0` with an empty `workflow_runs` on every page and every deployment is terminal —
-  `success`, `failure`, `error` or `inactive`; a page that cannot be read, or that lacks either
-  field, is not an empty answer, and a deployment whose current status is unknown or missing is a
-  writer, never an empty answer. A run already waiting for approval would never empty that census
-  while the hold stands, since no reviewer may approve it, so each one is cancelled first,
-  `gh run cancel <run id> -R <site repo>`, or its deployment review rejected; a deployment of
-  `production` waiting for approval, read through the pending-deployment read, is treated the same.
-  The API's nonterminal set includes `requested`, which the four older names miss. A plain list
-  would not do: `gh run list` returns twenty runs at most by default, and a limit returns the
-  newest, so an older deploy could be omitted behind newer pull-request runs. Each of those reads is
-  a filtered search that answers at most 1,000 runs
+  hold's drain, one complete census for the site's repository: `gh api --paginate
+  "repos/{owner}/{repo}/actions/runs?status=<status>&per_page=100"` for each of `requested`,
+  `queued`, `in_progress`, `waiting` and `pending`, every page read — every nonterminal run in the
+  repository, whatever its file and revision, the legacy workflow's id carried across the revisions
+  of its file, and that file queried by name separately only when the census needs it for complete
+  coverage — and `production`'s deployments, `gh api --paginate
+  "repos/{owner}/{repo}/deployments?environment=production&per_page=100"`, each read by its current
+  status and not its history. The operator reads each nonterminal run as the hold reads it, by the
+  job that can write and not by the run, and waits only for writers: until every run the five reads
+  list is one that cannot write — a pull-request check or a dry run, which is left alone — and every
+  deployment is terminal — `success`, `failure`, `error` or `inactive`; a page that cannot be read,
+  or that lacks either field, is not an empty answer, and a deployment whose current status is
+  unknown or missing is a writer, never an empty answer. A run already waiting for approval would
+  never empty that census while the hold stands, since no reviewer may approve it, so each one is
+  cancelled first, `gh run cancel <run id> -R <site repo>`, or its deployment review rejected; a
+  deployment of `production` waiting for approval, read through the pending-deployment read, is
+  treated the same. The API's nonterminal set includes `requested`, which the four older names miss.
+  A plain list would not do: `gh run list` returns twenty runs at most by default, and a limit
+  returns the newest, so an older deploy could be omitted behind newer pull-request runs. Each of
+  those reads is a filtered search that answers at most 1,000 runs
   (https://docs.github.com/en/rest/actions/workflow-runs, "List workflow runs for a repository"): a
   result at that size, or pages that disagree, is not a census, so the operator partitions the
   request — by workflow, by event or by date — until every partition is under the cap, and an empty
@@ -1912,27 +1919,33 @@ In order (👤 = a person in a browser or a console):
 exits normally whether or not files are pending (`:91-99` initialises the ledger, `:117-122` prints
 pending), so the operator reads the string, and the workflow parses it rather than trusting the exit
 status.
-9. **Sync source, then sync — the inventory is approved first.** With the operator token,
-    `POST https://strata.nevrlabs.com/_strata/admin/sync-sources` with
-    `{ "name": "strata-site", "path_prefix": "strata/" }` (`README.md:28`). Before that request is
-    sent, four things are verified: that the exact source key — this name with this `path_prefix` —
-    is unused on the approved target, revoked or live, since a revoked one is rotated rather than
-    created (`src/store/sync.ts:305-331,357`); the branch and repository rules the source depends on
-    (§4.1 step 2, and the rule of the Content paragraph below); that no repository or organisation
-    secret of either name exists as a fallback (below); and the owner-approved inventory, which the
-    tree is compared with before the commit merges (below). Only the fresh-source answer is
-    accepted: `201`, which the route returns for a new source; `200` is a rotation of a revoked one
-    and `409` a live conflict (`src/plugin/routes/sync-sources.ts:40-55`), and either, any other
-    status or an ambiguous response stops here — the status is read, never piped on. The returned
-    token goes straight into `gh secret set STRATA_SYNC_TOKEN --env sync -R NevrLabs/strata-site`,
-    and `STRATA_URL` = `https://strata.nevrlabs.com` the same way. The token is not a repository
-    secret: any workflow that a same-repository pull request runs can read one of those before its
-    merge, and the push endpoint authenticates the token, not the reviewed merge. It is the `sync`
-    environment's, restricted to `main` by its deployment branches rule: an open or re-synchronised
-    pull request runs from `refs/pull/<n>/merge` and does not match it, and a pull request's merged
-    event runs from the base branch, after its merge. The environment and that rule are created and
-    read back before either value is placed in it, because an environment that does not exist yet is
-    created without protection rules when a workflow first names it
+9. **Sync source, then sync — the inventory is approved first.** With the operator token, `POST
+    https://strata.nevrlabs.com/_strata/admin/sync-sources` with `{ "name": "strata-site",
+    "path_prefix": "strata/" }` (`README.md:28`). Before that request is sent, four things are
+    verified: that the exact source key — this name with this `path_prefix` — is unused on the
+    approved target, revoked or live, since a revoked one is rotated rather than created
+    (`src/store/sync.ts:305-331,357`); the branch and repository rules the source depends on (§4.1
+    step 2, and the rule of the Content paragraph below); that no repository or organisation secret
+    of either name exists as a fallback (below); and the owner-approved inventory, which the tree is
+    compared with before the commit merges (below). Only the fresh-source answer is accepted: `201`,
+    which the route returns for a new source; `200` is a rotation of a revoked one and `409` a live
+    conflict (`src/plugin/routes/sync-sources.ts:40-55`), and either, any other status or an
+    ambiguous response stops here — the status is read, never piped on. A `201` whose answer was
+    lost is a state of its own: the source exists and is live, and its token reached nobody. It is
+    not repeated in the hope of a `201` — the repeat answers `409` — and no replacement is installed
+    over it. The list is read, `GET /_strata/admin/sync-sources`, which shows every push source and
+    whether it is revoked (`src/store/sync.ts:361-365`); the new row is revoked with `DELETE
+    /_strata/admin/sync-sources/<id>`, whose stock revoke clears the hash (`:380-400`) and leaves no
+    page to lose; that is read back as revoked in the list; and only then is the `POST` made again.
+    The returned token goes straight into `gh secret set STRATA_SYNC_TOKEN --env sync -R
+    NevrLabs/strata-site`, and `STRATA_URL` = `https://strata.nevrlabs.com` the same way. The token
+    is not a repository secret: any workflow that a same-repository pull request runs can read one
+    of those before its merge, and the push endpoint authenticates the token, not the reviewed
+    merge. It is the `sync` environment's, restricted to `main` by its deployment branches rule: an
+    open or re-synchronised pull request runs from `refs/pull/<n>/merge` and does not match it, and
+    a pull request's merged event runs from the base branch, after its merge. The environment and
+    that rule are created and read back before either value is placed in it, because an environment
+    that does not exist yet is created without protection rules when a workflow first names it
     (https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments),
     and no repository or organization secret of either name may exist beside it. The product's
     `sync.yml` gains an `environment` input for it (§3), and the caller passes `environment: sync`.
@@ -2285,27 +2298,32 @@ the whole CI with the wiki in `sites/wiki`, including the smoke and the required
 **No pull source is retired with work undone.** Before the pull writer is switched off — before the
 retiring change below merges — an immutable final snapshot is agreed for every pull source: the full
 SHA of each source's branch head, recorded on the retiring change. The pull writer is left running
-until each source is reconciled to its snapshot, and that is verified, not assumed. The scheduler's
-run does at most fifty units of work per source (`src/store/sync.ts:25`, `:21`); a run that stops at
-the cap saves a cursor and resumes from it at the next tick (`src/sync/reconcile.ts:313-314`,
-`:380`, `:297-298`), and one that reaches the end of the tree clears the cursor and records the head
-(`src/store/sync.ts:233-235`). Those two rows are supporting evidence only: the cursor and the last
-applied SHA are recorded separately (`src/store/sync.ts:85-89,228-236`), a run can stop on a
-failure, and a source is skipped when the shared budget is spent (`src/sync/reconcile.ts:402-417`),
-so an empty cursor alone says nothing about the source's final contents. So for each source the
-operator requires all three. First, no pending cursor and a last applied SHA equal to the
-snapshot's, read from the database itself because no route lists a pull source's cursor:
-`GET /_strata/admin/sync-sources` returns push sources only (`src/store/sync.ts:361-365`), so the
-read is `wrangler d1 execute <the database> --remote --command` with the query
-`"SELECT id, repo, branch, last_applied_sha, cursor FROM sync_sources WHERE branch IS NOT NULL"`.
-Second, the tree of the snapshot compared with what the pages hold, every file of it applied. Third,
-a readback of each page's expected body and clearance, and of the withdrawals: a page the snapshot
-no longer carries is archived. A source that cannot be brought to its snapshot, because its branch
-moves faster than one run applies, and every page left unapplied or refused, are not read as
-completion: the owner's explicit disposition for each is recorded on the retiring change, accepted
-as it stands or withdrawn by hand. If either proof is missing — the reconciliation against the
-snapshot with its readback, or the owner's disposition of what remains — pull is not retired. No
-existing push caller changes.
+until each source is reconciled to its snapshot, and that is verified, not assumed. And the snapshot
+is held, not only read: from before that reconciliation until the pull writer is off and the
+retirement read back, each source's branch accepts no push — a branch protection rule that refuses
+pushes, set and read back on each source's repository, lifted only after the retiring release's
+readback — so a scheduled run that starts before the release, or is still running when the trigger
+is removed, can apply nothing but the verified head. A repository whose branch cannot be locked
+keeps its pull sync: that source is not retired. The scheduler's run does at most fifty units of
+work per source (`src/store/sync.ts:25`, `:21`); a run that stops at the cap saves a cursor and
+resumes from it at the next tick (`src/sync/reconcile.ts:313-314`, `:380`, `:297-298`), and one that
+reaches the end of the tree clears the cursor and records the head (`src/store/sync.ts:233-235`).
+Those two rows are supporting evidence only: the cursor and the last applied SHA are recorded
+separately (`src/store/sync.ts:85-89,228-236`), a run can stop on a failure, and a source is skipped
+when the shared budget is spent (`src/sync/reconcile.ts:402-417`), so an empty cursor alone says
+nothing about the source's final contents. So for each source the operator requires all three.
+First, no pending cursor and a last applied SHA equal to the snapshot's, read from the database
+itself because no route lists a pull source's cursor: `GET /_strata/admin/sync-sources` returns push
+sources only (`src/store/sync.ts:361-365`), so the read is `wrangler d1 execute <the database>
+--remote --command` with the query `"SELECT id, repo, branch, last_applied_sha, cursor FROM
+sync_sources WHERE branch IS NOT NULL"`. Second, the tree of the snapshot compared with what the
+pages hold, every file of it applied. Third, a readback of each page's expected body and clearance,
+and of the withdrawals: a page the snapshot no longer carries is archived. A source that cannot be
+brought to its snapshot, because its branch moves faster than one run applies, and every page left
+unapplied or refused, are not read as completion: the owner's explicit disposition for each is
+recorded on the retiring change, accepted as it stands or withdrawn by hand. If either proof is
+missing — the reconciliation against the snapshot with its readback, or the owner's disposition of
+what remains — pull is not retired. No existing push caller changes.
 
 **And not onto another source.** A page belongs to the source that created it: a synced file that
 lands on a page another source owns is refused and never overwritten, archived or not
