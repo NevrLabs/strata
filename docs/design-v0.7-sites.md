@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8x, answer the automated reviewer's passes on `8ca8f6f`
-through `d9eb18a`.
+TypeScript. The fix rounds after it, 8b to 8y, answer the automated reviewer's passes on `8ca8f6f`
+through `3edcb0c`.
 
 ## 0. Where each decision comes from
 
@@ -912,10 +912,11 @@ Steps, in order:
      come from `gh api repos/{owner}/{repo}/contents/migrations?ref=<sha>`, the prefix resolved to a
      full sha by `repos/{owner}/{repo}/commits/<prefix>`: for the wiki the repository is this one,
      for an installed site it is `NevrLabs/strata`. §2.6 rule 1 makes the history immutable, so a
-     changed file is a new name — and that is read back here, not assumed: every name present at the
-     running release's commit must answer the same blob `sha` in both listings, and one that differs
-     stops the release, because the ledger holds the name and the new code would expect the other
-     body.
+     changed file is a new name — and that is read back here, not assumed: every name present at
+     both commits must answer the same blob `sha` in both listings, and one that differs stops the
+     release, because the ledger holds the name and the new code would expect the other body. A name
+     the target does not carry is not compared here: a reviewed revert to an older pin is left to
+     the ledger check and the upgrade edge below.
    - **The database and the attachment bucket are the serving version's.** `pnpm exec wrangler
      versions view <the serving version id read above> --name <worker> --config <config> --json`
      prints the serving version (`wrangler@4.172.1 wrangler/src/versions/view.ts:67-70`), whose
