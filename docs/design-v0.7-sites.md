@@ -1114,11 +1114,13 @@ Steps, in order:
      one SHA twice on the wiki — and `Ledger: <the applied names, comma-separated, in Wrangler's
      order>`, the observed ledger, with nothing after the colon when it is empty. The run requires
      that list to equal the live ledger's names in order, and no run of the named release's commit
-     to be in a nonterminal state (`gh api --paginate`
+     that can write to this database — classified as the census below classifies a writer, so a
+     known non-writing check is not one — to be in a nonterminal state (`gh api --paginate`
      `"repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=<SHA>&status=<status>&per_page=100"` answers
      `total_count: 0` with an empty `workflow_runs` on every page, for each of `requested`,
      `queued`, `in_progress`, `waiting` and `pending`; a page that cannot be read, or that lacks
-     either field, ends the run), so that nothing applies after the snapshot was taken. For the
+     either field, ends the run), the `head_sha` filter being the exact-SHA check that binds the
+     query to that commit, so that nothing applies after the snapshot was taken. For the
      current, owner, named and other candidate releases the marker and, where needed, the selected
      lockfile are resolved at their exact SHAs by verifying the regular tree-entry mode and reading
      that blob. The named release's own file is resolved so — `git ls-tree <SHA> -- <the site's path
@@ -1443,37 +1445,44 @@ Steps, in order:
      the operator record names, taken before the environment's approval is given; the approval is a
      step inside it, and the reservation precedes every step of the release, these reads included.
      The approval admits the recorded job and nothing more — it neither starts nor ends the
-     reservation — and the reservation ends as the next bullet says: after a verified serving
-     readback or a verified rollback, never at the approval and never at a terminal failure, a red
-     receipt included, since a red receipt may mean the new Worker serves (§4.3).
+     reservation — and the reservation ends as the next bullet says: after the applicable serving,
+     rollback or final cleanup readback, never at the approval and never at a terminal failure, a
+     red receipt included, since a red receipt may mean the new Worker serves (§4.3).
      - **The writer hold, stated once.** Every window in which a release, a capture or a destructive
        readback depends on nothing else writing — this release's, the rollback of §4.4, the
        transitions of §5, the S3 window of §10 — is held by one contract, and those places name it
        instead of restating it: no local synonym of the hold is kept beside it as a second
        procedure. Before any approval, authoritative capture or destructive readback, the operator
-       reserves the window with the full eligible reviewer set and every account-token writer: an
-       acknowledged reservation, with the operator's name and the time, taken before the approval is
-       given. The window names what it admits — a job with its run and attempt, or a named operator
-       action — and admits nothing else: competing waiting jobs are denied, the required reviewers
-       approve no other deployment while it stands, account-token holders write nothing the window
-       does not name — a cleanup window names its recorded secret deletions and nothing else — and
-       every other waiting writer is denied or cancelled. The operator then drains every competing
-       or unclassified in-flight writer to a terminal state with one complete repository-wide census
-       of runs plus the current production deployments, resolving each to its exact execution
-       identity and its current status from complete result sets: a SHA alone, a displayed status
-       alone, or an unreadable or capped response clears nobody. What a window allows is written
-       with it, as the jobs it admits, each recorded when it is admitted. A normal release allows
-       only its named job, its own dispatch by run id and attempt. A rollback window (§4.4) allows
-       the one path taken: path (a)'s rollback, the named operator action, or path (b)'s one fresh
-       dispatch of the verified head, a reviewed gated revert, made after only the freeze is lifted
-       and its run, job and attempt are recorded and checked before the approval. The S3 window
-       (§10) allows its recorded fresh dispatch of the verified head on the same terms and, on
-       failure, that one rollback path, with its read-only verification. Every other push or
-       dispatch admission is blocked through the reservation. The approval admits only the recorded
-       job: it neither starts nor ends the reservation. A terminal failure never releases the hold.
-       It is released only after a verified serving readback or a verified rollback; otherwise the
-       repository is left frozen and held for the owner's recovery, and on a failure that cannot be
-       reconciled the operator stops.
+       reserves the window with the full eligible reviewer set and all capable writers, dashboard
+       and OAuth operators included and not account-token holders alone — a capable writer being
+       anyone who can write the site's Worker, database, bucket or secrets through an authorized
+       path: an acknowledged reservation, with the operator's name and the time, taken before the
+       approval is given. The window names what it admits — a job with its run and attempt, or a
+       named operator action — and admits nothing else: competing waiting jobs are denied, the
+       required reviewers approve no other deployment while it stands, those writers write nothing
+       the window does not name — a cleanup window names its recorded secret deletions and nothing
+       else — and every other waiting writer is denied or cancelled. The operator then drains
+       competing and unclassified writers to a terminal state — not known non-writers and not the
+       reserved job — with one complete, classified census of the repository's runs plus its current
+       production deployments, carrying the legacy workflow's id across the revisions of its file,
+       and resolving each entry to its exact execution identity and its current status from complete
+       result sets: a SHA alone, a displayed status alone, or an unreadable or capped response
+       clears nobody. What a window allows is written with it, as the jobs it admits, each recorded
+       when it is admitted. A normal release allows only its named job, its own dispatch by run id
+       and attempt. A risky release (§4.4, §5, §10) reserves, freezes, drains, captures its
+       baseline, and only then lifts only the freeze for that one recorded, protected dispatch. A
+       cleanup window admits no deploy and no rollback, and its only account writes are its recorded
+       Worker-secret deletions. A rollback window (§4.4) allows the one path taken: path (a)'s
+       rollback, the named operator action, or path (b)'s one fresh dispatch of the verified head, a
+       reviewed gated revert, made after only the freeze is lifted and its run, job and attempt are
+       recorded and checked before the approval. The S3 window (§10) allows its recorded fresh
+       dispatch of the verified head on the same terms and, on failure, that one rollback path, with
+       its read-only verification. Every other push or dispatch admission is blocked through the
+       reservation. The approval admits only the recorded job: it neither starts nor ends the
+       reservation. A terminal failure never releases the hold. It is released only after the
+       applicable serving, rollback or final cleanup readback; otherwise the repository is left
+       frozen and held for the owner's recovery, and on a failure that cannot be reconciled the
+       operator stops.
    - **Who may approve, and of what.** The environment's required reviewers are named in full in the
      reservation: the setting is satisfied by one eligible approval and does not serialize approvals
      (https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments,
@@ -1510,11 +1519,13 @@ Steps, in order:
      nonterminal set includes `requested`, which the four older names miss. The census carries the
      legacy workflow's id, observed where §10's window records it, across the revisions of the file
      that window edits; that file is queried by name separately only when the census needs it for
-     complete coverage. A job safely queued in the run's own concurrency group is kept out of the
-     waiting set — it cannot start until this run ends and must pass the head gate again when it
-     does, which is what proves it unable to start during the reservation — and any deployment
-     record related to that job is cleared with it on that same proof, not on the run listing alone;
-     the running job is not required to read a queued same-group writer to a terminal state. The
+     complete coverage. A joined same-group queued job is exempt only if it cannot be admitted
+     through the entire reservation, including recovery, not just while the current job is running:
+     it cannot start until this run ends, it must pass the head gate again when it does, and the
+     reservation outlasts it through the recovery the window names. That is the evidence the
+     exemption rests on, and any deployment record related to that job is cleared with it on that
+     same proof, never on the run listing alone. Where that evidence is missing, the job is denied
+     or cancelled and drained like any other writer. The
      approval-to-terminal read of a deployment and the operator's rollback verification of §4.3 are
      different reads of different endpoints; neither is inferred from the other.
    - **What the hold does not see.** A Worker/version or GitHub read is a readback, not a lock
@@ -1633,8 +1644,9 @@ by §4.4.
     every deploy arm, and no manual dispatch or re-run is started either. The freeze stops what has
     not started; a deploy that passed the gate before it was set runs on. The hold is a different
     thing: it is the writer hold of §4.1 step 9, taken before any read and by its one wording — the
-    reservation with every authorized approver and account-token writer, the other waiting writers
-    denied or cancelled, and the drain — and kept until the rollback's verification ends. The window
+    reservation with every authorized approver and every capable writer — dashboard and OAuth
+    operators included — the other waiting writers denied or cancelled, and the drain — and kept
+    until the rollback's verification ends. The window
     allows three writers and no others, each recorded when it is admitted: the release's own
     dispatch, its named job by run id and attempt, which was started before the freeze was set and
     waits for the environment's approval while the window is taken, and is approved only after the
@@ -1644,8 +1656,8 @@ by §4.4.
     stops the window; path (b)'s reviewed revert, as one fresh dispatch of the verified head after
     only the freeze is lifted for it, its run, job and attempt recorded and checked before the
     approval; and path (a)'s rollback, the named operator action. Every other push or dispatch
-    admission is blocked through the reservation. Whoever holds an account token deploys nothing in
-    it except that one recorded-baseline rollback, and no other run or person writes. The operator
+    admission is blocked through the reservation. No capable writer deploys anything in it except
+    that one recorded-baseline rollback, and no other run or person writes. The operator
     then makes the hold's drain, the one census of §4.1 step 9, by its reads and its classification,
     for the site's own repository and environment: every nonterminal run in the repository, whatever
     its file and revision — the legacy workflow's id carried across the revisions of its file — and
@@ -1802,28 +1814,24 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     the cleanup — no release and no rollback: the freeze is set and no rollback is run, because a
     reviewed release or an authorized rollback can put a signed-in version back at 100 percent, and
     the cleanup would then revoke the client or remove bindings that version needs. The hold covers
-    every writer the trust model of §4.1 admits, not this workflow alone. Before the first
-    destructive step the operator lists `environment:` in every workflow file on `main` and in each
-    reusable workflow those files call, read at its pinned revision, and names every job that can
-    resolve to `production`: a caller without an `environment:` key can still select it through its
-    callee. That record is for whoever reads the hold; the drain does not depend on it, because a
-    workflow file that `main` no longer names, or that has lost its key, can still have an approved
-    run. The drain is the writer hold's census and classification (§4.1 step 9), made by environment
-    — `production`'s deployments, each read by its current status and not its history — and over
-    every nonterminal run in the repository, whatever its file and revision. A run whose files
-    cannot be read at those SHAs, whose context is unknown or whose callee is unresolved is taken
-    for a writer: it is not a non-writer. A run with a job that can resolve to `production`, with a
-    deployment or without, is a writer not yet done: the cleanup waits for its terminal state, and a
-    run waiting for approval is refused rather than waited for. A run whose files cannot be read at
-    those SHAs, whose context is unknown or whose callee is unresolved is taken for a writer: it is
-    not a non-writer. Each of these reads is a filtered search capped at 1,000 runs, partitioned as
-    §4.1 step 9 says until every partition is under the cap. And the window's reservation names
-    every authorized reviewer and every account-token writer for the whole window — the complete
-    eligible set, since the required-reviewers setting serializes nothing (§4.1 step 9) — and they
-    approve no other run: the approval is the gate every production job that deploys passes, so a
-    withheld approval holds every such writer, and the run read covers the rest. A deployment or a
-    run that does not reach a terminal state, or a page or a status that cannot be read, ends the
-    cleanup before anything is revoked. Before each destructive step the operator reads what serves
+    every capable writer the trust model of §4.1 admits — dashboard and OAuth operators included —
+    not this workflow alone. Before the first destructive step the operator lists `environment:` in
+    every workflow file on `main` and in each reusable workflow those files call, read at its pinned
+    revision, and names every job that can resolve to `production`: a caller without an
+    `environment:` key can still select it through its callee. That record is for whoever reads the
+    hold; the drain does not depend on it, because a workflow file that `main` no longer names, or
+    that has lost its key, can still have an approved run. The drain is the writer hold's one census
+    and classification (§4.1 step 9), made here by environment — `production`'s deployments, each
+    read by its current status and not its history — and over every nonterminal run in the
+    repository, whatever its file and revision, with that contract's exemptions and its fail-closed
+    rules: a joined same-group queued job is exempt only on the same-group proof, a known non-writer
+    is left alone, and an unreadable run, page or status stops the cleanup. The reservation names
+    every authorized reviewer and every capable writer for the whole window — the complete eligible
+    set, since the required-reviewers setting serializes nothing (§4.1 step 9) — and they approve no
+    other run: the approval is the gate every production job that deploys passes, so a withheld
+    approval holds every such writer, and the run read covers the rest. A writer that does not reach
+    a terminal state, or a page or a status that cannot be read, ends the cleanup before anything is
+    revoked. Before each destructive step the operator reads what serves
     and continues only while it is the public-only version; a different version ends the cleanup,
     and the removal is planned again. Every secret deletion, here and in §10's pull retirement, is
     an account-side write under the writer hold and follows one clause. A durable **pre-request**
@@ -2482,11 +2490,11 @@ The window is controlled as one merge:
    window. The freeze does not reach the legacy workflow, which knows no gate, so disable it at the
    repository level, `gh workflow disable deploy.yml -R NevrLabs/strata`, and confirm the disabled
    state, recording the workflow's id — `gh api repos/NevrLabs/strata/actions/workflows/deploy.yml`
-   — because a file name is not a durable identity and the merge edits that very file; then drain
-   outstanding runs by `requested`, `queued`, `in_progress`, `waiting` and `pending` status, failing
-   closed on API errors, because disabling a workflow does not cancel a run already started, and the
-   merge edits that very file: read the workflow back as `disabled_manually` after the disable and
-   again after the merge, before the dispatch. The disabled workflow is treated as producing no
+   — because a file name is not a durable identity and the merge edits that very file; disabling a
+   workflow does not cancel a run already started, so those runs are drained by step 3's census and
+   not by a separate status sweep here; read the workflow back as `disabled_manually` after the
+   disable and again after the merge, before the dispatch. The disabled workflow is treated as
+   producing no
    pull-request check unless the rehearsal of step 1 showed otherwise and recorded it: both checks
    for the S3 merge are the ones obtained before the disable, on this exact merge commit, and for no
    other. If the head changes and they must be refreshed, the window is left and entered again:
@@ -2496,24 +2504,22 @@ The window is controlled as one merge:
 3. **Hold, freeze, drain, then record.** The order is §4.4's, because a production job approved
 before the window, outside `deploy.yml`, could otherwise finish after the capture and leave a stale
 rollback target. So first the writer hold of §4.1 step 9: the reservation is taken with every
-authorized approver and account-token writer before any approval is given, and the window's one
-allowed writer is a single dispatch of step 5 — its run id and attempt recorded when it starts,
-after the gated file is confirmed on `main` — the release this window exists for, sent once and
-never re-run, its failure going only to the one rollback this step names and never to a second
-dispatch; the `production` environment's required reviewers approve no run from here until the
-checks of step 5 pass, except that one; every other push or dispatch admission is blocked through
-the reservation; and whoever holds an account token deploys nothing in the same window, with one
-exception: when the dispatch of step 5 fails its checks, the window ends in the recovery §4.4 path
-(a) gives, the operator's rollback to the baseline this step records, as a named operator action,
-and nothing else is deployed by hand. Then `STRATA_DEPLOY_FREEZE` is set. Then the drain of §4.4, by
-the identity rules of §4.1 step 9: every nonterminal run in the repository, read by the five
-statuses and judged by its jobs, event, ref and inputs and by the files at its own SHAs — the legacy
-workflow's runs included, so no separate legacy query is made once the repository-wide inventory is
-shown to carry the workflow id step 2 recorded, across the revisions of the file the merge edits;
-disabling does not cancel a run already started, which is why they are drained and not assumed gone;
-`production`'s deployments to a terminal state, each read by its current status; a run already
-waiting cancelled or denied first, read through the pending-deployment read; failing closed on
-anything unreadable or capped. Only when all of it is quiet is the serving baseline captured, with
+authorized approver and every capable writer, dashboard and OAuth operators included, before any
+approval is given, and the window's one allowed writer is a single dispatch of step 5 — its run id
+and attempt recorded when it starts, after the gated file is confirmed on `main` — the release this
+window exists for, sent once and never re-run, its failure going only to the one rollback this step
+names and never to a second dispatch; the `production` environment's required reviewers approve no
+run from here until the checks of step 5 pass, except that one; every other push or dispatch
+admission is blocked through the reservation; and no capable writer deploys anything by hand in the
+same window, with one exception: when the dispatch of step 5 fails its checks, the window ends in
+the recovery §4.4 path (a) gives, the operator's rollback to the baseline this step records, as a
+named operator action. Then `STRATA_DEPLOY_FREEZE` is set. Then the writer hold's one census and
+classification (§4.1 step 9) is made for this repository — the contract §4.4 names, not a second
+procedure — carrying the legacy workflow's id across the revisions of the file the merge edits, so
+no separate legacy query is made once the repository-wide inventory is shown to carry that id;
+disabling does not cancel a run already started, which is why those runs are drained rather than
+assumed gone, and a run already waiting is cancelled or denied first, read through the
+pending-deployment read. Only when the census is quiet is the serving baseline captured, with
 the receipt fields of §4.4. It is the rollback target that a failure after the merge uses.
 4. **One merge.** Merge only the authorized S3 PR. Read back its exact merge SHA and verify it is
    still `main` and carries the caller; authorize no different SHA. If the head changes, stop; do
