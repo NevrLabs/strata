@@ -2307,7 +2307,7 @@ negatives and require them to fail.
 
 **The canary is separate and comes first.** Before any production trigger is added, the S5 author
 and the operator prove a fresh, disposable, git-installed site end to end: the same deploy and
-preflight configuration, the token boundary and environment, the approved merge and check reads, an
+preflight configuration, the token boundary and environment, the approved merge and check reads, and
 a first-deploy detection that tells three answers apart — a Worker that exists and has no
 deployments, a scoped absent Worker, and a permission or timeout error — each recorded verbatim,
 code and text, so that only the first two can be read as an empty baseline and the third stops a
@@ -2505,25 +2505,34 @@ withdrawals, a page the snapshot no longer carries being archived. The cursor an
 support that evidence and do not replace it. **Or the owner's disposition:** a source that cannot be
 brought to its snapshot, because its branch moves faster than one run applies, and every page left
 unapplied or refused, are not read as completion, and the owner's explicit disposition of each is
-recorded on the retiring change, accepted as it stands or withdrawn by hand. A source with neither
-outcome recorded is not complete, and pull is kept.
+recorded on the retiring change: a page left over is accepted as it stands, or the retirement stops,
+because this design has no operator withdrawal of a repo-owned page (§1) and no page is archived by
+hand. A source with neither outcome recorded is not complete, and pull is kept.
 
-Before the switch-off each source's head is verified against its snapshot, and the scheduled work in
-flight is drained at two cutoffs, neither of them a read of status. The first cutoff is the lock
-readback plus the invocation wall-time bound: the lock is read back, and the three verification
-reads above follow no sooner than fifteen minutes later — the longest a scheduled invocation may run
-on the Workers Paid plan (https://developers.cloudflare.com/workers/platform/limits/, wall time) —
-so no invocation that began before the lock readback is still executing. The second cutoff begins
-with the readback of the push-only version and of the schedule's removal, and it is the confirmed
-removal plus its documented propagation interval: adding, updating or deleting a Cron Trigger "may
-take several minutes (up to 15 minutes) to propagate to the Cloudflare global network"
-(https://developers.cloudflare.com/workers/configuration/cron-triggers/, "Update configuration"), so
-when old invocations can no longer start is established from that confirmed removal and its
-interval, unless stronger no-new-start evidence exists, and a further invocation wall-time bound is
-allowed from that cutoff, with any outstanding scheduled write accounted for. A successful schedule
-read and a verified serving version are neither of those cutoffs. On a plan without that wall-time
-limit pull is not retired. The final publication and the dispositions are then reread against the
-same locked snapshots, under the cleanup hold and before any credential cleanup.
+**Pre-switch evidence, before the retiring merge.** After explicit Q-P, the agreed locks and heads
+are verified, the pre-lock invocation drain is completed, and completion or the owner's explicit
+disposition is recorded for every source. That drain is the first cutoff, the lock readback plus
+the invocation wall-time bound: the lock is read back, and the three verification reads above
+follow no sooner than fifteen minutes later — the longest a scheduled invocation may run on the
+Workers Paid plan (https://developers.cloudflare.com/workers/platform/limits/, wall time) — so no
+invocation that began before the lock readback is still executing. This is what the retiring merge
+waits for; the second cutoff below depends on the change that merge introduces serving, so it
+cannot be a precondition of it.
+
+**Post-switch clearance, before any credential is removed.** Deploy and read back the push-only
+Worker and the schedule's removal, which begins the second clock rather than proving anything by
+itself. Establish no-new-start accounting for propagation: adding, updating or deleting a Cron
+Trigger "may take several minutes (up to 15 minutes) to propagate to the Cloudflare global
+network" (https://developers.cloudflare.com/workers/configuration/cron-triggers/, "Update
+configuration"), so when old invocations can no longer start is established from that confirmed
+removal and its interval, unless stronger no-new-start evidence exists; then wait the additional
+invocation wall-time bound from that cutoff and prove outstanding writes settled, with any
+outstanding scheduled write accounted for. A successful schedule read and a verified serving
+version are neither of those cutoffs. On a plan without that wall-time limit pull is not retired.
+Before any credential removal, under the cleanup hold and with the same refs still locked, reread
+the publication and every recorded disposition, including verified withdrawal where selected: that
+final per-source reread, not the deployment's readback, is the gate on the first deletion. Release
+only after final cleanup readback.
 
 If the lock, either cutoff, the drain, the write settlement or the readback cannot be proved, the
 retirement is not completed and no credential is removed: pull is kept, or where it is already
@@ -2550,14 +2559,20 @@ runs, S3 verifies the wiki's actual posture: that the values its candidate needs
 is active and authorized there. If it is, it is proven in `production` and the pull behaviour is
 preserved as it is; if the trio is absent, S3 stops before that pull request and asks the owner,
 rather than turning pull on to satisfy the preflight or dropping it by accident. When the owner
-retires pull (Q-P) — on the owner's answer, and only after the two proofs the paragraphs above
-require are on record — one reviewed change does all of it; preflight counts what the candidate
-takes, not what the environment retains (§4.1 steps 7–8), so the push-only release passes while the
-three values are still in the environment: the shim switches to `./worker`; `triggers` becomes
-`{ "crons": [] }`, because an absent `crons` leaves the deployed schedule in place and only an empty
-list removes it (`wrangler@4.172.1 deploy-helpers/src/triggers/deploy.ts:385-392`); and the caller's
-three `STRATA_GH_*` mappings go in that same pull request. Until that release has deployed and been
-read back, the older Worker can still run its scheduled pull with the secrets it holds. Then the
+retires pull (Q-P) — on the owner's answer, and only after the pre-switch evidence above is on
+record: the agreed locks and heads verified, the pre-lock invocation drain complete, and
+completion or the owner's explicit disposition recorded for every source — one reviewed change
+does all of it; preflight counts what the candidate takes, not what the environment retains (§4.1
+steps 7–8), so the push-only release passes while the three values are still in the environment:
+the shim switches to `./worker`; `triggers` becomes `{ "crons": [] }`, because an absent `crons`
+leaves the deployed schedule in place and only an empty list removes it (`wrangler@4.172.1
+deploy-helpers/src/triggers/deploy.ts:385-392`); and the caller's three `STRATA_GH_*` mappings go
+in that same pull request. Until that release has deployed and been read back, the older Worker
+can still run its scheduled pull with the secrets it holds. The deletion then waits for the
+post-switch clearance above — the push-only version and the schedule's removal read back, the
+propagation accounting and the invocation bound waited out, outstanding writes proved settled, the
+same refs still locked and the publication and every recorded disposition reread under the cleanup
+hold — and not for the deployment alone. Then the
 operator deletes the three Worker secrets with `wrangler secret delete` (a deploy's secrets file
 never removes them, §4 step 10) and the three environment secrets. That deletion follows the
 public-only transition's discipline (§5), clause by clause: the pre-request record before each
