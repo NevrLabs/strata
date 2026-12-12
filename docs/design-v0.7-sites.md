@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8aa, answer the automated reviewer's passes on `8ca8f6f`
-through `02f1ab0`.
+TypeScript. The fix rounds after it, 8b to 8ab, answer the automated reviewer's passes on `8ca8f6f`
+through `46c7c8e`.
 
 ## 0. Where each decision comes from
 
@@ -852,23 +852,25 @@ Steps, in order:
      must be an ordered prefix of the package's `migrations/` at `strata-commit` and hold nothing
      else — the empty baseline then admits exactly that ledger, not only an empty one — and the
      release applies what is left. A ledger holding any other name is not this install's database
-     and stops it. Any other commit is a successor, and a successor stops unless the file carries a
-     reviewed handoff, whether the ledger is empty or not: the authorization was reviewed with the
-     owner, a release that merely carries the file into `main` was reviewed as no first install, and
-     so may write nothing to the database, not even the first file of an empty one. A revert that
-     removed the file and a later pull request that added it again change nothing: both are younger
-     than the owner's commit, which stays the oldest entry. If `main` moved before that release
-     served — the freshness check below stops it, and a stopped release can no longer retry — that
-     handoff is the only way on, written where the authorization is: its `deploy/first-install` —
-     four `Key: value` lines, `Worker: <name>`, `Account: <account id>`, `D1: <database id>` and
-     `Bucket: <the attachment bucket's name> @ <its jurisdiction>`, `default` when the config sets
-     none, to which a handoff adds two — also holds `Resumes: <full SHA of the interrupted release>
-     at <its Strata commit>` — one SHA twice on the wiki — and `Ledger: <the applied names,
-     comma-separated, in Wrangler's order>`, the observed ledger, with nothing after the colon when
-     it is empty. The run requires that list to equal the live ledger's names in order, and every
-     run of the named release's commit to have ended (`gh run list -R ${GITHUB_REPOSITORY} --commit
-     <SHA> --json status` answers `completed` for each), so that nothing applies after the snapshot
-     was taken. The named release's own file, read at its SHA (`gh api
+     and stops it. Any other commit is a successor, and a successor writes only when its own commit
+     is the newest entry of that listing, the one that last modified the file, and the file carries
+     a reviewed handoff: that modification was reviewed as a first install. A commit that merely
+     carries the file into `main` — below a handoff it did not add, or beside a pin it alone changes
+     — was reviewed as no first install and stops, whether the ledger is empty or not; it may write
+     nothing to the database, not even the first file of an empty one. A revert that removed the
+     file and a later pull request that added it again change nothing: both are younger than the
+     owner's commit, which stays the oldest entry. If `main` moved before that release served — the
+     freshness check below stops it, and a stopped release can no longer retry — that handoff is the
+     only way on, written where the authorization is: its `deploy/first-install` — four `Key: value`
+     lines, `Worker: <name>`, `Account: <account id>`, `D1: <database id>` and `Bucket: <the
+     attachment bucket's name> @ <its jurisdiction>`, `default` when the config sets none, to which
+     a handoff adds two — also holds `Resumes: <full SHA of the interrupted release> at <its Strata
+     commit>` — one SHA twice on the wiki — and `Ledger: <the applied names, comma-separated, in
+     Wrangler's order>`, the observed ledger, with nothing after the colon when it is empty. The run
+     requires that list to equal the live ledger's names in order, and every run of the named
+     release's commit to have ended (`gh run list -R ${GITHUB_REPOSITORY} --commit <SHA> --json
+     status` answers `completed` for each), so that nothing applies after the snapshot was taken.
+     The named release's own file, read at its SHA (`gh api
      "repos/${GITHUB_REPOSITORY}/contents/<the site's path to it>?ref=<SHA>"`), and this release's,
      must each declare the same `Worker:`, `Account:`, `D1:` and `Bucket:` as the file of the
      release that owns the install, the oldest entry of the listing: authority over the target comes
@@ -890,15 +892,16 @@ Steps, in order:
      prefix. An entry that passes is indistinguishable from one that was adopted and stopped before
      applying anything, so it is named. Any other name stops the gate, so that a new handoff cannot
      pass over the one that last touched the ledger. Every release that may write to the database is
-     in that listing, because a successor writes only under a handoff, which modifies the file. That
-     list is read at the named Strata commit, as every list is, and the live ledger must be an
-     ordered prefix of the package's `migrations/` at that commit and at this release's: a ledger
-     the named release's own list cannot contain was not left by it. The named Strata commit must be
-     contained in this release's (`gh api repos/NevrLabs/strata/compare/<named>...<this release's>`
-     answering `ahead` or `identical`), so that by rule 1 the interrupted release's files are an
-     ordered prefix of the target's; then the empty baseline admits the live ledger as above and the
-     release applies what is left. A handoff is adopted once, on that exact ledger; one that itself
-     stopped after applying files is not retried, because nothing can tell its progress from another
+     in that listing by that rule: a successor writes only as the commit that last modified the
+     file, so no writer is missing when the next handoff looks for its predecessor. That list is
+     read at the named Strata commit, as every list is, and the live ledger must be an ordered
+     prefix of the package's `migrations/` at that commit and at this release's: a ledger the named
+     release's own list cannot contain was not left by it. The named Strata commit must be contained
+     in this release's (`gh api repos/NevrLabs/strata/compare/<named>...<this release's>` answering
+     `ahead` or `identical`), so that by rule 1 the interrupted release's files are an ordered
+     prefix of the target's; then the empty baseline admits the live ledger as above and the release
+     applies what is left. A handoff is adopted once, on that exact ledger; one that itself stopped
+     after applying files is not retried, because nothing can tell its progress from another
      release's — it is named by a new handoff, with the ledger it left, and the gate checks that it
      is named. The file is deleted in the first release after a receipt shows a serving version: a
      release that carries it afterwards finds a Worker with deployments and is an ordinary one. On
@@ -1264,22 +1267,23 @@ reusable workflow. `main` is unprotected today (`gh api repos/NevrLabs/strata/br
     can resolve to `production`: a caller without an `environment:` key can still select it through
     its callee. That record is for whoever reads the hold; the drain does not depend on it, because
     a workflow file that `main` no longer names, or that has lost its key, can still have an
-    approved run. The drain is by environment: `gh api
+    approved run. The drain is by environment, read completely: `gh api --paginate
     "repos/{owner}/{repo}/deployments?environment=production&per_page=100"` names every deployment
-    `production` has, whatever file and revision created it, and each one's `statuses_url` must show
-    a terminal state — `success`, `failure`, `error` or `inactive` — before the cleanup goes on;
-    `queued`, `in_progress`, `waiting` and `pending` are writers not yet done. And for the whole
-    window the environment's required reviewers approve no other run — the approval is the one gate
-    every production job passes, and a withheld approval is the hold every writer honors. A
-    deployment that does not reach a terminal state ends the cleanup before anything is revoked.
-    Before each destructive step the operator reads what serves and continues only while it is the
-    public-only version; a different version ends the cleanup, and the removal is planned again. One
-    exception is expected and proved: a `wrangler secret delete` makes and deploys a new version of
-    its own and prints no id (`wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`) — the freeze
-    stops workflow deploys, not that. Before each deletion the operator records the serving version;
-    after it, the version now serving is adopted as that step's successor only when it is proved to
-    be that deletion's product. `wrangler versions view <it> --name <worker> --config <config>
-    --json` (`wrangler/src/versions/view.ts:67-70`) shows it created after the recorded one, by the
+    `production` has, whatever file and revision created it and however many pages that takes, and
+    each one's `statuses_url` must show a terminal state — `success`, `failure`, `error` or
+    `inactive` — before the cleanup goes on; `queued`, `in_progress`, `waiting` and `pending` are
+    writers not yet done. And for the whole window the environment's required reviewers approve no
+    other run — the approval is the one gate every production job passes, and a withheld approval is
+    the hold every writer honors. A deployment that does not reach a terminal state, or a page or a
+    status that cannot be read, ends the cleanup before anything is revoked. Before each destructive
+    step the operator reads what serves and continues only while it is the public-only version; a
+    different version ends the cleanup, and the removal is planned again. One exception is expected
+    and proved: a `wrangler secret delete` makes and deploys a new version of its own and prints no
+    id (`wrangler@4.172.1 wrangler/src/secret/index.ts:295-308`) — the freeze stops workflow
+    deploys, not that. Before each deletion the operator records the serving version; after it, the
+    version now serving is adopted as that step's successor only when it is proved to be that
+    deletion's product. `wrangler versions view <it> --name <worker> --config <config> --json`
+    (`wrangler/src/versions/view.ts:67-70`) shows it created after the recorded one, by the
     operator's own account (`metadata.created_on`, `metadata.author_email`), with
     `resources.bindings` equal to the recorded version's except that the deleted name is gone; and
     `wrangler deployments list` shows it as the only deployment since the recorded one. A resumed
