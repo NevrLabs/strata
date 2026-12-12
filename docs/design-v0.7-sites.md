@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8an, answer the automated reviewer's passes on `8ca8f6f`
-through `5857138`.
+TypeScript. The fix rounds after it, 8b to 8ao, answer the automated reviewer's passes on `8ca8f6f`
+through `b75394f`.
 
 ## 0. Where each decision comes from
 
@@ -375,9 +375,15 @@ them; its first sync of step 9 is the publishing call.
   environment of the third step>`; the merge's own push is what runs the real caller. Between the
   two a re-run of the old pin can start, and fails at the server, because the old value is gone.
 - **Prove the move.** That run must succeed, and a page's body and its clearance must be read back
-  against `main`'s head. The earlier readback used the pre-rotation credential and proves nothing
-  about this one. Both are read with every request of the move answered on the record or made
-  harmless by the third step's fences. Only when both are recorded is the source moved.
+against `main`'s head. The earlier readback used the pre-rotation credential and proves nothing
+about this one. A green run is not the proof by itself: the client exits non-zero on an error but
+reports a conflict, a page whose web copy it kept, without failing (`scripts/strata-sync.mjs:6-7`,
+`:105`, `:146`). So the proof holds the move to the rule the first sync is held to, §5 item 10:
+every chunk line at `0 conflicts, 0 errors`, and `finish: 0 archived, 0 remaining`. A conflict on a
+page nobody sampled leaves that page and its clearance as they were, whatever the sampled page says.
+Both are read with every request of the move answered on the record or made harmless by the third
+step's fences; a request that went unanswered is closed by that evidence, never by elapsed time.
+Only when both are recorded is the source moved.
 
 Secrets are named, never `inherit`: the called deploy workflow sees only these, not the sync token.
 A caller's `deploy: true` is a request; the called workflow decides (§4). In the wiki's caller, the
