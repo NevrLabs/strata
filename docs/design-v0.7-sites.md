@@ -13,9 +13,10 @@ review R4 (its items O2b–O6) and answers the automated reviewer's passes on `7
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
 TypeScript. The fix rounds after it, 8b to 8ax, answer the automated reviewer's passes on `8ca8f6f`
-through `624382e`. Fix round 9 answers closure review R6 (REVISE) and the owner's decision on it:
-it removes the move of an existing sync source and the server change that move needed from this
-document, and corrects the rest of that review's list.
+through `624382e`. Fix round 9 answers closure review R6 (REVISE) and the owner's decision on it: it
+removes the move of an existing sync source and the server change that move needed from this
+document, and corrects the rest of that review's list. A second commit of that round answers the
+automated reviewer's pass on `f00a442`.
 
 ## 0. Where each decision comes from
 
@@ -290,29 +291,36 @@ another branch, a tag or a pull request can point at the same commit, and ends b
 write unless that head equals `github.sha`. The check cannot be a caller's prerequisite job:
 re-running a failed job does not re-run one that passed, and an older attempt would then publish
 after a newer sync. So a re-run of an older push cannot restore an earlier body or clearance, and
-`concurrency` holds the repository's syncs to one at a time, so two jobs never write at once. The
-called workflow's own group stays as it stands, `strata-sync-<repository>` with nothing cancelled
-(`.github/workflows/sync.yml:49-51` at `65024ec`), so a direct dispatch and a caller that names no
-group are serialized too. The caller's group keeps the waiting sync: GitHub replaces a group's
-pending run whenever another run is queued in it, a re-run included, so a stale re-run would
-otherwise leave the current content unpublished after its refusal. `queue: max` lets the waiting
-runs queue instead, first-in-first-out by the time each started waiting, an order GitHub does not
-guarantee, which is why the head check stays. The queue holds at most one hundred waiting runs, and
-a run that finds it full is cancelled; should that be the current head's own, the current content
-stays unpublished until that run is re-run or the next push comes, which §5 item 10's acceptance
-shows (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax,
+`concurrency` holds the repository's syncs to one at a time, so two jobs never write at once — a
+guarantee about jobs only: a request a job has already sent is not stopped when that job ends, and
+the receiver orders nothing (below). The called workflow's own group stays as it stands,
+`strata-sync-<repository>` with nothing cancelled (`.github/workflows/sync.yml:49-51` at `65024ec`),
+so a direct dispatch and a caller that names no group are serialized too. The caller's group keeps
+the waiting sync: GitHub replaces a group's pending run whenever another run is queued in it, a
+re-run included, so a stale re-run would otherwise leave the current content unpublished after its
+refusal. `queue: max` lets the waiting runs queue instead, first-in-first-out by the time each
+started waiting, an order GitHub does not guarantee, which is why the head check stays. The queue
+holds at most one hundred waiting runs, and a run that finds it full is cancelled; should that be
+the current head's own, the current content stays unpublished until that run is re-run or the next
+push comes, which §5 item 10's acceptance shows
+(https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax,
 `concurrency.queue`). `actionlint` 1.7.7 rejects the `queue` key (`rhysd/actionlint#657`), so the
 lint allows that one key alone, by name, and GitHub's own validation of the workflow is the check
 that counts.
 
 The refusal changes the contract for every caller, with or without the input: the workflow as it
-stands publishes whichever ref it runs on, a push to any branch or a manual dispatch of one, and
-the pinned one publishes `main`'s head only. So a caller takes this pin only with a trigger on
-`main`'s head; one that syncs from another ref keeps the previous pin until its trigger moves,
-because with this one its syncs end before the first write and the served copy stays as it was.
-The push route is unchanged and so is the stock receiver: it enforces no order between two
-requests that reach it, and this document does not claim it does. The head check orders jobs,
-which is what a site's own syncs need; it is not an ordering protocol for requests already sent.
+stands publishes whichever ref it runs on, a push to any branch or a manual dispatch of one, and the
+pinned one publishes `main`'s head only. So a caller takes this pin only with a trigger on `main`'s
+head; one that syncs from another ref keeps the previous pin until its trigger moves, because with
+this one its syncs end before the first write and the served copy stays as it was. The push route is
+unchanged and so is the stock receiver: it enforces no order between two requests that reach it, and
+this document does not claim it does. The head check orders jobs, which is what a site's own syncs
+need; it is not an ordering protocol for requests already sent. So one exposure stays, and this
+design records its choice: it bounds that exposure, it does not fence it. A request of a job that
+ended — one that timed out or was cancelled after sending it — can still write after a newer run has
+published, and the page it replaced stays stale until the next sync, which sends that file again
+because the copy the server holds no longer matches the tree. On a repository that syncs on every
+push that is the next push; an operator who cancels a sync re-runs it or waits for one.
 
 A new source needs nothing more. Its token is installed in a `main`-restricted environment whose
 rule is read back first (§5 step 9), and its first sync, made from `main`'s head, is proved against
@@ -1264,7 +1272,7 @@ Steps, in order:
      approval, acknowledged in the operator record of the window before it is given; it precedes
      every step of the release, these reads included, and it ends at the terminal state of that
      deployment — step 11's receipt or a failure — never at the approval.
-   - **The writer hold, stated once.** Every window in which a release, a capture or a destructive
+     - **The writer hold, stated once.** Every window in which a release, a capture or a destructive
      readback depends on nothing else writing — this release's, the rollback of §4.4, the
      transitions of §5, the S3 window of §10 — is held by one contract, and those places name it
      instead of restating it. Before any capture or destructive readback, the operator reserves the
@@ -1276,11 +1284,12 @@ Steps, in order:
      cancelled. The operator then drains every other in-flight and unclassified writer to a terminal
      state, resolving each to its exact execution identity and its current status from complete
      result sets: a SHA alone, a displayed status alone, or an unreadable or capped response clears
-     nobody. What a window allows is written with it — a release allows only itself; the S3 window
-     allows only its recorded fresh dispatch and, on failure, the recorded-baseline rollback with
-     its read-only verification (§10) — and it is released only after a serving readback or a
-     verified rollback; on a failure that cannot be reconciled the hold stays and the operator
-     stops.
+     nobody. What a window allows is written with it — a release allows only its own dispatch; a
+     rollback window allows the one path taken, path (a)'s rollback or path (b)'s one recorded
+     revert dispatch (§4.4); the S3 window allows its recorded fresh dispatch and, on failure, that
+     one rollback path, with its read-only verification (§10) — and it is released only after a
+     serving readback or a verified rollback; on a failure that cannot be reconciled the hold stays
+     and the operator stops.
    - **Who may approve, and of what.** The environment's required reviewers are named in full in the
      reservation: the setting is satisfied by one eligible approval and does not serialize approvals
      (https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments,
@@ -1419,7 +1428,7 @@ by §4.4.
 
 ### 4.4 Rollback
 
-- **Before a risky deploy** (S3, and a site's first deploy after a package update) the operator
+  - **Before a risky deploy** (S3, and a site's first deploy after a package update) the operator
   records what serves at 100 percent, with the receipt fields of §4 step 11: the exact version,
   deployment and tag, the Worker name, the effective account, the D1 ID and the attachment bucket
   with its jurisdiction, the site and package full SHAs, and the config path and account the
@@ -1428,11 +1437,14 @@ by §4.4.
   is set, so step 2 refuses every deploy arm, and no manual dispatch or re-run is started either.
   The freeze stops what has not started; a deploy that passed the gate before it was set runs on.
   The hold is a different thing: it is the writer hold of §4.1 step 9, taken before any read and by
-  its one wording — the reservation with every authorized approver and account-token writer, path
-  (a) as the window's named operator action, the other waiting writers denied or cancelled, and the
-  drain — and kept until the rollback's verification ends; whoever holds an account token deploys
-  nothing in it except that one recorded-baseline rollback. The operator then asks for the active
-  runs, for the site's repository: `gh api --paginate
+  its one wording — the reservation with every authorized approver and account-token writer, the
+  other waiting writers denied or cancelled, and the drain — and kept until the rollback's
+  verification ends. The window allows three writers and no others, each recorded when it is
+  admitted: the release's own dispatch, by run id and attempt, before the freeze is lifted for it;
+  path (b)'s reviewed revert dispatch, recorded the same way; and path (a)'s rollback, the named
+  operator action. Whoever holds an account token deploys nothing in it except that one
+  recorded-baseline rollback, and no other run or person writes. The operator then asks for the
+  active runs, for the site's repository: `gh api --paginate
   "repos/{owner}/{repo}/actions/workflows/deploy.yml/runs?status=<status>&per_page=100"` for each of
   `requested`, `queued`, `in_progress`, `waiting` and `pending`, every page read, and waits until
   all five answer `total_count: 0` with an empty `workflow_runs` on every page; a page that cannot
@@ -2086,6 +2098,29 @@ and the operator continues only while they are the push-only release's, or the s
 governs each of these deletions too: the pre-request record, the same-target list with the baseline
 and exactly one successor, and provenance or a stop; the gate of each is the absent-name readback,
 never the delete command's exit status. The hold is released only after the cleanup's own readback.
+
+**No pull source is retired with work undone.** The scheduler's run does at most fifty units of work
+per source (`src/store/sync.ts:25`, `:21`). A run that stops at the cap saves a cursor and resumes
+from it at the next tick (`src/sync/reconcile.ts:313-314`, `:380`, `:297-298`); one that reaches the
+end of the tree clears it and records the head (`src/store/sync.ts:233-235`). After the retirement
+there is no next tick, so a clearance change not yet applied, or a removed page not yet archived,
+would stay as it was for good. No route lists a pull source's cursor: `GET
+/_strata/admin/sync-sources` returns push sources only (`:361-365`). So before the retiring change
+merges the operator reads the rows from the database itself, `wrangler d1 execute <the database>
+--remote --command "SELECT id, repo, branch, last_applied_sha, cursor FROM sync_sources WHERE branch
+IS NOT NULL"`, and lets the scheduler run until every pull source shows no cursor and the head of
+its branch. One that cannot, because its tree changes faster than one run applies, and any source
+whose branch moves between that read and the release, is dispositioned instead: the pages from its
+cursor on are listed against the tree, each is accepted as it stands or withdrawn by hand, and the
+list is recorded on the retiring change.
+
+**And not onto another source.** A page belongs to the source that created it: a synced file that
+lands on a page another source owns is refused and never overwritten, archived or not
+(`src/store/sync.ts:124-136`). So once the scheduler is gone, a new push source cannot take a
+retired source's pages over, and they stay as they were last applied. Moving one source to push is
+the change §1 leaves to a separate design; until it exists, retiring pull means each pull source's
+pages are kept as they are or withdrawn one by one, and Q-P's default, to keep it, stands for the
+wiki's own.
 
 **S3 release.** Preconditions: the owner's answer to Q-W and Q-T's confirmation; branch protection
 on `main` (Q-B) with a `required_status_checks` rule naming `site / site` and `site-checks` and a
