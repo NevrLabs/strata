@@ -24,7 +24,6 @@ export const CSP = [
   ['script-src', "'self'", ...SCRIPT_HASHES].join(' '),
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
-  "frame-ancestors 'none'",
   "form-action 'self'",
   "base-uri 'none'",
   "object-src 'none'",
