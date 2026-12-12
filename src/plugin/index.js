@@ -47,12 +47,7 @@ export function strata({ levels = DEFAULT_LEVELS } = {}) {
               // §2.3: the request middleware ships in the package, so the plugin
               // registers it; Astro resolves only `<srcDir>/middleware` on its own.
               // `pre` keeps today's order: Starlight's locals, then this.
-              // PROBE (reverted by the next commit): the registration is removed
-              // here only to record the red run of the two assertions that cover
-              // it — test/plugin/config.test.ts and the clean-site job's request.
-              // `void` keeps lint quiet so the two assertions are what fail.
-              void addMiddleware;
-              // addMiddleware({ entrypoint: new URL('./middleware.ts', import.meta.url), order: 'pre' });
+              addMiddleware({ entrypoint: new URL('./middleware.ts', import.meta.url), order: 'pre' });
               // F13: the one ladder the runtime sees is this list, as a virtual
               // module (`src/levels.ts` re-exports it).
               updateConfig({ vite: { plugins: [configPlugin(levels)] } });
