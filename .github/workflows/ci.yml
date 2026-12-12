@@ -187,7 +187,7 @@ jobs:
           # One complete, successful transfer is the evidence, its status read
           # from curl and curl's exit status kept. A poll that ended mid-transfer
           # kept its 200 and is not; a redirect is not a 200.
-          code=$(curl --silent --show-error --fail --output page.html --dump-header page.hdr -w '%{http_code}' "$url")
+          code=$(curl --silent --show-error --fail --output page.html --dump-header page.hdr -w '%{http_code}' "${url}nothing-here")
           [ "$code" = 200 ]
           # The page is the seeded one: the whole sentence, not a phrase another page could carry.
           sentence='by Strata and rendered through Starlight'
