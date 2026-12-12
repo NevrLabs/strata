@@ -20,7 +20,7 @@
  *
  * Usage:
  *   node scripts/migration-history.mjs --base origin/main [--head HEAD]
- *   node scripts/migration-history.mjs --fixtures    (its own five refusals)
+ *   node scripts/migration-history.mjs --fixtures    (its own refusals)
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -126,9 +126,16 @@ export function check(cwd, base, head = 'HEAD') {
   return problems;
 }
 
-/* ---- Fixtures: the five refusals the design names, each built and reported. ---- */
+/* ---- Fixtures: the five refusals the design names and one review found, each built and reported. ---- */
 
-const FIXTURES = ['changed blob', 'deleted path', 'rename into the subtree', 'rename out of the subtree', 'stale base'];
+const FIXTURES = [
+  'changed blob',
+  'deleted path',
+  'rename into the subtree',
+  'rename into the subtree under a quoted name',
+  'rename out of the subtree',
+  'stale base',
+];
 
 function repoAt(root) {
   const dir = join(root, 'repo');
@@ -188,6 +195,19 @@ function fixtures() {
     mkdirSync(join(repo, 'migrations'), { recursive: true });
     run('mv', 'docs/notes.md', 'migrations/0002_notes.sql');
     commit(run, 'rename a file into the migration history');
+    return 'rename into';
+  });
+
+  // Review (PR #28): Git C-quotes a non-ASCII path by default (core.quotePath),
+  // so this destination used to leave the rename loop without matching the
+  // migrations/ prefix, and passed as a new regular file.
+  build('rename into the subtree under a quoted name', (repo, run) => {
+    write(repo, 'docs/notes.md', 'notes\n');
+    commit(run, 'base');
+    run('checkout', '-q', '-b', 'candidate');
+    mkdirSync(join(repo, 'migrations'), { recursive: true });
+    run('mv', 'docs/notes.md', 'migrations/0002_\u00e9.sql');
+    commit(run, 'rename a file into the migration history under a non-ASCII name');
     return 'rename into';
   });
 
