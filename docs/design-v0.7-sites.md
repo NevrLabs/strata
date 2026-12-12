@@ -12,8 +12,8 @@ no ledger file — and moves §7's pin to pull request #25's merge commit. Fix r
 review R4 (its items O2b–O6) and answers the automated reviewer's passes on `793c88b` to `321141a`.
 Rounds 6 (`8349d19`) and 7 (`3c37944`) answer the passes on `321141a` and `8349d19`; fix round 8
 carries closure review R5 — its six clauses and its notes — and specifies the site's K1 lint for
-TypeScript. The fix rounds after it, 8b to 8aj, answer the automated reviewer's passes on `8ca8f6f`
-through `e195de5`.
+TypeScript. The fix rounds after it, 8b to 8ak, answer the automated reviewer's passes on `8ca8f6f`
+through `e5345d1`.
 
 ## 0. Where each decision comes from
 
@@ -1743,13 +1743,15 @@ The window is controlled as one merge:
    stale rollback target. So first the hold: the `production` environment's required reviewers
    approve no run from here until the checks of step 5 pass, except the dispatches of step 5, each
    by that step's exact merge SHA, the release this window exists for, sent afresh after a failure
-   and never re-run; and whoever holds an account token deploys nothing in the same window. Then
-   `STRATA_DEPLOY_FREEZE` is set. Then the drain of §4.4: the legacy workflow's runs by the five
-   statuses, read at step 2 and read again here; `production`'s deployments to a terminal state;
-   every nonterminal run in the repository, judged by the files at its own SHAs; a run already
-   waiting cancelled or denied first; failing closed on anything unreadable. Only when all of it is
-   quiet is the serving baseline captured, with the receipt fields of §4.4. It is the rollback
-   target that a failure after the merge uses.
+   and never re-run; and whoever holds an account token deploys nothing in the same window, with one
+   exception: when the dispatch of step 5 fails its checks, the window ends in the recovery §4.4
+   path (a) gives, the operator's rollback to the baseline this step records, and nothing else is
+   deployed by hand. Then `STRATA_DEPLOY_FREEZE` is set. Then the drain of §4.4: the legacy
+   workflow's runs by the five statuses, read at step 2 and read again here; `production`'s
+   deployments to a terminal state; every nonterminal run in the repository, judged by the files at
+   its own SHAs; a run already waiting cancelled or denied first; failing closed on anything
+   unreadable. Only when all of it is quiet is the serving baseline captured, with the receipt
+   fields of §4.4. It is the rollback target that a failure after the merge uses.
 4. **One merge.** Merge only the authorized S3 PR. Read back its exact merge SHA and verify it is
    still `main` and carries the caller; authorize no different SHA. If the head changes, stop; do
    not deploy a successor against the S3 baseline.
@@ -1763,9 +1765,10 @@ After the merge: the deploy log shows "No migrations to apply", the custom domai
 deployment id; routes, cron trigger, domain, headers and auth are read back in §4.3's order; and a
 real sign-in. Failure modes: CI green but the deploy reads the wrong directory, a secret not passed
 by the new caller, or the pull secrets dropped. Recovery is §4.4 path (a), to the version recorded
-before the merge; at the time of writing the last recorded `main` deploy is run 48420863744,
-`Current Version ID: 8a4fb317-ad41-4cce-bb8b-73d35a067aa5`, which is a receipt for that run and not
-the target. The database needs nothing, because S3 ships no migration and applies none.
+before the merge, the one account-token deploy the window of step 3 allows; at the time of writing
+the last recorded `main` deploy is run 48420863744, `Current Version ID:
+8a4fb317-ad41-4cce-bb8b-73d35a067aa5`, which is a receipt for that run and not the target. The
+database needs nothing, because S3 ships no migration and applies none.
 
 **The one exception, and only the owner can grant it.** Restore the recorded compatible Worker first
 and keep production Deploy disabled and the other `main` merges held. If and only if the owner
