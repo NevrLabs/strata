@@ -30,9 +30,16 @@ import { join } from 'node:path';
 const DIR = 'migrations';
 const REGULAR = new Set(['100644', '100755']);
 
+/**
+ * Git's output with every byte as one character (`latin1`), so a path keeps its
+ * bytes: read as UTF-8, two names that differ only in bytes it cannot decode
+ * would become one key. `shown()` turns a path back into text for a message.
+ */
 function git(cwd, ...args) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return execFileSync('git', args, { cwd, encoding: 'latin1', maxBuffer: 64 * 1024 * 1024 });
 }
+
+const shown = (path) => Buffer.from(path, 'latin1').toString('utf8');
 
 /**
  * A tree's entries under `prefix`, as Map<path, {mode, blob}>. `-z`: each record
@@ -97,10 +104,10 @@ export function check(cwd, base, head = 'HEAD') {
     handled.add(from).add(to);
     problems.push(
       newInside && oldInside
-        ? `rename inside ${DIR}/: ${from} -> ${to} (a name is one SQL; add a new file instead)`
+        ? `rename inside ${DIR}/: ${shown(from)} -> ${shown(to)} (a name is one SQL; add a new file instead)`
         : newInside
-          ? `rename into ${DIR}/: ${from} -> ${to}`
-          : `rename out of ${DIR}/: ${from} -> ${to}`,
+          ? `rename into ${DIR}/: ${shown(from)} -> ${shown(to)}`
+          : `rename out of ${DIR}/: ${shown(from)} -> ${shown(to)}`,
     );
   }
 
@@ -110,7 +117,9 @@ export function check(cwd, base, head = 'HEAD') {
   for (const path of headMoved) {
     if (!baseMoved.has(path)) continue;
     handled.add(path);
-    problems.push(`stale base: ${path} changed on the base after the merge base and in this pull request`);
+    problems.push(
+      `stale base: ${shown(path)} changed on the base after the merge base and in this pull request`,
+    );
   }
 
   // 3. Every path the base carries: same path, same blob, same file type.
@@ -120,15 +129,15 @@ export function check(cwd, base, head = 'HEAD') {
     if (handled.has(path)) continue;
     const now = after.get(path);
     if (!now) {
-      problems.push(`deleted path: ${path}`);
+      problems.push(`deleted path: ${shown(path)}`);
       continue;
     }
-    if (now.mode !== entry.mode) problems.push(`file type changed: ${path} (${entry.mode} -> ${now.mode})`);
-    else if (now.blob !== entry.blob) problems.push(`changed blob: ${path}`);
+    if (now.mode !== entry.mode) problems.push(`file type changed: ${shown(path)} (${entry.mode} -> ${now.mode})`);
+    else if (now.blob !== entry.blob) problems.push(`changed blob: ${shown(path)}`);
   }
   for (const [path, entry] of after) {
     if (before.has(path) || handled.has(path)) continue;
-    if (!REGULAR.has(entry.mode)) problems.push(`addition is not a regular file: ${path} (${entry.mode})`);
+    if (!REGULAR.has(entry.mode)) problems.push(`addition is not a regular file: ${shown(path)} (${entry.mode})`);
   }
 
   return problems;
