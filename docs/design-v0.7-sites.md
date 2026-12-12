@@ -1907,41 +1907,46 @@ exits normally whether or not files are pending (`:91-99` initialises the ledger
 pending), so the operator reads the string, and the workflow parses it rather than trusting the exit
 status.
 9. **Sync source, then sync — the inventory is approved first.** With the operator token, `POST
-    https://strata.nevrlabs.com/_strata/admin/sync-sources` with `{ "name": "strata-site",
-    "path_prefix": "strata/" }` (`README.md:28`). Before that request is sent, four things are
-    verified: that the exact source key — this name with this `path_prefix` — is unused on the
-    approved target, revoked or live, since a revoked one is rotated rather than created
-    (`src/store/sync.ts:305-331,357`); the branch and repository rules the source depends on (§4.1
-    step 2, and the rule of the Content paragraph below); that no repository or organisation secret
-    of either name exists as a fallback (below); and the owner-approved inventory, which the tree is
-    compared with before the commit merges (below). Only the fresh-source answer is accepted: `201`,
-    which the route returns for a new source; `200` is a rotation of a revoked one and `409` a live
-    conflict (`src/plugin/routes/sync-sources.ts:40-55`), and either, any other status or an
-    ambiguous response stops here — the status is read, never piped on. A `201` whose answer was
-    lost is a state of its own: the source exists and is live, and its token reached nobody. It is
-    not repeated in the hope of a `201` — the repeat answers `409` — and no replacement is installed
-    over it. The list is read, `GET /_strata/admin/sync-sources`, which shows every push source and
-    whether it is revoked (`src/store/sync.ts:361-365`); the new row is revoked with `DELETE
-    /_strata/admin/sync-sources/<id>`, whose stock revoke clears the hash (`:380-400`) and leaves no
-    page to lose; that is read back as revoked in the list; and only then is the `POST` made again.
-    The returned token goes straight into `gh secret set STRATA_SYNC_TOKEN --env sync -R
-    NevrLabs/strata-site`, and `STRATA_URL` = `https://strata.nevrlabs.com` the same way. The token
-    is not a repository secret: any workflow that a same-repository pull request runs can read one
-    of those before its merge, and the push endpoint authenticates the token, not the reviewed
-    merge. It is the `sync` environment's, restricted to `main` by its deployment branches rule: an
-    open or re-synchronised pull request runs from `refs/pull/<n>/merge` and does not match it, and
-    a pull request's merged event runs from the base branch, after its merge. The environment and
-    that rule are created and read back before either value is placed in it, because an environment
-    that does not exist yet is created without protection rules when a workflow first names it
-    (https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments),
-    and no repository or organization secret of either name may exist beside it. The product's
-    `sync.yml` gains an `environment` input for it (§3), and the caller passes `environment: sync`.
-    It passes `main-head-only: true` as well: this caller is a new source, and only a caller that
-    opts in gets the head check of §1. A third commit adds `sync.yml` (with `path-prefix: strata/`,
-    `environment: sync` and `main-head-only: true`) and `docs/`. The prefix is not optional here:
-    with an empty prefix `docs/index.md` is the page `/`, which the seeded Welcome page owns as a
-    web page (`migrations/0002_seed.sql:2-3`), so the push would be a conflict. A dedicated prefix,
-    or an explicit file list with no `index.md` at the top, avoids it.
+https://strata.nevrlabs.com/_strata/admin/sync-sources` with `{ "name": "strata-site",
+"path_prefix": "strata/" }` (`README.md:28`). Before that request is sent, four things are verified:
+that the exact source key — this name with this `path_prefix` — is unused on the approved target,
+revoked or live, since a revoked one is rotated rather than created
+(`src/store/sync.ts:305-331,357`); the branch and repository rules the source depends on (§4.1 step
+2, and the rule of the Content paragraph below); that no repository or organisation secret of either
+name exists as a fallback (below); and the owner-approved inventory, which the tree is compared with
+before the commit merges (below). To the first request only the fresh-source answer is accepted:
+`201`, which the route returns for a new source; `200` is a rotation of a revoked one and `409` a
+live conflict (`src/plugin/routes/sync-sources.ts:40-55`), and either, any other status or an
+ambiguous response stops here — the status is read, never piped on. A `201` whose answer was lost is
+a state of its own: the source exists and is live, and its token reached nobody. It is not repeated
+in the hope of a `201` — the repeat answers `409` — and no replacement is installed over it. The
+list is read, `GET /_strata/admin/sync-sources`, which shows every push source and whether it is
+revoked (`src/store/sync.ts:361-365`); the new row is revoked with `DELETE
+/_strata/admin/sync-sources/<id>`, whose stock revoke clears the hash (`:380-400`) and leaves no
+page to lose; that is read back as revoked in the list; and only then is the `POST` made again. That
+repeat is the one place a `200` is accepted, and only with `rotated: true` and the id of the row
+just read back as revoked: the route answers `200` for a rotation and `201` for a new source
+(`src/plugin/routes/sync-sources.ts:51`), and the store returns that id and that flag with the token
+(`src/store/sync.ts:298,357`); the source keeps its id, so no second row is created. On this repeat
+a `201`, a `200` without both, any other status or an ambiguous body stops here, as above. The
+returned token goes straight into `gh secret set STRATA_SYNC_TOKEN --env sync -R
+NevrLabs/strata-site`, and `STRATA_URL` = `https://strata.nevrlabs.com` the same way. The token is
+not a repository secret: any workflow that a same-repository pull request runs can read one of those
+before its merge, and the push endpoint authenticates the token, not the reviewed merge. It is the
+`sync` environment's, restricted to `main` by its deployment branches rule: an open or
+re-synchronised pull request runs from `refs/pull/<n>/merge` and does not match it, and a pull
+request's merged event runs from the base branch, after its merge. The environment and that rule are
+created and read back before either value is placed in it, because an environment that does not
+exist yet is created without protection rules when a workflow first names it
+(https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments),
+and no repository or organization secret of either name may exist beside it. The product's
+`sync.yml` gains an `environment` input for it (§3), and the caller passes `environment: sync`. It
+passes `main-head-only: true` as well: this caller is a new source, and only a caller that opts in
+gets the head check of §1. A third commit adds `sync.yml` (with `path-prefix: strata/`,
+`environment: sync` and `main-head-only: true`) and `docs/`. The prefix is not optional here: with
+an empty prefix `docs/index.md` is the page `/`, which the seeded Welcome page owns as a web page
+(`migrations/0002_seed.sql:2-3`), so the push would be a conflict. A dedicated prefix, or an
+explicit file list with no `index.md` at the top, avoids it.
 
 Before that commit is merged, the actual Markdown tree the caller will scan is compared with the
 owner-approved inventory exactly: any unlisted file, or any intended public file without an explicit
