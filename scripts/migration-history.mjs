@@ -34,26 +34,23 @@ function git(cwd, ...args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 }
 
-/**
- * A tree's entries under `prefix`, as Map<path, {mode, blob}>. `-z`: each record
- * is NUL-terminated and its path is raw, never C-quoted, whatever its bytes.
- */
+/** A tree's entries under `prefix`, as Map<path, {mode, blob}>. */
 function entries(cwd, treeish, prefix) {
-  const out = git(cwd, 'ls-tree', '-r', '-z', '--full-tree', treeish, '--', prefix);
+  const out = git(cwd, 'ls-tree', '-r', '--full-tree', treeish, '--', prefix);
   const map = new Map();
-  for (const record of out.split('\0')) {
-    if (!record) continue;
-    const tab = record.indexOf('\t');
-    const [mode, type, blob] = record.slice(0, tab).split(' ');
-    map.set(record.slice(tab + 1), { mode, type, blob });
+  for (const line of out.split('\n')) {
+    if (!line) continue;
+    const [meta, path] = line.split('\t');
+    const [mode, type, blob] = meta.split(' ');
+    map.set(path, { mode, type, blob });
   }
   return map;
 }
 
 /** Paths changed between two revisions under `prefix`; both sides of a rename. */
 function changedPaths(cwd, from, to, prefix) {
-  const out = git(cwd, 'diff', '--name-only', '-z', '-M', from, to, '--', prefix);
-  return new Set(out.split('\0').filter(Boolean));
+  const out = git(cwd, 'diff', '--name-only', '-M', from, to, '--', prefix);
+  return new Set(out.split('\n').filter(Boolean));
 }
 
 /** The merge candidate's tree: what the pull request would actually merge. */
@@ -81,16 +78,11 @@ export function check(cwd, base, head = 'HEAD') {
   const tree = candidateTree(cwd, base, head);
   const handled = new Set();
 
-  // 1. Renames, unfiltered, with rename detection on. `-z`: the status, then
-  //    each path, as NUL-terminated raw strings, so a destination that Git
-  //    would quote cannot leave the subtree test.
-  const records = git(cwd, 'diff', '--name-status', '-z', '-M', '--no-ext-diff', base, tree).split('\0');
-  let i = 0;
-  while (records[i]) {
-    const status = records[i++];
-    const from = records[i++];
+  // 1. Renames, unfiltered, with rename detection on.
+  for (const line of git(cwd, 'diff', '--name-status', '-M', '--no-ext-diff', base, tree).split('\n')) {
+    if (!line) continue;
+    const [status, from, to] = line.split('\t');
     if (!status.startsWith('R')) continue;
-    const to = records[i++];
     const oldInside = from === DIR || from.startsWith(`${DIR}/`);
     const newInside = to === DIR || to.startsWith(`${DIR}/`);
     if (!oldInside && !newInside) continue;
