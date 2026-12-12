@@ -366,34 +366,36 @@ is created, or that source is left off (§5 step 9, §11 Q-R).
 **An empty inventory is a withdrawal the product has no operation for.** The source is created
 without `allow_empty`, so it refuses an empty tree: the client's finish request carries an empty
 paths list and is answered `400` (`src/plugin/routes/push.ts:205-209`), the client reports the
-failure and exits non-zero (`scripts/strata-sync.mjs:6,130-141`), and no finish proof exists.
-There is no supported way to archive those pages by hand either: `archivePage` answers `409 this
-page is synced from git and read-only in Strata` for a repo-owned page (`src/store/write.ts:368`,
-the rule stated at `:354-358`), reached by `POST /_strata/edit/write/<path>` with `action: 'archive'`
+failure and exits non-zero (`scripts/strata-sync.mjs:6,130-141`), and no finish proof exists. There
+is no supported way to archive those pages by hand either: `archivePage` answers `409 this page is
+synced from git and read-only in Strata` for a repo-owned page (`src/store/write.ts:368`, the rule
+stated at `:354-358`), reached by `POST` `/_strata/edit/write/<path>` with `action: 'archive'`
 (`src/plugin/routes/edit-write.ts:81-83`), and this public-only design does not inject the editor
 route at all (§5). The only supported withdrawal of a repo-owned page is a sync's finish round:
 `archiveRepoPages` (`src/store/sync.ts:212-226`), driven by the paths list of a non-empty sync
-(`src/plugin/routes/push.ts:191-254`), where an empty list is refused (`:205-209`). So for an
-empty intended inventory, or a missing `docs/` directory confirmed to represent an authorized
-empty one, there is no successful finish proof and no withdrawal this design can perform:
-acceptance is not recorded and the pages stay readable until a non-empty current-head sync
-completes and its finish archives them. A separately reviewed, audited, source-scoped operator
-withdrawal procedure is a change of its own and is not in this design; do not set `allow_empty`.
-Proceed only under such a procedure, after prior publishing work is proven settled; check the
-current head and the intended inventory there and verify the withdrawn pages are absent with the
-applicable readers, and record the per-page readback. Until those conditions hold, stop without
-recording acceptance: a revoke, `archivePage`'s web archive and a green run are not proof. No
-fence is implied. A request of a job that ended can republish an archived page of the same source
-— `upsertRepoPage` sets it `published` again (`src/store/sync.ts:194-199`) and the unchanged-file
-skip applies only while the page is not archived (`src/plugin/routes/push.ts:141-150`), the same
-source's upsert being no archival — so a withdrawal is called complete only after the site's sync
-runs are read to a terminal state and no sync is in flight (the census of §4.1 step 9, on the
-`sync` workflow), the pages are read back as archived before the per-page record is written and
-again before any later publication, and, where the inventory stays empty, the source's token is
-revoked first: a push request then fails authentication (`src/store/sync.ts:380-400`), and content
-that returns is a new source, created by §5 step 9. Q-R (§11) names this residual; a source whose
-owner has not accepted it is left off, as Q-R says. The source keeps `allow_empty` unset; an empty
-first inventory is refused the same way before any source is created.
+(`src/plugin/routes/push.ts:191-254`), where an empty list is refused (`:205-209`). So for an empty
+intended inventory, or a missing `docs/` directory confirmed to represent an authorized empty one,
+there is no successful finish proof and no withdrawal this design can perform: acceptance is not
+recorded and the pages stay readable until a non-empty current-head sync completes and its finish
+archives them. A separately reviewed, audited, source-scoped operator withdrawal procedure is a
+change of its own and is not in this design; do not set `allow_empty`. Proceed only under such a
+procedure, after prior publishing work is proven settled; check the current head and the intended
+inventory there and verify the withdrawn pages are absent with the applicable readers, and record
+the per-page readback. Until those conditions hold, stop without recording acceptance: a revoke,
+`archivePage`'s web archive and a green run are not proof. No fence is implied. A request of a job
+that ended can republish an archived page of the same source — `upsertRepoPage` sets it `published`
+again (`src/store/sync.ts:194-199`) and the unchanged-file skip applies only while the page is not
+archived (`src/plugin/routes/push.ts:141-150`), the same source's upsert being no archival — so a
+withdrawal is called complete only after the site's sync runs are read to a terminal state and no
+sync is in flight (the census of §4.1 step 9, on the `sync` workflow), the pages are read back as
+archived before the per-page record is written and again before any later publication, and, where
+the inventory stays empty, the source's token is revoked first: a push request then fails
+authentication (`src/store/sync.ts:380-400`). Content that returns is published by the same source,
+never by a new key — a page belongs to the source that created it (`src/store/sync.ts:124-136`) — so
+its token is restored by §5 step 9's recovery path, the repeat that rotates the revoked row (`200`,
+`rotated: true`, the same id). Q-R (§11) names this residual; a source whose owner has not accepted
+it is left off, as Q-R says. The source keeps `allow_empty` unset; an empty first inventory is
+refused the same way before any source is created.
 
 A new source opts in and needs nothing more. Its token is installed in a `main`-restricted
 environment whose rule is read back first, its caller passes `main-head-only: true` beside
@@ -2087,12 +2089,20 @@ another status or ambiguity stops before any value is installed, and the source 
 second row is created. A repeat whose answer is lost is the same state once more and opens a new
 record with the same steps — attribute the live row, revoke it, read it back as revoked, repeat —
 and a list that does not show the expected row, live or revoked, stops here: nothing is installed
-before a `200` with both was received. The returned token goes
-straight into `gh secret set STRATA_SYNC_TOKEN --env sync -R NevrLabs/strata-site`, and `STRATA_URL`
-= `https://strata.nevrlabs.com` the same way. The token is not a repository secret: any workflow
-that a same-repository pull request runs can read one of those before its merge, and the push
-endpoint authenticates the token, not the reviewed merge. It is the `sync` environment's, restricted
-to `main` by its deployment branches rule: an open or re-synchronised pull request runs from
+before a `200` with both was received. A revoke whose answer is lost is not retried blind: the list
+is read, a row still live is revoked again, and a row already revoked is left as it is. A revoke
+request that outlived its client can still land after the repeat and clear the replacement token's
+hash — its statement checks only that a hash exists (`src/store/sync.ts:396`) — so a returned token
+is proved before it is installed: `POST /_strata/sync/push` with a non-JSON body answers `400` for a
+live token (`src/plugin/routes/push.ts:61-66`) and `404` for a dead one (`:48-50`), and the first
+sync after the recovery is read as that proof. A token that proves dead fails closed — nothing is
+published with it — and is the same state once more, recovered by the same steps; it is inside the
+residual Q-R asks the owner to accept (§11). The returned token then goes straight into `gh secret
+set STRATA_SYNC_TOKEN --env sync -R NevrLabs/strata-site`, and `STRATA_URL` =
+`https://strata.nevrlabs.com` the same way. The token is not a repository secret: any workflow that
+a same-repository pull request runs can read one of those before its merge, and the push endpoint
+authenticates the token, not the reviewed merge. It is the `sync` environment's, restricted to
+`main` by its deployment branches rule: an open or re-synchronised pull request runs from
 `refs/pull/<n>/merge` and does not match it, and a pull request's merged event runs from the base
 branch, after its merge. The environment and that rule are created and read back before either value
 is placed in it, because an environment that does not exist yet is created without protection rules
@@ -2131,30 +2141,37 @@ finish round (`:138`), and it collects `**/*.md` under the directory itself, ski
 So the acceptance reconstructs, for the exact checkout the run executed, the path list the client
 selects — the sorted list it builds (`:46-53`) — from the executed checkout, or from a separate
 selection record measured on that checkout and bound to it; the approved inventory is never a
-substitute for that measurement. An empty list is not a sync but a withdrawal (§1): it has no
-finish line, no supported withdrawal operation and so no acceptance, and an empty intended
-inventory — or a missing `docs/` directory confirmed to represent one — stops here with acceptance
-unrecorded. Every selected body must be the bytes of a regular reviewed Git-tree file in the
-intended `docs/` root at the executed SHA (§5.1): the reconstruction resolves each path and
-refuses a symlink, an unresolved path and bytes that cannot be tied to that tree. It compares the
-two lists path for path and keeps the totals, the current-head
-and authorized-reader checks below. It requires the total sent, summed over the chunk lines, to
-equal that list's length; for every chunk, `applied + unchanged = sent`, with zero conflicts and
-zero errors; and the finish rounds accounted across all of them: the archived count of each round is
-summed, and must be 0 on the first sync, with `finish: 0 archived, 0 remaining` on the last.
-Conflicts do not fail the client (`:105`), which is why they are read from its lines and never from
-its exit status. An identical rerun may report `unchanged` instead of `applied` and must still end
-at 0 conflicts, 0 errors and 0 archived. The run's SHA is then read against the current head of
-`main` once more, here at acceptance and not only in the job's own admission. That is the proof of
-the first publication, stated as what it is: the run of the current head accepted the expected
-inventory with no reported conflicts or errors and finished. A completed job is not a publication
-fence: it says what that run did, and neither its status nor the next push is a guarantee about a
-request already sent or about a later one. The required readback is a named
-sample: the record names the pages read, and an authorized reader verifies each one's rendered body
-and clearance — the rendered body against the body the inventory expects, never rendered HTML
-against the Markdown byte for byte — with the lower-clearance negative of the next paragraph where
-the page's clearance matters. It is called full only after the per-path checks of that paragraph
-have been made for every page of the inventory.
+substitute for that measurement. An empty list is not a sync but a withdrawal (§1): it has no finish
+line, no supported withdrawal operation and so no acceptance, and an empty intended inventory — or a
+missing `docs/` directory confirmed to represent one — stops here with acceptance unrecorded. Every
+selected body must be the bytes of a regular reviewed Git-tree file in the intended `docs/` root at
+the executed SHA (§5.1): the reconstruction resolves each path and refuses a symlink, an unresolved
+path and bytes that cannot be tied to that tree. No two selected files may map to one page —
+`foo.md` and `foo/index.md` do (`src/sync/reconcile.ts:72-78`) — and the check is over the whole
+selection before the first request: the client sends chunks of fifty (`scripts/strata-sync.mjs:75`)
+and the receiver's own duplicate rule holds within one request only
+(`src/plugin/routes/push.ts:110-126`), so two such files in separate chunks would both be applied and
+the later would replace the earlier. The opted-in client refuses such a selection before it sends,
+and the acceptance checks the same on the reconstructed list. It compares the two lists path for
+path and keeps the totals, the current-head and authorized-reader checks below. It requires the
+total sent, summed over the chunk lines, to equal that list's length; for every chunk, `applied +
+unchanged = sent`, with zero conflicts and zero errors; and the finish rounds accounted across all
+of them: the archived count of each round is summed: on a first sync it must be 0, with `finish: 0
+archived, 0 remaining` on the last round; on a recovery rerun it must equal the number of pages the
+previous accepted inventory listed and the new one does not, the last round must still end `0
+remaining`, and those pages are read back as withdrawn. Conflicts do not fail the client (`:105`),
+which is why they are read from its lines and never from its exit status. An identical rerun may
+report `unchanged` instead of `applied` and must still end at 0 conflicts, 0 errors and 0 archived.
+The run's SHA is then read against the current head of `main` once more, here at acceptance and not
+only in the job's own admission. That is the proof of the first publication, stated as what it is:
+the run of the current head accepted the expected inventory with no reported conflicts or errors and
+finished. A completed job is not a publication fence: it says what that run did, and neither its
+status nor the next push is a guarantee about a request already sent or about a later one. The
+required readback is a named sample: the record names the pages read, and an authorized reader
+verifies each one's rendered body and clearance — the rendered body against the body the inventory
+expects, never rendered HTML against the Markdown byte for byte — with the lower-clearance negative
+of the next paragraph where the page's clearance matters. It is called full only after the per-path
+checks of that paragraph have been made for every page of the inventory.
 
     Then each page is fetched at the path the sync derives, not at the file's name:
     `strata/index.md` → `/docs/strata`, `strata/guide/intro.md` → `/docs/strata/guide/intro`, with
@@ -2197,16 +2214,20 @@ runner `node scripts/check-site.mjs <site-dir>` that checkout carries, which nee
 package and the built Worker. Runner and package are therefore the same commit by construction, and
 the runner reads the site's installed copy of the package to confirm it (below).
 
-**The sync client reads regular files only.** The stock client selects Markdown entries by name
-(`scripts/strata-sync.mjs:38-44`: a symlink is neither a directory nor skipped) and the read that
-follows resolves the link (`:115`), so a link at an approved path — a file symlinked into the synced
-directory, or one pointing outside the checkout — would publish a body that the reviewed revision
-does not contain, at that path's clearance. Branch protection reviews the revision, not the bytes
-the runner reads, and the first-publication readback of §5 item 10 comes after the write. So before
-the first production source is created, the client refuses a symlinked entry and any entry whose
-real path leaves the synced directory, with a non-zero exit before its first request; that refusal
-is a change to the package's own client, with a fixture in the product's tests, and it is recorded
-under U12 before the rollout.
+**The sync client reads regular files only when its caller opts in.** The stock client selects
+Markdown entries by name (`scripts/strata-sync.mjs:38-44`: a symlink is neither a directory nor
+skipped) and the read that follows resolves the link (`:115`), so a link at an approved path — a
+file symlinked into the synced directory, or one pointing outside the checkout — would publish a
+body that the reviewed revision does not contain, at that path's clearance. Branch protection
+reviews the revision, not the bytes the runner reads, and the first-publication readback of §5 item
+10 comes after the write. So before the first production source is created, the client gains an
+opt-in switch — passed by the opted-in `sync` caller, the one that sets `main-head-only: true`, and
+by nobody else — under which it refuses a symlinked entry, any entry whose real path leaves the
+synced directory, and a selection in which two files map to one page, with a non-zero exit before
+its first request. A caller that does not pass the switch keeps today's behaviour, as §1 promises
+the existing callers: the wiki's own workflow runs the client from its workflow revision
+(`.github/workflows/sync.yml:76`). The switch is a change to the package's own client, with a
+fixture in the product's tests, and it is recorded under U12 before the rollout.
 
 The source checks are factored out of the root-only guard entry point; the example caller is not
 required to have the wiki's three optional mappings. If the job runs the existing root guard fixture
@@ -2879,11 +2900,11 @@ settles both.
   at the exact candidate, beside the reusable omitted-input arm. In the disposable opted-in
   negatives the other controls are left permissive enough to reach the publishing job; the explicit
   head-gate refusal and no receiver request are required, and the positive current-head call is
-  proved as well. The client's refusal of a symlinked Markdown entry, and of an entry whose real
-  path leaves the synced directory (§5.1), is recorded there too: a checkout carrying a symlinked
-  `.md` ends the run before its first request. Missing evidence blocks the rollout at the stated
-  gate. Lint waives only the exact unsupported `queue` diagnostic; GitHub must validate unchanged
-  YAML.
+  proved as well. The client's opt-in refusal of a symlinked Markdown entry, of an entry whose real
+  path leaves the synced directory, and of two files that map to one page (§5.1) is recorded there
+  too: a checkout carrying a symlinked `.md` ends the run before its first request, and a caller
+  that does not opt in is shown unchanged. Missing evidence blocks the rollout at the stated gate.
+  Lint waives only the exact unsupported `queue` diagnostic; GitHub must validate unchanged YAML.
 
 ### 12.2 Named gates
 
