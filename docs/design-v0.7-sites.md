@@ -357,27 +357,43 @@ outstanding work settles, a successful current-head rerun with the inventory and
 recovery evidence, not a fence. A sync that failed or was cancelled is therefore re-run from the
 current head before anything else is published, and the rerun's own success line is not the proof:
 the finish rounds and the reader readback of §5 item 10 are repeated for it, and a page the
-inventory no longer lists is withdrawn by hand where the rerun does not archive it. The owner's
-acceptance of this residual is recorded before the first production source is created, or that
-source is left off (§5 step 9, §11 Q-R).
+inventory no longer lists is withdrawn by nothing this design runs: the product has no operator
+withdrawal for a repo-owned page (below), so where the rerun leaves such a page readable the
+withdrawal stops, and the same withdrawal stop applies where a nonempty rerun leaves pages still
+readable. The owner's acceptance of this residual is recorded before the first production source
+is created, or that source is left off (§5 step 9, §11 Q-R).
 
-**An empty inventory is a withdrawal, not a sync.** The source is created without `allow_empty`, so
-it refuses an empty tree: the client's finish request carries an empty paths list and is answered
-`400` (`src/plugin/routes/push.ts:205-209`), the client reports the failure and exits non-zero
-(`scripts/strata-sync.mjs:6,130-141`), and no finish proof exists. So when the last Markdown file is
-removed, the rerun rule above does not apply and nothing is forced through: the operator withdraws
-the pages by hand, each archived page recorded against the inventory, and that record is the
-acceptance — there is no finish line to read. No fence is implied. A request of a job that ended can
-republish an archived page of the same source — `upsertRepoPage` sets it `published` again
-(`src/store/sync.ts:194-199`), and the unchanged-file skip applies only while the page is not
-archived (`src/plugin/routes/push.ts:141-150`) — so the withdrawal is made only after the site's
-sync runs are read to a terminal state and no sync is in flight (the census of §4.1 step 9, on the
-`sync` workflow), the pages are read back as archived before the record is written and again before
-any later publication, and, where the inventory stays empty, the source's token is revoked first: a
-push request then fails authentication (`src/store/sync.ts:380-400`), and content that returns is a
-new source, created by §5 step 9. Q-R (§11) names this residual; a source whose owner has not
-accepted it is left off, as Q-R says. The source keeps `allow_empty` unset; an empty first inventory
-is refused the same way before any source is created.
+**An empty inventory is a withdrawal the product has no operation for.** The source is created
+without `allow_empty`, so it refuses an empty tree: the client's finish request carries an empty
+paths list and is answered `400` (`src/plugin/routes/push.ts:205-209`), the client reports the
+failure and exits non-zero (`scripts/strata-sync.mjs:6,130-141`), and no finish proof exists.
+There is no supported way to archive those pages by hand either: `archivePage` answers `409 this
+page is synced from git and read-only in Strata` for a repo-owned page (`src/store/write.ts:368`,
+its guard at `:354-358`), reached by `POST /_strata/edit/write/<path>` with `action: 'archive'`
+(`src/plugin/routes/edit-write.ts:81-83`), and this public-only design does not inject the editor
+route at all (§5). The only supported withdrawal of a repo-owned page is a sync's finish round:
+`archiveRepoPages` (`src/store/sync.ts:212-226`), driven by the paths list of a non-empty sync
+(`src/plugin/routes/push.ts:191-254`), where an empty list is refused (`:205-209`). So for an
+empty intended inventory, or a missing `docs/` directory confirmed to represent an authorized
+empty one, there is no successful finish proof and no withdrawal this design can perform:
+acceptance is not recorded and the pages stay readable until a non-empty current-head sync
+completes and its finish archives them. A separately reviewed, audited, source-scoped operator
+withdrawal procedure is a change of its own and is not in this design; do not set `allow_empty`.
+Proceed only under such a procedure, after prior publishing work is proven settled; check the
+current head and the intended inventory there and verify the withdrawn pages are absent with the
+applicable readers, and record the per-page readback. Until those conditions hold, stop without
+recording acceptance: a revoke, `archivePage`'s web archive and a green run are not proof. No
+fence is implied. A request of a job that ended can republish an archived page of the same source
+— `upsertRepoPage` sets it `published` again (`src/store/sync.ts:194-199`) and the unchanged-file
+skip applies only while the page is not archived (`src/plugin/routes/push.ts:141-150`), the same
+source's upsert being no archival — so a withdrawal is called complete only after the site's sync
+runs are read to a terminal state and no sync is in flight (the census of §4.1 step 9, on the
+`sync` workflow), the pages are read back as archived before the per-page record is written and
+again before any later publication, and, where the inventory stays empty, the source's token is
+revoked first: a push request then fails authentication (`src/store/sync.ts:380-400`), and content
+that returns is a new source, created by §5 step 9. Q-R (§11) names this residual; a source whose
+owner has not accepted it is left off, as Q-R says. The source keeps `allow_empty` unset; an empty
+first inventory is refused the same way before any source is created.
 
 A new source opts in and needs nothing more. Its token is installed in a `main`-restricted
 environment whose rule is read back first, its caller passes `main-head-only: true` beside
@@ -2051,17 +2067,21 @@ an empty prefix `docs/index.md` is the page `/`, which the seeded Welcome page o
 explicit file list with no `index.md` at the top, avoids it.
 
 Before that commit is merged, the actual Markdown tree the caller will scan is compared with the
-owner-approved inventory exactly: any unlisted file, or any intended public file without an explicit
-`level: 1`, is refused — not just a count discrepancy after publication. The inventory is an
-itemised list of every file intended for public reading, each with its canonical URL and the body
-the reviewer expects at that URL. It is recorded in the pull request as that list, because the
-client's log prints no path list (item 10). At acceptance the exact paths the pinned client selected
-are reconstructed from the executed checkout, or taken from a separate selection record measured on
-that checkout and bound to it — the approved inventory is never a substitute for that measurement —
-and the two lists are then compared. The owner's answer to Q-R (§11) is recorded on this checklist
-before the first production source `POST`, as step 9 requires. A file with no `level:` would publish
-at the top level, so the approval is over the list and not over whatever the directory happens to
-contain. Warden is not in the list.
+owner-approved inventory exactly: any unlisted file, or any intended public file without an
+explicit `level: 1`, is refused — not just a count discrepancy after publication. For this
+opted-in new-source publication, each selected body is required, before anything is sent, to be
+the bytes of a regular reviewed Git-tree file in the intended `docs/` root at the executed SHA: a
+symlink, an unresolved path and bytes that cannot be tied to that tree are refused, and the client
+refusal of §5.1 is what makes that hold before its first request. The inventory is an itemised
+list of every file intended for public reading, each with its canonical URL and the body the
+reviewer expects at that URL. It is recorded in the pull request as that list, because the
+client's log prints no path list (item 10). At acceptance the exact paths the pinned client
+selected are reconstructed from the executed checkout, or taken from a separate selection record
+measured on that checkout and bound to it — the approved inventory is never a substitute for that
+measurement — and the two lists are then compared. The owner's answer to Q-R (§11) is recorded on
+this checklist before the first production source `POST`, as step 9 requires. A file with no
+`level:` would publish at the top level, so the approval is over the list and not over whatever
+the directory happens to contain. Warden is not in the list.
 
 10. **Sync acceptance.** The client prints one line per chunk — `strata-sync: <n> files: <a>
 applied, <u> unchanged, <c> conflicts, <e> errors` (`scripts/strata-sync.mjs:102-103`) — and one per
@@ -2070,10 +2090,13 @@ finish round (`:138`), and it collects `**/*.md` under the directory itself, ski
 So the acceptance reconstructs, for the exact checkout the run executed, the path list the client
 selects — the sorted list it builds (`:46-53`) — from the executed checkout, or from a separate
 selection record measured on that checkout and bound to it; the approved inventory is never a
-substitute for that measurement. An empty list is not a sync but a withdrawal (§1): it has no finish
-line, and its acceptance is the operator's record of the pages withdrawn. Every selected entry must
-also be a regular file inside the synced directory (§5.1): the reconstruction resolves each path and
-refuses a symlink. It compares the two lists path for path and keeps the totals, the current-head
+substitute for that measurement. An empty list is not a sync but a withdrawal (§1): it has no
+finish line, no supported withdrawal operation and so no acceptance, and an empty intended
+inventory — or a missing `docs/` directory confirmed to represent one — stops here with acceptance
+unrecorded. Every selected body must be the bytes of a regular reviewed Git-tree file in the
+intended `docs/` root at the executed SHA (§5.1): the reconstruction resolves each path and
+refuses a symlink, an unresolved path and bytes that cannot be tied to that tree. It compares the
+two lists path for path and keeps the totals, the current-head
 and authorized-reader checks below. It requires the total sent, summed over the chunk lines, to
 equal that list's length; for every chunk, `applied + unchanged = sent`, with zero conflicts and
 zero errors; and the finish rounds accounted across all of them: the archived count of each round is
@@ -2083,7 +2106,9 @@ its exit status. An identical rerun may report `unchanged` instead of `applied` 
 at 0 conflicts, 0 errors and 0 archived. The run's SHA is then read against the current head of
 `main` once more, here at acceptance and not only in the job's own admission. That is the proof of
 the first publication, stated as what it is: the run of the current head accepted the expected
-inventory with no reported conflicts or errors and finished. The required readback is a named
+inventory with no reported conflicts or errors and finished. A completed job is not a publication
+fence: it says what that run did, and neither its status nor the next push is a guarantee about a
+request already sent or about a later one. The required readback is a named
 sample: the record names the pages read, and an authorized reader verifies each one's rendered body
 and clearance — the rendered body against the body the inventory expects, never rendered HTML
 against the Markdown byte for byte — with the lower-clearance negative of the next paragraph where
@@ -2709,16 +2734,12 @@ operator asks for a new decision. §11 carries this question with its default.
    revert**, with every other merge held, the review requirement retained, and both checks restored
    before the forward-fix merge? Default: no standing waiver — leave Deploy disabled and ask at the
    event if this has not been explicitly approved (§10).
-10. **Q-R.** The publication residual of §1: do you accept, for the first production source and with
-no time bound and no fence — (a) the replacement of an older body or clearance, and the withdrawal
-of newer pages, by a request already sent; (b) a current-head run that stops before its finish
-rounds, so that a page the reviewed revision removed stays readable until a rerun completes or you
-withdraw it by hand; and (c) a delayed request republishing a page after a verified withdrawal?
-Recommend accepting this residual. An explicit recorded answer is required before that source's
-first production `POST`, and a refusal or no answer leaves the source off. After known outstanding
-work settles, a verified successful current-head rerun is recovery evidence, not a guarantee.
-Default: accept — the first publication is verified by §5 item 10, and an operator re-runs a failed
-or cancelled sync — until the separate change §1 names fences it.
+10. **Q-R.** Q-R asks whether the owner accepts older bodies or clearance replacing newer ones,
+newer pages being withdrawn, removed pages remaining readable after a failed finish, and delayed
+work republishing a withdrawn page. There is no time bound or fence; a verified current-head
+recovery after known outstanding work settles is evidence, not a guarantee. Recommend accepting
+only by an explicit recorded owner decision before the first production `POST`; refusal or silence
+leaves the source off.
 
 The editor (§8) and the landing mockup (§1, S5) are the owner's too; each has its own lane.
 
