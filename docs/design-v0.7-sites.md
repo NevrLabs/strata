@@ -2165,38 +2165,43 @@ the executed SHA (§5.1): the reconstruction resolves each path and refuses a sy
 path and bytes that are not those of that tree: a body is tied to it only when `git hash-object
   --no-filters` of the checked-out file equals the blob id of its tree entry at the executed SHA,
   since a `.gitattributes` rule such as `eol=crlf` changes the checked-out bytes without changing
-  the tree (https://git-scm.com/docs/gitattributes, `eol`). No two selected files may map to one
-  page — `foo.md` and `foo/index.md` do (`src/sync/reconcile.ts:72-78`) — and the check is over the
-  whole selection before the first request: the client sends chunks of fifty
-  (`scripts/strata-sync.mjs:75`) and the receiver's own duplicate rule holds within one request only
-  (`src/plugin/routes/push.ts:110-126`), so two such files in separate chunks would both be applied
-  and the later would replace the earlier. The opted-in client refuses such a selection before it
-  sends, and the acceptance checks the same on the reconstructed list. It compares the two lists
-  path for path and keeps the totals, the current-head and authorized-reader checks below. It
-  requires the total sent, summed over the chunk lines, to equal that list's length; for every
-  chunk, `applied + unchanged = sent`, with zero conflicts and zero errors; and the finish rounds
-  accounted across all of them: the archived count of each round is summed, and on a first sync it
-  must be 0, with `finish: 0 archived, 0 remaining` on the last round. On a recovery rerun the gate
-  is the readback: every page the previous accepted inventory listed and the new one does not reads
-  withdrawn once the last round ends `0 remaining`. The counts are reconciled across attempts and
-  are not required of the rerun alone: the finish lines received from every attempt are kept, and
-  their sum equals that difference or falls short only by pages whose finish response was lost — the
-  archive batch of a finish round (`src/store/sync.ts:212-226`) can commit without its answer — and
-  each of those pages is settled by the readback. A rerun that reports `0 archived` because an
-  earlier attempt already archived the page is therefore not a stop. Conflicts do not fail the
-  client (`:105`), which is why they are read from its lines and never from its exit status. An
-  identical rerun may report `unchanged` instead of `applied` and must still end at 0 conflicts, 0
-  errors and 0 archived. The run's SHA is then read against the current head of `main` once more,
-  here at acceptance and not only in the job's own admission. That is the proof of the first
-  publication, stated as what it is: the run of the current head accepted the expected inventory
-  with no reported conflicts or errors and finished. A completed job is not a publication fence: it
-  says what that run did, and neither its status nor the next push is a guarantee about a request
-  already sent or about a later one. The required readback is a named sample: the record names the
-  pages read, and an authorized reader verifies each one's rendered body and clearance — the
-  rendered body against the body the inventory expects, never rendered HTML against the Markdown
-  byte for byte — with the lower-clearance negative of the next paragraph where the page's clearance
-  matters. It is called full only after the per-path checks of that paragraph have been made for
-  every page of the inventory.
+  the tree (https://git-scm.com/docs/gitattributes, `eol`), and it must decode as valid UTF-8: the
+  client reads it with Node's `utf8` decoder (`scripts/strata-sync.mjs:115`), and an invalid byte
+  would be sent as U+FFFD. No two selected files may map to one page — `foo.md` and `foo/index.md`
+  do (`src/sync/reconcile.ts:72-78`) — and the check is over the whole selection before the first
+  request: the client sends chunks of fifty (`scripts/strata-sync.mjs:75`) and the receiver's own
+  duplicate rule holds within one request only (`src/plugin/routes/push.ts:110-126`), so two such
+  files in separate chunks would both be applied and the later would replace the earlier. The
+  opted-in client refuses such a selection before it sends, and the acceptance checks the same on
+  the reconstructed list. It compares the two lists path for path and keeps the totals, the
+  current-head and authorized-reader checks below. It requires the total sent, summed over the chunk
+  lines, to equal that list's length; for every chunk, `applied + unchanged = sent`, with zero
+  conflicts and zero errors; and the finish rounds accounted across all of them: the archived count
+  of each round is summed, and on a first sync it must be 0, with `finish: 0 archived, 0 remaining`
+  on the last round. On a recovery rerun the gate is the readback, over a set wider than the
+  difference between the two accepted inventories: a page that only an unaccepted attempt published
+  — one that failed before its finish round — is withdrawn by the next head's finish as well. The
+  set is every page of the previous accepted inventory and of the selection record of each
+  unaccepted attempt since, that the new inventory does not list, and each of them reads withdrawn
+  once the last round ends `0 remaining`. The archived counts are accounting, not a gate: the finish
+  lines of every attempt are kept, and their sum may fall short of the set — a page an attempt never
+  reached was never published, and the archive batch of a finish round (`src/store/sync.ts:212-226`)
+  can commit without its answer — or exceed the difference between the accepted inventories, by a
+  page only an unaccepted attempt published. One count is still a condition: the rerun's own
+  archived count may not exceed the size of the set, since a larger one archived a page that no
+  record accounts for. Conflicts do not fail the client (`:105`), which is why they are read from
+  its lines and never from its exit status. An identical rerun may report `unchanged` instead of
+  `applied` and must still end at 0 conflicts, 0 errors and 0 archived. The run's SHA is then read
+  against the current head of `main` once more, here at acceptance and not only in the job's own
+  admission. That is the proof of the first publication, stated as what it is: the run of the
+  current head accepted the expected inventory with no reported conflicts or errors and finished. A
+  completed job is not a publication fence: it says what that run did, and neither its status nor
+  the next push is a guarantee about a request already sent or about a later one. The required
+  readback is a named sample: the record names the pages read, and an authorized reader verifies
+  each one's rendered body and clearance — the rendered body against the body the inventory expects,
+  never rendered HTML against the Markdown byte for byte — with the lower-clearance negative of the
+  next paragraph where the page's clearance matters. It is called full only after the per-path
+  checks of that paragraph have been made for every page of the inventory.
 
     Then each page is fetched at the path the sync derives, not at the file's name:
     `strata/index.md` → `/docs/strata`, `strata/guide/intro.md` → `/docs/strata/guide/intro`, with
@@ -2250,12 +2255,14 @@ opt-in switch — passed by the opted-in `sync` caller, the one that sets `main-
 by nobody else — under which it refuses a symlinked entry, any entry whose real path leaves the
 synced directory, a selection in which two files map to one page, and a body whose `git hash-object
 --no-filters` is not the blob id of its tree entry at the agreed SHA
-(https://git-scm.com/docs/git-hash-object, `--no-filters`) — compared for every selected file before
-the first request — with a non-zero exit before its first request. A caller that does not pass the
-switch keeps today's behaviour, as §1 promises the existing callers: the wiki's own workflow runs
-the client from its workflow revision (`.github/workflows/sync.yml:76`). The switch is a change to
-the package's own client, with a fixture in the product's tests, and it is recorded under U12 before
-the rollout.
+(https://git-scm.com/docs/git-hash-object, `--no-filters`) or that is not valid UTF-8 — the client
+reads each file with Node's `utf8` decoder (`scripts/strata-sync.mjs:115`), which turns an invalid
+byte into U+FFFD, so the bytes sent would not be the reviewed blob — compared for every selected
+file before the first request, with a non-zero exit before its first request. A caller that does not
+pass the switch keeps today's behaviour, as §1 promises the existing callers: the wiki's own
+workflow runs the client from its workflow revision (`.github/workflows/sync.yml:76`). The switch is
+a change to the package's own client, with a fixture in the product's tests, and it is recorded
+under U12 before the rollout.
 
 The source checks are factored out of the root-only guard entry point; the example caller is not
 required to have the wiki's three optional mappings. If the job runs the existing root guard fixture
