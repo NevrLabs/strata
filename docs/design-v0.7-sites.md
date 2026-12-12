@@ -379,11 +379,14 @@ against `main`'s head. The earlier readback used the pre-rotation credential and
 about this one. A green run is not the proof by itself: the client exits non-zero on an error but
 reports a conflict, a page whose web copy it kept, without failing (`scripts/strata-sync.mjs:6-7`,
 `:105`, `:146`). So the proof holds the move to the rule the first sync is held to, §5 item 10:
-every chunk line at `0 conflicts, 0 errors`, and `finish: 0 archived, 0 remaining`. A conflict on a
-page nobody sampled leaves that page and its clearance as they were, whatever the sampled page says.
-Both are read with every request of the move answered on the record or made harmless by the third
-step's fences; a request that went unanswered is closed by that evidence, never by elapsed time.
-Only when both are recorded is the source moved.
+every chunk line at `0 conflicts, 0 errors`, the chunk counts summing to the `*.md` files `main`'s
+head has under the synced directory, and `finish: <k> archived, 0 remaining`, `<k>` being 0 unless
+pages were deleted since the source last published: a deletion is the one thing that may archive,
+and it archives only this source's pages (`src/store/sync.ts:212-226`). A conflict on a page nobody
+sampled leaves that page and its clearance as they were, whatever the sampled page says. Both are
+read with every request of the move answered on the record or made harmless by the third step's
+fences; a request that went unanswered is closed by that evidence, never by elapsed time. Only when
+both are recorded is the source moved.
 
 Secrets are named, never `inherit`: the called deploy workflow sees only these, not the sync token.
 A caller's `deploy: true` is a request; the called workflow decides (§4). In the wiki's caller, the
