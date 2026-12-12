@@ -2366,42 +2366,60 @@ source retired, and each affected source ref is held at its agreed recorded SHA 
 reconciliation. Before the pull writer is switched off — before the retiring change below merges —
 an immutable final snapshot is agreed for every pull source: the full SHA of each source's branch
 head, recorded on the retiring change. The pull writer is left running until each source is
-reconciled to its snapshot, and that is verified, not assumed. And the snapshot is held, not only
-read: from before that reconciliation until the pull writer is off and the retirement read back,
-each source's branch accepts no push — a branch protection rule that refuses pushes, set and read
-back on each source's repository, lifted only after the retiring release's readback — so a scheduled
-run that starts before the release, or is still running when the trigger is removed, can apply
-nothing but the verified head. A repository whose branch cannot be locked keeps its pull sync: that
-source is not retired. The scheduler's run does at most fifty units of work per source
-(`src/store/sync.ts:25`, `:21`); a run that stops at the cap saves a cursor and resumes from it at
-the next tick (`src/sync/reconcile.ts:313-314`, `:380`, `:297-298`), and one that reaches the end of
-the tree clears the cursor and records the head (`src/store/sync.ts:233-235`). Those two rows are
-supporting evidence only: the cursor and the last applied SHA are recorded separately
+reconciled to that snapshot or expressly dispositioned, and that is verified, not assumed. And the
+snapshot is held, not only read: from before that reconciliation until the pull writer is off and
+the retirement read back, each source's branch accepts no push — a no-bypass branch protection rule
+that refuses pushes, set and read back on each source's repository, lifted only after the retiring
+release's readback — so no new branch advance is possible. That lock does not stop an invocation
+that has already sampled an older SHA, which is what the two cutoffs below are for. A repository
+whose branch cannot be locked keeps its pull sync: that source is not retired.
+
+The scheduler's run does at most fifty units of work per source (`src/store/sync.ts:25`, `:21`); a
+run that stops at the cap saves a cursor and resumes from it at the next tick
+(`src/sync/reconcile.ts:313-314`, `:380`, `:297-298`), and one that reaches the end of the tree
+clears the cursor and records the head (`src/store/sync.ts:233-235`). Those two rows are supporting
+evidence only: the cursor and the last applied SHA are recorded separately
 (`src/store/sync.ts:85-89,228-236`), a run can stop on a failure, and a source is skipped when the
 shared budget is spent (`src/sync/reconcile.ts:402-417`), so an empty cursor alone says nothing
-about the source's final contents. So for each source the operator requires all three. First, no
-pending cursor and a last applied SHA equal to the snapshot's, read from the database itself because
-no route lists a pull source's cursor: `GET /_strata/admin/sync-sources` returns push sources only
-(`src/store/sync.ts:361-365`), so the read is `wrangler d1 execute <the database> --remote
---command` with the query `"SELECT id, repo, branch, last_applied_sha, cursor FROM sync_sources
-WHERE branch IS NOT NULL"`. Second, the tree of the snapshot compared with what the pages hold,
-every file of it applied. Third, a readback of each page's expected body and clearance, and of the
-withdrawals: a page the snapshot no longer carries is archived. The cursor and the applied SHA
-support that proof and do not replace it. A source that cannot be brought to its snapshot, because
-its branch moves faster than one run applies, and every page left unapplied or refused, are not read
-as completion: the owner's explicit disposition for each is recorded on the retiring change,
-accepted as it stands or withdrawn by hand. Before the switch-off each source's head is verified
-against its snapshot, and the scheduled work in flight is accounted for and drained: the lock is
-read back, and the three reads follow no sooner than fifteen minutes later — the longest a scheduled
-invocation may run on the Workers Paid plan
-(https://developers.cloudflare.com/workers/platform/limits/, wall time) — so every run that began
-before the lock has ended; on a plan without that limit pull is not retired. The final publication
-and the dispositions are then re-read against the same snapshots, after the old writer has stopped
-and before credential cleanup. Unexpected branch movement, unfinished scheduled work or drift stops
-the retirement and requires a new verified or dispositioned snapshot. If either proof is missing —
-the reconciliation against the snapshot with its readback, or the owner's disposition of what
-remains — or stability and drainage cannot be proved, pull is kept: no existing source moves and no
-new source takes its pages. No existing push caller changes.
+about the source's final contents.
+
+For each source the record is one of two outcomes, and one is enough. **Completed reconciliation:**
+no pending cursor and a last applied SHA equal to the snapshot's, read from the database itself
+because no route lists a pull source's cursor — `GET /_strata/admin/sync-sources` returns push
+sources only (`src/store/sync.ts:361-365`), so the read is `wrangler d1 execute <the database>
+--remote --command` with the query `"SELECT id, repo, branch, last_applied_sha, cursor FROM
+sync_sources WHERE branch IS NOT NULL"`; the tree of the snapshot compared with what the pages hold,
+every file of it applied; and a readback of each page's expected body and clearance, and of the
+withdrawals, a page the snapshot no longer carries being archived. The cursor and the applied SHA
+support that evidence and do not replace it. **Or the owner's disposition:** a source that cannot be
+brought to its snapshot, because its branch moves faster than one run applies, and every page left
+unapplied or refused, are not read as completion, and the owner's explicit disposition of each is
+recorded on the retiring change, accepted as it stands or withdrawn by hand. A source with neither
+outcome recorded is not complete, and pull is kept.
+
+Before the switch-off each source's head is verified against its snapshot, and the scheduled work in
+flight is drained at two cutoffs, neither of them a read of status. The first cutoff is the lock
+readback plus the invocation wall-time bound: the lock is read back, and the three verification
+reads above follow no sooner than fifteen minutes later — the longest a scheduled invocation may run
+on the Workers Paid plan (https://developers.cloudflare.com/workers/platform/limits/, wall time) —
+so no invocation that began before the lock readback is still executing. The second cutoff begins
+with the readback of the push-only version and of the schedule's removal, and it is the confirmed
+removal plus its documented propagation interval: adding, updating or deleting a Cron Trigger "may
+take several minutes (up to 15 minutes) to propagate to the Cloudflare global network"
+(https://developers.cloudflare.com/workers/configuration/cron-triggers/, "Update configuration"), so
+when old invocations can no longer start is established from that confirmed removal and its
+interval, unless stronger no-new-start evidence exists, and a further invocation wall-time bound is
+allowed from that cutoff, with any outstanding scheduled write accounted for. A successful schedule
+read and a verified serving version are neither of those cutoffs. On a plan without that wall-time
+limit pull is not retired. The final publication and the dispositions are then reread against the
+same locked snapshots, under the cleanup hold and before any credential cleanup.
+
+If the lock, either cutoff, the drain, the write settlement or the readback cannot be proved, the
+retirement is not completed and no credential is removed: pull is kept, or where it is already
+switched off the source stops under the hold and the reviewed restoration path of §4.4 is used
+before pull is relied on again. Unexpected branch movement, unfinished scheduled work or drift stops
+the retirement and requires a newly verified or dispositioned snapshot. No source moves, no new
+source takes those pages, and no existing push caller changes.
 
 **And not onto another source.** A page belongs to the source that created it: a synced file that
 lands on a page another source owns is refused and never overwritten, archived or not
@@ -2586,8 +2604,9 @@ operator asks for a new decision. §11 carries this question with its default.
    without that readback, and no inference from DNS or from the wiki's account.
 6. **Q-P.** Keep the wiki's legacy pull sync (cron and GitHub App secrets) or retire it? Default:
    keep it until you retire it; retiring it needs your answer, and §10 says what the retirement must
-   prove first — every pull source reconciled to an agreed final snapshot and read back, and your
-   disposition of every page left or refused — before the pull writer is switched off.
+   prove first — for every pull source, either completed reconciliation to an agreed final snapshot
+   with its readback, or your explicit disposition of every page left or refused — before the pull
+   writer is switched off.
 7. **Q-B.** Approve enforcing pull requests, a required review with no bypass actor, and the two
    checks the gate reads, `site / site` and `site-checks`, on the branch that deploys, `main`, in
    both `NevrLabs/strata` and `NevrLabs/strata-site` — and, on `main` of each site's docs
