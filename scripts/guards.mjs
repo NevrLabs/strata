@@ -102,7 +102,7 @@ const DECLARATION = 'src/plugin/index.d.ts';
  * export form, and `export { a as b }` of a name bound in this file. Every other
  * import or export form is refused by name: a value import, a star, a
  * re-export, `export =`, `export default`, `import A = ns.P`, a module
- * augmentation. Of the names the admitted forms export, those the checker binds
+ * augmentation, a destructured export. Of the names the admitted forms export, those the checker binds
  * to a value declared in this file are the value list, so a type never counts
  * and a type-only alias of a value is not a value either. A parity mismatch is
  * reported only when nothing was refused. `extraFiles` serve the proofs.
@@ -131,7 +131,11 @@ function declarationProblems(text, actual, extraFiles = {}) {
       refuse(statement);
     } else if (isExported(statement)) {
       const declared = ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : statement.name ? [statement] : [];
-      for (const declaration of declared) names.push({ binding: declaration.name, exported: declaration.name.text });
+      // A name rule 6 can read is an identifier; a destructured export is refused like any other form.
+      for (const declaration of declared) {
+        if (ts.isIdentifier(declaration.name)) names.push({ binding: declaration.name, exported: declaration.name.text });
+        else refuse(statement);
+      }
     }
   }
   const options = {
@@ -221,6 +225,8 @@ try {
     ['a value whose target cannot be resolved', 'import { missing } from "./nowhere";\nexport { missing as strata };\n', refused('import { missing } from "./nowhere";')],
     ['a re-export from another module', 'export { StrataOptions as extra } from "./other";\n', refused('export { StrataOptions as extra } from "./other";')],
     ['an export assignment', 'declare const strata: () => void;\nexport = strata;\n', refused('export = strata;')],
+    ['a destructured export beside the function', FN + 'export declare const { a, b }: { a: number; b: number };\n', refused('export declare const { a, b }: { a: number; b: number };')],
+    ['a destructured export as the function', 'export declare const { strata }: { strata: () => void };\n', refused('export declare const { strata }: { strata: () => void };')],
     ['a namespace import', 'import * as ns from "./probe";\n', refused('import * as ns from "./probe";'), { 'src/plugin/probe.ts': CLASS }],
   ];
   for (const [what, text, expected, files] of negatives) {
@@ -261,6 +267,8 @@ try {
     ['a value under a global name as the function', 'declare function fetch(): void;\nexport { fetch as strata };\n'],
     ['a value exported under a quoted name', 'declare function impl(): void;\nexport { impl as "strata" };\n'],
     ['the shipped shape: a type import, an interface, the function', 'import type { StarlightPlugin } from "@astrojs/starlight/types";\nexport interface StrataOptions { levels?: string[] }\nexport function strata(options?: StrataOptions): StarlightPlugin;\n'],
+    ['a type-only default import re-exported, which is not a value', FN + 'import type D from "./probe";\nexport { D };\n', { 'src/plugin/probe.ts': 'declare const D: number;\nexport default D;\n' }],
+    ['a type-only default import exported as a type', FN + 'import type D from "./probe";\nexport type { D };\n', { 'src/plugin/probe.ts': 'declare const D: number;\nexport default D;\n' }],
     ['a local class under the function name', 'declare class P {}\nexport { P as strata };\n'],
     ['a local enum under the function name', 'export declare enum strata { A }\n'],
     ['a local namespace with a value under the function name', 'declare namespace strata { export const x: number }\nexport { strata };\n'],
