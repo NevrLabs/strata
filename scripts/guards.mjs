@@ -10,7 +10,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import ts from 'typescript';
 
@@ -97,45 +97,56 @@ for (const [, name] of deploy.matchAll(/secrets\.(GITHUB_(?!TOKEN\b)\w+)/g)) {
  * `types` condition describing an API the package no longer has. */
 const DECLARATION = 'src/plugin/index.d.ts';
 /**
- * The value names a declaration exports, read with the TypeScript parser, so
- * every declarator of a line and every `export { a as b }` counts, and a type
- * (`export type { T }`, `export { type T }`, a name declared here as a type)
- * does not: a declaration may not pass for naming a value it only types. A
- * form this reader cannot enumerate (a star export, `export =`) is refused by
- * name rather than skipped.
+ * The value names a declaration exports, read with the TypeScript checker, so
+ * every declarator of a line and every `export { a as b }` counts; a type never
+ * does (`export type { T }`, `export { type T }`, a name this file or an import
+ * declares as a type, wherever it is declared); and a name that is both keeps
+ * its value. A form the checker cannot vouch for is refused by name rather than
+ * skipped: a star export, `export =`, a re-export from another module, or an
+ * alias whose target does not resolve. `extraFiles` are files the proofs need.
  */
-function declarationProblems(text, actual) {
+function declarationProblems(text, actual, extraFiles = {}) {
   const out = [];
-  const declared = [];
-  const types = new Set();
   const file = ts.createSourceFile(DECLARATION, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
-  const exported = (node) => (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
   const unread = (node) => out.push(`an export form rule 6 cannot read: ${node.getText(file).slice(0, 80)}`);
   for (const statement of file.statements) {
-    if (ts.isExportDeclaration(statement)) {
-      // `export { a, b as c }` exports c; a star export names nothing this file can list.
-      if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
-        for (const element of statement.exportClause.elements) {
-          // A type is not a value: `export type { T as f }` and `export { type T as f }` declare no `f` to call.
-          const local = (element.propertyName ?? element.name).text;
-          if (statement.isTypeOnly || element.isTypeOnly || types.has(local)) continue;
-          declared.push(element.name.text);
-        }
-      } else unread(statement);
-    } else if (ts.isExportAssignment(statement)) {
-      if (statement.isExportEquals) unread(statement);
-      else declared.push('default');
-    } else if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) {
-      types.add(statement.name.text);
-    } else if (exported(statement)) {
-      if (ts.isVariableStatement(statement)) {
-        for (const declaration of statement.declarationList.declarations) declared.push(declaration.name.getText(file));
-      } else if (
-        (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isEnumDeclaration(statement)) &&
-        statement.name
-      ) {
-        declared.push(statement.name.text);
-      } else unread(statement);
+    const fromModule = ts.isExportDeclaration(statement) && statement.moduleSpecifier !== undefined;
+    const star = ts.isExportDeclaration(statement) && !(statement.exportClause && ts.isNamedExports(statement.exportClause));
+    if (fromModule || star) unread(statement);
+    else if (ts.isExportAssignment(statement) && statement.isExportEquals) unread(statement);
+  }
+  const options = {
+    noEmit: true,
+    skipLibCheck: true,
+    types: [],
+    target: ts.ScriptTarget.ESNext,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+  };
+  const host = ts.createCompilerHost(options);
+  const read = host.getSourceFile;
+  const fileExists = host.fileExists;
+  const readFile = host.readFile;
+  const absolute = resolve(DECLARATION);
+  const extra = new Map(Object.entries(extraFiles).map(([name, source]) => [resolve(name), source]));
+  host.fileExists = (name) => extra.has(resolve(name)) || fileExists(name);
+  host.readFile = (name) => extra.get(resolve(name)) ?? readFile(name);
+  host.getSourceFile = (name, languageVersion, onError, shouldCreateNewSourceFile) => {
+    if (resolve(name) === absolute) return file;
+    const source = extra.get(resolve(name));
+    if (source !== undefined) return ts.createSourceFile(name, source, languageVersion, true);
+    return read(name, languageVersion, onError, shouldCreateNewSourceFile);
+  };
+  const checker = ts.createProgram([DECLARATION, ...Object.keys(extraFiles)], options, host).getTypeChecker();
+  const module = checker.getSymbolAtLocation(file);
+  const declared = [];
+  for (const exported of module ? checker.getExportsOfModule(module) : []) {
+    const target = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
+    if (target === ts.unknownSymbol || target.declarations === undefined) {
+      const specifier = exported.declarations?.[0] ?? file;
+      out.push(`an export whose target rule 6 cannot resolve: ${specifier.getText(file).slice(0, 80)}`);
+    } else if (target.flags & ts.SymbolFlags.Value) {
+      declared.push(exported.name);
     }
   }
   const undocumented = actual.filter((name) => !declared.includes(name));
@@ -148,7 +159,6 @@ function declarationProblems(text, actual) {
   }
   return out;
 }
-
 
 try {
   const actual = Object.keys(await import('../src/plugin/index.js'));
