@@ -228,6 +228,7 @@ function declarationProblems(text, actual, extraFiles = {}) {
   return out;
 }
 
+
 try {
   const actual = Object.keys(await import('../src/plugin/index.js'));
   // A negative is accepted only when every problem is a refusal and every refusal named is exactly a whole
@@ -291,6 +292,11 @@ try {
     ['a local value sharing its name with an imported type, exported in shorthand', 'import type { Opt as more } from "./p";\n' + FN + 'declare const more: number;\nexport { more };\n', { mismatch: extra('more') }, { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
     ['the same, exported directly', 'import type { Opt as more } from "./p";\n' + FN + 'export declare const more: number;\n', { mismatch: extra('more') }, { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
     ['a local value sharing its name with an imported type, exported under a new name', 'import type { Opt as more } from "./p";\n' + FN + 'declare const more: number;\nexport { more as again };\n', { mismatch: extra('again') }, { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
+    ['a local value declared after the export list that names it, renamed', FN + 'export { more as again };\ndeclare const more: number;\n', { mismatch: extra('again') }],
+    ['the same in shorthand', FN + 'export { more };\ndeclare const more: number;\n', { mismatch: extra('more') }],
+    ['the same with an imported interface sharing the name', 'import type { Opt as more } from "./p";\n' + FN + 'export { more as again };\ndeclare const more: number;\n', { mismatch: extra('again') }, { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
+    ['a destructured value exported by a list', FN + 'declare const { more }: { more: number };\nexport { more };\n', refused('declare const { more }: { more: number };')],
+    ['a nested binding exported by a list', FN + 'declare const { a: { b } }: { a: { b: number } };\nexport { b as again };\n', refused('declare const { a: { b } }: { a: { b: number } };')],
     ['a default export of the function', 'export default function strata(): void;\n', refused('export default function strata(): void;')],
     ['a default export beside the function', FN + 'export default class {}\n', refused('export default class {}')],
     ['a namespace export', FN + 'export as namespace Lib;\n', refused('export as namespace Lib;')],
@@ -349,6 +355,9 @@ try {
     ['a local value in a file with an export statement and an import', 'export {};\nimport type { Q } from "./q";\n' + FN + 'declare const local: number;\n', { 'src/plugin/q.d.ts': 'export type Q = 1;\n' }],
     ['the function declared without export in a file with an import and no export statement', 'import type { Opt } from "./p";\ndeclare function strata(x?: Opt): void;\n', { 'src/plugin/p.d.ts': 'export interface Opt {}\n' }],
     ['a local function sharing its name with an imported type, exported as the function', 'import type { Opt as more } from "./p";\ndeclare function more(): void;\nexport { more as strata };\n', { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
+    ['a local function declared after the export list that names it', 'export { more as strata };\ndeclare function more(): void;\n', {}],
+    ['a private destructured value', 'export {};\n' + FN + 'declare const { a, b }: { a: number; b: number };\n', {}],
+    ['a private nested and defaulted destructured value', 'export {};\n' + FN + 'declare const { a: { b = 1 }, ...rest }: { a: { b?: number }; rest: number };\n', {}],
     ['an imported type alone, exported in shorthand, is not a value', 'import type { Opt as more } from "./p";\nexport { more };\n' + FN, { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
     ['a type-only import exported in shorthand under its own name', 'import type { P } from "./probe";\nexport { P };\n' + FN, { 'src/plugin/probe.ts': 'export type P = 1;\n' }],
     ['the function re-imported as a type and exported in shorthand under a second name', FN + 'import type { strata as more } from "./index.js";\nexport { more };\n'],
