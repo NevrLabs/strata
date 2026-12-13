@@ -105,18 +105,16 @@ const DECLARATION = 'src/plugin/index.d.ts';
  * statement: any other import, a star, a re-export, `export =`,
  * `export default`, `export as namespace`, `import A = ns.P`, a module or
  * global augmentation here or in any file this one loads, and a destructured
- * declaration that is exported or whose name an export list names. The names
- * it exports are those of its declarations with `export`, and, when the file
- * has no export statement, of every value declaration, which a declaration
- * file exports there (an import alone changes nothing), plus each
- * `export { a as b }` of a value this file declares, in whatever order the
- * two appear. A binding is always the file's own declaration under that name,
- * never the export clause's identifier: a name only an `import type` binds is
- * a type, and a name both an import and a declaration share is the declared
- * value. Of those names, the value list is the ones the checker binds to a
- * value whose every declaration is in this file, so a type never counts. A
- * parity mismatch is reported only when nothing was refused. `extraFiles`
- * serve the proofs.
+ * export. The names it exports are those of its declarations with `export`,
+ * and, when the file has no export statement, of every value declaration,
+ * which a declaration file exports there (an import alone changes nothing),
+ * plus each `export { a as b }` of a value this file declares. A binding is
+ * always the file's own declaration under that name, never the export
+ * clause's identifier: a name only an `import type` binds is a type, and a
+ * name both an import and a declaration share is the declared value. Of those
+ * names, the value list is the ones the checker binds to a value whose every
+ * declaration is in this file, so a type never counts. A parity mismatch is
+ * reported only when nothing was refused. `extraFiles` serve the proofs.
  */
 function declarationProblems(text, actual, extraFiles = {}) {
   const out = [];
@@ -131,17 +129,8 @@ function declarationProblems(text, actual, extraFiles = {}) {
   // In a declaration file, a value declared without `export` is exported unless the file has an export
   // statement; with one, it is a local. The binder's own rule, so the value list follows it.
   const explicit = file.statements.some((statement) => ts.isExportDeclaration(statement) || ts.isExportAssignment(statement));
-  // The value declarations of this file, by name: what an export specifier's local name may bind to. The
-  // statements are read once for these, then the export lists are resolved, so order does not matter.
+  // The value declarations of this file, by name: what an export specifier's local name may bind to.
   const values = new Map();
-  // The declarations that bind their names through a pattern, with the names: not readable as a value.
-  const patterns = [];
-  const lists = [];
-  const boundNames = (name) => {
-    if (ts.isIdentifier(name)) return [name.text];
-    const elements = ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name) ? name.elements : [];
-    return elements.flatMap((element) => (ts.isBindingElement(element) ? boundNames(element.name) : []));
-  };
   // The names to judge: this file's own declaration under each, and the name it is exported under.
   const names = [];
   const declaresValue = (statement) => !ts.isInterfaceDeclaration(statement) && !ts.isTypeAliasDeclaration(statement);
@@ -151,7 +140,15 @@ function declarationProblems(text, actual, extraFiles = {}) {
     } else if (ts.isExportDeclaration(statement)) {
       const list = statement.exportClause && ts.isNamedExports(statement.exportClause) ? statement.exportClause : undefined;
       if (statement.moduleSpecifier !== undefined || list === undefined) refuse(statement);
-      else if (!statement.isTypeOnly) lists.push(...list.elements.filter((element) => !element.isTypeOnly));
+      else if (!statement.isTypeOnly) {
+        for (const element of list.elements) {
+          if (!element.isTypeOnly) {
+            const local = (element.propertyName ?? element.name).text;
+            const declared = values.get(local);
+            if (declared !== undefined) for (const declaration of declared) names.push({ declaration, exported: element.name.text });
+          }
+        }
+      }
     } else if (ts.isImportEqualsDeclaration(statement) || ts.isExportAssignment(statement) || ts.isNamespaceExportDeclaration(statement)) {
       refuse(statement);
     } else if (ts.isModuleDeclaration(statement) && (ts.isStringLiteral(statement.name) || ts.isGlobalScopeAugmentation(statement))) {
@@ -159,12 +156,12 @@ function declarationProblems(text, actual, extraFiles = {}) {
     } else {
       const declared = ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : statement.name ? [statement] : [];
       for (const declaration of declared) {
-        if (!declaresValue(statement)) continue;
-        if (ts.isIdentifier(declaration.name)) {
+        if (!ts.isIdentifier(declaration.name)) continue;
+        if (declaresValue(statement)) {
           const list = values.get(declaration.name.text) ?? [];
           list.push(declaration);
           values.set(declaration.name.text, list);
-        } else patterns.push({ statement, bound: boundNames(declaration.name) });
+        }
       }
       const modifiers = modifiersOf(statement);
       const exported = modifiers.includes(ts.SyntaxKind.ExportKeyword) || (!explicit && declaresValue(statement));
@@ -176,17 +173,6 @@ function declarationProblems(text, actual, extraFiles = {}) {
           else refuse(statement);
         }
       }
-    }
-  }
-  for (const element of lists) {
-    const local = (element.propertyName ?? element.name).text;
-    const declared = values.get(local);
-    if (declared !== undefined) {
-      for (const declaration of declared) names.push({ declaration, exported: element.name.text });
-    } else if (patterns.some((pattern) => pattern.bound.includes(local))) {
-      // A name bound through a pattern is a value this reader cannot read; the declaration is refused whole.
-      const pattern = patterns.find((candidate) => candidate.bound.includes(local));
-      if (!out.includes(REFUSED + pattern.statement.getText(file))) refuse(pattern.statement);
     }
   }
   const options = {
@@ -242,6 +228,7 @@ function declarationProblems(text, actual, extraFiles = {}) {
   return out;
 }
 
+
 try {
   const actual = Object.keys(await import('../src/plugin/index.js'));
   // A negative is accepted only when every problem is a refusal and every refusal named is exactly a whole
@@ -261,7 +248,7 @@ try {
   const SCRIPT = 'a declaration file with no import or export is a global script, not a module, which rule 6 does not read';
   const accepts = (found, expected) =>
     'refused' in expected
-      ? found.every((problem) => problem.startsWith(REFUSAL) || problem.startsWith('an augmentation in another file') || problem === SCRIPT) && expected.refused.every((message) => found.includes(message))
+      ? found.every((problem) => problem.startsWith(REFUSAL) || problem.startsWith('an augmentation in another file') || problem === SCRIPT) && expected.refused.every((message) => found.includes(message)) && found.length === expected.refused.length
       : found.length === 1 && found[0] === expected.mismatch;
   const negatives = [
     ['an exported alias', FN + 'export { strata as extra };\n', { mismatch: extra('extra') }],
@@ -310,6 +297,13 @@ try {
     ['the same with an imported interface sharing the name', 'import type { Opt as more } from "./p";\n' + FN + 'export { more as again };\ndeclare const more: number;\n', { mismatch: extra('again') }, { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
     ['a destructured value exported by a list', FN + 'declare const { more }: { more: number };\nexport { more };\n', refused('declare const { more }: { more: number };')],
     ['a nested binding exported by a list', FN + 'declare const { a: { b } }: { a: { b: number } };\nexport { b as again };\n', refused('declare const { a: { b } }: { a: { b: number } };')],
+    ['a local value declared before the export list that names it, in shorthand', FN + 'declare const more: number;\nexport { more };\n', { mismatch: extra('more') }],
+    ['the same renamed, declared before the list', FN + 'declare const more: number;\nexport { more as again };\n', { mismatch: extra('again') }],
+    ['a local value named by a list that comes first, in shorthand, with an imported interface', 'import type { Opt as more } from "./p";\n' + FN + 'export { more };\ndeclare const more: number;\n', { mismatch: extra('more') }, { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
+    ['a pattern-bound name merged with a namespace of types, named by a list', 'export { f as strata };\ndeclare const { f }: { f: () => void };\ndeclare namespace f { interface T {} }\n', refused('declare const { f }: { f: () => void };')],
+    ['a pattern-bound name beside a plain declaration of the same name, named by a list', 'export { f as strata };\ndeclare var f: () => void;\ndeclare var { f }: { f: () => void };\n', refused('declare var { f }: { f: () => void };')],
+    ['two patterns binding one name, named by a list', 'export { f as strata };\ndeclare var { f }: { f: number };\ndeclare var [f]: [number];\n', refused('declare var { f }: { f: number };', 'declare var [f]: [number];')],
+    ['a directly exported statement binding two patterns', 'export declare var { a }: { a: number }, [b]: [number];\n' + FN, refused('export declare var { a }: { a: number }, [b]: [number];')],
     ['a default export of the function', 'export default function strata(): void;\n', refused('export default function strata(): void;')],
     ['a default export beside the function', FN + 'export default class {}\n', refused('export default class {}')],
     ['a namespace export', FN + 'export as namespace Lib;\n', refused('export as namespace Lib;')],
@@ -369,6 +363,10 @@ try {
     ['the function declared without export in a file with an import and no export statement', 'import type { Opt } from "./p";\ndeclare function strata(x?: Opt): void;\n', { 'src/plugin/p.d.ts': 'export interface Opt {}\n' }],
     ['a local function sharing its name with an imported type, exported as the function', 'import type { Opt as more } from "./p";\ndeclare function more(): void;\nexport { more as strata };\n', { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
     ['a local function declared after the export list that names it', 'export { more as strata };\ndeclare function more(): void;\n', {}],
+    ['a local function declared before the export list that names it', 'declare function more(): void;\nexport { more as strata };\n', {}],
+    ['a local function named by a list that comes first, with an imported interface', 'import type { Opt as more } from "./p";\nexport { more as strata };\ndeclare function more(): void;\n', { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
+    ['a type-only element over a pattern-bound name', 'export {};\ndeclare const { more }: { more: number };\nexport { type more };\n' + FN, {}],
+    ['a type-only list over a pattern-bound name', 'export type { more };\ndeclare const { more }: { more: number };\n' + FN, {}],
     ['a private destructured value', 'export {};\n' + FN + 'declare const { a, b }: { a: number; b: number };\n', {}],
     ['a private nested and defaulted destructured value', 'export {};\n' + FN + 'declare const { a: { b = 1 }, ...rest }: { a: { b?: number }; rest: number };\n', {}],
     ['an imported type alone, exported in shorthand, is not a value', 'import type { Opt as more } from "./p";\nexport { more };\n' + FN, { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
