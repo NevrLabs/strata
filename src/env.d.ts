@@ -1,5 +1,5 @@
-/// <reference path="../.astro/types.d.ts" />
 /// <reference types="astro/client" />
+/// <reference path="./virtual.d.ts" />
 
 declare namespace App {
   interface Locals {

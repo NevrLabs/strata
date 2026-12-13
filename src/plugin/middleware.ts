@@ -1,9 +1,9 @@
 import { defineMiddleware } from 'astro:middleware';
 import { env } from 'cloudflare:workers';
 
-import { refreshNow, resolveReader } from './auth';
-import { CSP } from './csp';
-import { levelsFit } from './store/levels';
+import { refreshNow, resolveReader } from '../auth';
+import { CSP } from '../csp';
+import { levelsFit } from '../store/levels';
 
 /**
  * G1's startup check. A mismatch is re-checked (one cheap SELECT) because it is

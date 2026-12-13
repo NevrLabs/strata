@@ -13,12 +13,12 @@ Strata Wiki is a product-docs site, in the same space as Mintlify and Docusaurus
 // astro.config.mjs of an install
 export default defineConfig({
   output: 'server',
-  adapter: cloudflare({ workerEntryPoint: { path: 'src/worker.ts' } }),
+  adapter: cloudflare(),    // the Worker entry is "main" in the deployed Wrangler config
   prefetch: false,          // hovering a link must not render (and audit) a page
   integrations: [starlight({
     title: 'Acme Docs', logo: {...}, customCss: [...], components: {...}, locales: {...},
     prerender: false, disable404Route: true,
-    plugins: [strata({ levels: ['Public', 'Internal', 'Confidential', 'Restricted'], idp: {...} })],
+    plugins: [strata({ levels: ['Public', 'Internal', 'Confidential', 'Restricted'] })],
   })],
 });
 ```

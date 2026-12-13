@@ -3,7 +3,7 @@ import cloudflare from '@astrojs/cloudflare';
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
 
-import { strata } from './src/plugin/index.ts';
+import { strata } from './src/plugin/index.js';
 
 // The install's ladder (F13): the plugin publishes it as `virtual:strata/config`,
 // which `src/levels.ts` re-exports to the runtime.
