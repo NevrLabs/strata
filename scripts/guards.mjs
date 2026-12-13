@@ -98,13 +98,16 @@ for (const [, name] of deploy.matchAll(/secrets\.(GITHUB_(?!TOKEN\b)\w+)/g)) {
 const DECLARATION = 'src/plugin/index.d.ts';
 /**
  * The value names a declaration exports, read with the TypeScript parser, so
- * every declarator of a line and every `export { a as b }` counts. A form this
- * reader cannot enumerate (a star export, `export =`) is refused by name rather
- * than skipped.
+ * every declarator of a line and every `export { a as b }` counts, and a type
+ * (`export type { T }`, `export { type T }`, a name declared here as a type)
+ * does not: a declaration may not pass for naming a value it only types. A
+ * form this reader cannot enumerate (a star export, `export =`) is refused by
+ * name rather than skipped.
  */
 function declarationProblems(text, actual) {
   const out = [];
   const declared = [];
+  const types = new Set();
   const file = ts.createSourceFile(DECLARATION, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
   const exported = (node) => (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
   const unread = (node) => out.push(`an export form rule 6 cannot read: ${node.getText(file).slice(0, 80)}`);
@@ -112,11 +115,18 @@ function declarationProblems(text, actual) {
     if (ts.isExportDeclaration(statement)) {
       // `export { a, b as c }` exports c; a star export names nothing this file can list.
       if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
-        for (const element of statement.exportClause.elements) declared.push(element.name.text);
+        for (const element of statement.exportClause.elements) {
+          // A type is not a value: `export type { T as f }` and `export { type T as f }` declare no `f` to call.
+          const local = (element.propertyName ?? element.name).text;
+          if (statement.isTypeOnly || element.isTypeOnly || types.has(local)) continue;
+          declared.push(element.name.text);
+        }
       } else unread(statement);
     } else if (ts.isExportAssignment(statement)) {
       if (statement.isExportEquals) unread(statement);
       else declared.push('default');
+    } else if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) {
+      types.add(statement.name.text);
     } else if (exported(statement)) {
       if (ts.isVariableStatement(statement)) {
         for (const declaration of statement.declarationList.declarations) declared.push(declaration.name.getText(file));
@@ -125,9 +135,7 @@ function declarationProblems(text, actual) {
         statement.name
       ) {
         declared.push(statement.name.text);
-      } else if (!(ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement))) {
-        unread(statement);
-      }
+      } else unread(statement);
     }
   }
   const undocumented = actual.filter((name) => !declared.includes(name));
