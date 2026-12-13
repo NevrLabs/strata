@@ -34,8 +34,8 @@ jobs:
       # as it is at run time — not the base as it was when the branch was cut.
       # The head is the pull request's tip from the event, never the checkout: a
       # pull request checkout is GitHub's merge of an older base and that tip,
-      # and merged with the current base again it can carry the tip's edit into
-      # a path the base has since moved.
+      # and merged with the current base again it misses the edit the tip makes
+      # to a path the base has since moved, so it passes where the tip is refused.
       - name: Compare the merge candidate with the protected base
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -189,7 +189,7 @@ jobs:
           # kept its 200 and is not; a redirect is not a 200.
           code=$(curl --silent --show-error --fail --output page.html --dump-header page.hdr -w '%{http_code}' "$url")
           [ "$code" = 200 ]
-          # The page is the seeded one: the whole sentence, not a phrase another page could carry.
+          # The page is the seeded one: its distinctive clause, which the missing page below must not carry.
           sentence='by Strata and rendered through Starlight'
           grep -q "$sentence" page.html
           echo "- ✅ /docs/ renders the seeded D1 page ($(wc -c < page.html) bytes)"
