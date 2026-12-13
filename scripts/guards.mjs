@@ -181,6 +181,7 @@ function declarationProblems(text, actual, extraFiles = {}) {
   return out;
 }
 
+
 try {
   const actual = Object.keys(await import('../src/plugin/index.js'));
   // Each negative must be refused for the reason named, with no refusal of an unreadable form beside it,
@@ -199,6 +200,9 @@ try {
     ['a class imported as a type and exported as the function', 'import type { P } from "./probe";\nexport { P as strata };\n', 'the module exports strata that the declaration does not', { 'src/plugin/probe.ts': 'declare class P {}\nexport { P };\n' }],
     ['a class imported with an inline type and exported as the function', 'import { type P } from "./probe";\nexport { P as strata };\n', 'the module exports strata that the declaration does not', { 'src/plugin/probe.ts': 'declare class P {}\nexport { P };\n' }],
     ['a class reached through a type-only export and exported as the function', 'import { P } from "./probe";\nexport { P as strata };\n', 'the module exports strata that the declaration does not', { 'src/plugin/probe.ts': 'declare class P {}\nexport type { P };\n' }],
+    ['a class reached through a type-only star export', 'import { P } from "./probe";\nexport { P as strata };\n', 'could not judge', { 'src/plugin/probe.d.ts': 'export type * from "./p";\n', 'src/plugin/p.d.ts': 'declare class P {}\nexport { P };\n' }],
+    ['a value alias of the value under a prototype name', 'export declare function strata(): void;\nexport { strata as toString };\n', 'the declaration names toString the module does not export'],
+    ['a type exported as the function under a global name', 'interface fetch { a: 1 }\nexport { fetch as strata };\n', 'the module exports strata that the declaration does not'],
     ['a name that is both a type and a value, exported again', 'export declare function strata(): void;\nexport type strata = string;\nexport { strata as extra };\n', 'the declaration names extra the module does not export'],
     ['an export whose target cannot be resolved', 'import { missing } from "./nowhere";\nexport { missing as strata };\n', 'cannot resolve'],
     ['a re-export from another module', 'export { StrataOptions as extra } from "./other";\n', 'cannot read'],
@@ -214,13 +218,16 @@ try {
   }
   // A correct declaration must pass, so the negatives are not refused merely for existing.
   for (const [what, text, extra] of [
-    ['a quoted name that is the value', 'export declare function strata(): void;\nexport { strata as "strata" };\n'],
+    ['a value exported under a quoted name', 'declare function impl(): void;\nexport { impl as "strata" };\n'],
     ['the function alone', 'export declare function strata(): void;\n'],
     ['the function under its interface', 'interface StrataOptions { site: string }\nexport declare function strata(options?: StrataOptions): void;\n'],
     ['the function and its type under a second name', 'interface StrataOptions { site: string }\nexport declare function strata(): void;\nexport { StrataOptions as Options };\n'],
     ['a value imported from a resolved module', 'import { v } from "./probe";\nexport { v as strata };\n', { 'src/plugin/probe.ts': 'declare const v: () => void;\nexport { v };\n' }],
     ['a class imported and exported as the function', 'import { P } from "./probe";\nexport { P as strata };\n', { 'src/plugin/probe.ts': 'declare class P {}\nexport { P };\n' }],
     ['a type-only alias of the value', 'export declare function strata(): void;\nexport type { strata as extra };\n'],
+    ['a class reached through an ordinary star export', 'import { P } from "./probe";\nexport { P as strata };\n', { 'src/plugin/probe.d.ts': 'export * from "./p";\n', 'src/plugin/p.d.ts': 'declare class P {}\nexport { P };\n' }],
+    ['a type-only alias of the value under a prototype name', 'export declare function strata(): void;\nexport type { strata as toString };\n'],
+    ['a type under a prototype name', 'export declare function strata(): void;\nexport interface toString {}\n'],
     ['the value exported as a type under a second name', 'export declare function strata(): void;\nexport { type strata as Strata };\n'],
   ]) {
     const found = declarationProblems(text, ['strata'], extra);
