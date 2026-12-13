@@ -98,22 +98,32 @@ for (const [, name] of deploy.matchAll(/secrets\.(GITHUB_(?!TOKEN\b)\w+)/g)) {
 const DECLARATION = 'src/plugin/index.d.ts';
 /**
  * Rule 6 reads this file alone, and reads only a declaration it can read in
- * full. It admits `import type`, any statement that is neither an import nor an
- * export form, and `export { a as b }` of a name bound in this file. Every other
- * import or export form is refused by name: a value import, a star, a
- * re-export, `export =`, `export default`, `import A = ns.P`, a module
- * augmentation, a destructured export. Of the names the admitted forms export, those the checker binds
- * to a value declared in this file are the value list, so a type never counts
- * and a type-only alias of a value is not a value either. A parity mismatch is
- * reported only when nothing was refused. `extraFiles` serve the proofs.
+ * full. It admits `import type`, exported declarations whose name is an
+ * identifier, `export { a as b }` of a name bound in this file, a non-exported
+ * interface or type alias, and `export {}`. Every other form is refused by
+ * name, quoting the whole statement: any other import, a star, a re-export,
+ * `export =`, `export default`, `export as namespace`, `import A = ns.P`, a
+ * module or global augmentation here or in any file this one loads, and a
+ * destructured export. Of the names the admitted forms export, including a
+ * value declared without `export` when the file has no import or export
+ * statement, which a declaration file exports,
+ * those the checker binds to a value declared in this file are the value list:
+ * a type never counts, and neither does a type-only import, even re-exported
+ * under a new name. A parity mismatch is reported only when nothing was
+ * refused. `extraFiles` serve the proofs.
  */
 function declarationProblems(text, actual, extraFiles = {}) {
   const out = [];
   const file = ts.createSourceFile(DECLARATION, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
-  const refuse = (statement) => out.push(`an import or export form rule 6 does not read: ${statement.getText(file).slice(0, 80)}`);
-  const isExported = (node) => (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
+  const REFUSED = 'an import or export form rule 6 does not read: ';
+  const refuse = (statement) => out.push(REFUSED + statement.getText(file));
+  const modifiersOf = (node) => (ts.getModifiers(node) ?? []).map((modifier) => modifier.kind);
   // The names the admitted forms export: the node that binds each one, and the name it is exported under.
   const names = [];
+  const declaresValue = (statement) => !ts.isInterfaceDeclaration(statement) && !ts.isTypeAliasDeclaration(statement);
+  // In a declaration file, a value declared without `export` is exported unless the file has an import or
+  // export statement; with one, it is a local. The checker's own rule, so the value list follows it.
+  const explicit = file.statements.some((statement) => ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement));
   for (const statement of file.statements) {
     if (ts.isImportDeclaration(statement)) {
       if (statement.importClause?.isTypeOnly !== true) refuse(statement);
@@ -125,16 +135,21 @@ function declarationProblems(text, actual, extraFiles = {}) {
           if (!element.isTypeOnly) names.push({ binding: element.propertyName ?? element.name, exported: element.name.text });
         }
       }
-    } else if (ts.isImportEqualsDeclaration(statement) || ts.isExportAssignment(statement)) {
+    } else if (ts.isImportEqualsDeclaration(statement) || ts.isExportAssignment(statement) || ts.isNamespaceExportDeclaration(statement)) {
       refuse(statement);
     } else if (ts.isModuleDeclaration(statement) && (ts.isStringLiteral(statement.name) || ts.isGlobalScopeAugmentation(statement))) {
       refuse(statement);
-    } else if (isExported(statement)) {
-      const declared = ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : statement.name ? [statement] : [];
-      // A name rule 6 can read is an identifier; a destructured export is refused like any other form.
-      for (const declaration of declared) {
-        if (ts.isIdentifier(declaration.name)) names.push({ binding: declaration.name, exported: declaration.name.text });
-        else refuse(statement);
+    } else {
+      const modifiers = modifiersOf(statement);
+      const exported = modifiers.includes(ts.SyntaxKind.ExportKeyword) || (!explicit && declaresValue(statement));
+      if (modifiers.includes(ts.SyntaxKind.DefaultKeyword)) refuse(statement);
+      else if (exported) {
+        // A name rule 6 can read is an identifier; a destructured export is refused like any other form.
+        const declared = ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : statement.name ? [statement] : [];
+        for (const declaration of declared) {
+          if (ts.isIdentifier(declaration.name)) names.push({ binding: declaration.name, exported: declaration.name.text });
+          else refuse(statement);
+        }
       }
     }
   }
@@ -150,7 +165,7 @@ function declarationProblems(text, actual, extraFiles = {}) {
   const extra = new Map(Object.entries(extraFiles).map(([name, source]) => [resolve(name), source]));
   const host = ts.createCompilerHost(options);
   const { getSourceFile, fileExists, readFile } = host;
-  host.fileExists = (name) => extra.has(resolve(name)) || fileExists(name);
+  host.fileExists = (name) => resolve(name) === absolute || extra.has(resolve(name)) || fileExists(name);
   host.readFile = (name) => extra.get(resolve(name)) ?? readFile(name);
   host.getSourceFile = (name, languageVersion, onError, shouldCreateNewSourceFile) => {
     if (resolve(name) === absolute) return file;
@@ -158,12 +173,31 @@ function declarationProblems(text, actual, extraFiles = {}) {
     if (source !== undefined) return ts.createSourceFile(name, source, languageVersion, true);
     return getSourceFile(name, languageVersion, onError, shouldCreateNewSourceFile);
   };
-  const checker = ts.createProgram([DECLARATION, ...Object.keys(extraFiles)], options, host).getTypeChecker();
+  // Only this file is a root: another file is read when this one imports it, as a consumer would reach it.
+  const program = ts.createProgram([DECLARATION], options, host);
+  const checker = program.getTypeChecker();
+  // A file this one loads may augment it; what that adds is not declared here, so the augmentation is refused by name.
+  for (const loaded of program.getSourceFiles()) {
+    if (loaded === file) continue;
+    for (const statement of loaded.statements) {
+      if (!ts.isModuleDeclaration(statement) || !ts.isStringLiteral(statement.name)) continue;
+      const augmented = checker.getSymbolAtLocation(statement.name);
+      if (augmented !== undefined && (augmented.declarations ?? []).some((declaration) => declaration.getSourceFile() === file)) {
+        out.push(`an augmentation in another file, which rule 6 does not read: ${loaded.fileName.split('/').pop()}: ${statement.getText(loaded)}`);
+      }
+    }
+  }
   const declared = [];
   for (const { binding, exported } of names) {
-    // A local namespace binds through an alias; one hop reaches it, and a value it must be, declared here.
     let symbol = checker.getSymbolAtLocation(binding);
-    if (symbol !== undefined && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    // An alias is followed one hop only when it is this file's own re-export of a local name; a type-only
+    // import is never a value, whichever name it is exported under.
+    if (symbol !== undefined && symbol.flags & ts.SymbolFlags.Alias) {
+      const origins = symbol.declarations ?? [];
+      // One hop, when the alias is this file's own name (a class it also lists under `export type` is still that class).
+      if (origins.some((declaration) => ts.isImportSpecifier(declaration))) symbol = undefined;
+      else symbol = checker.getAliasedSymbol(symbol) ?? symbol;
+    }
     const inThisFile = symbol !== undefined && (symbol.flags & ts.SymbolFlags.Value) !== 0 && (symbol.declarations ?? []).length > 0 && symbol.declarations.every((declaration) => declaration.getSourceFile() === file);
     if (inThisFile) declared.push(exported);
   }
@@ -177,7 +211,6 @@ function declarationProblems(text, actual, extraFiles = {}) {
   }
   return out;
 }
-
 
 try {
   const actual = Object.keys(await import('../src/plugin/index.js'));
