@@ -1,0 +1,7 @@
+# Design v0.7 Q-B — owner decision of 2026-12-14 (PR #28, comment 7675748445):
+# the workflows that run with the deploy credentials, and the check that keeps
+# the migration history immutable, change only with a Code Owner's review.
+# The rule itself is the `main` ruleset's pull_request rule
+# (require_code_owner_review), applied once this file is on `main`.
+/.github/workflows/            @IEatCodeDaily
+/scripts/migration-history.mjs @IEatCodeDaily
