@@ -148,6 +148,10 @@ try {
     ['an exported alias', 'export declare function strata(): void;\nexport { strata as extra };\n', 'the declaration names extra the module does not export'],
     ['a second declarator on one line', 'export declare const strata: () => void, extra: () => void;\n', 'the declaration names extra the module does not export'],
     ['a star export', 'export * from "./other";\n', 'cannot read'],
+    ['a type exported as the function', 'interface StrataOptions { site: string }\nexport type { StrataOptions as strata };\n', 'the module exports strata that the declaration does not'],
+    ['a type exported as the function, inline modifier', 'interface StrataOptions { site: string }\nexport { type StrataOptions as strata };\n', 'the module exports strata that the declaration does not'],
+    // ponytail: a type re-exported from another module without the modifier cannot be told from a value here; it would need the type checker.
+    ['a type re-exported without the modifier', 'interface StrataOptions { site: string }\nexport { StrataOptions as strata };\n', 'the module exports strata that the declaration does not'],
   ];
   for (const [what, text, expected] of negatives) {
     const found = declarationProblems(text, ['strata']);

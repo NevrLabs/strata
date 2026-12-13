@@ -17,4 +17,4 @@ export interface StrataOptions {
  * The page route lives under /docs/ because Starlight always injects its own
  * `[...slug]` and an identical pattern would lose the tie. See docs/decisions/0001-routing.md.
  */
-export type { StrataOptions as strata };
+export function strata(options?: StrataOptions): StarlightPlugin;
