@@ -100,29 +100,42 @@ const CONSUMER = 'src/plugin/rule6-consumer.ts';
 /**
  * The value names a declaration exports, as a strict TypeScript consumer sees
  * them: the checker lists the module's exports, an in-memory consumer then
- * names each one in a value position, and a name the checker refuses there is
- * not a value. So a type never counts, whichever way it is declared, imported
- * or re-exported (`export type { T }`, `export { type T }`, `import type`, a
- * type-only re-export on the way); a name that is both keeps its value; and a
- * type-only alias of a value is not a value either. A form the checker cannot
- * vouch for is refused by name rather than skipped: a star export, `export =`,
- * a re-export from another module, an alias whose target does not resolve, a
- * qualified alias (`import A = ns.P`), or a path at which the checker itself
- * fails (a type-only star on the way).
- * `extraFiles` are files the proofs need.
+ * imports each one under a name of its own and names it in a value position,
+ * and a name the checker refuses there, or does not resolve to that import, is
+ * not a value. So a type never counts, whichever way it is declared or
+ * aliased in this file (`export type { T }`, `export { type T }`, a name
+ * declared here as a type, wherever it is declared); a name that is both keeps
+ * its value; and a type-only alias of a value is not a value either.
+ *
+ * Rule 6 reads this file alone, and reports a parity mismatch only when
+ * nothing was refused. A form it cannot vouch for is refused by name rather
+ * than skipped: a star export, `export =`, a re-export from another
+ * module, a qualified alias (`import A = ns.P`), an alias whose target does
+ * not resolve, any value that comes from another file (the restriction a
+ * type-only path carries does not survive a hop through another declaration),
+ * or a path at which the checker itself fails. `extraFiles` are files the
+ * proofs need.
  */
 function declarationProblems(text, actual, extraFiles = {}) {
   const out = [];
   const file = ts.createSourceFile(DECLARATION, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
-  const unread = (node) => out.push(`an export form rule 6 cannot read: ${node.getText(file).slice(0, 80)}`);
+  const unreadable = new Set();
+  const unread = (statement) => {
+    unreadable.add(statement);
+    out.push(`an export form rule 6 cannot read: ${statement.getText(file).slice(0, 80)}`);
+  };
   for (const statement of file.statements) {
     const fromModule = ts.isExportDeclaration(statement) && statement.moduleSpecifier !== undefined;
     const star = ts.isExportDeclaration(statement) && !(statement.exportClause && ts.isNamedExports(statement.exportClause));
-    // `import A = ns.P` and `export import A = ns.P` name a value through a qualifier the checker
-    // does not hold to the type-only restriction; rule 6 does not read them.
     if (fromModule || star || ts.isImportEqualsDeclaration(statement)) unread(statement);
     else if (ts.isExportAssignment(statement) && statement.isExportEquals) unread(statement);
   }
+  // The top-level statement a node sits in, to tell what an unreadable form already refused.
+  const statementOf = (node) => {
+    let current = node;
+    while (current && current.parent && current.parent !== file) current = current.parent;
+    return current;
+  };
   const options = {
     noEmit: true,
     skipLibCheck: true,
@@ -152,18 +165,34 @@ function declarationProblems(text, actual, extraFiles = {}) {
   const checker = program.getTypeChecker();
   const module = checker.getSymbolAtLocation(file);
   const exported = module ? checker.getExportsOfModule(module) : [];
+  // A name refused here is not judged further and is not reported as a mismatch.
+  const refused = new Set();
+  const starRefused = file.statements.some((statement) => unreadable.has(statement) && ts.isExportDeclaration(statement) && !(statement.exportClause && ts.isNamedExports(statement.exportClause)));
   for (const symbol of exported) {
     const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
     const specifier = symbol.declarations?.[0];
-    // A re-export is refused above already; its target need not be judged again.
-    const alreadyRefused = specifier !== undefined && ts.isExportSpecifier(specifier) && ts.isExportDeclaration(specifier.parent.parent) && specifier.parent.parent.moduleSpecifier !== undefined;
-    if (!alreadyRefused && (target === ts.unknownSymbol || target.declarations === undefined)) {
-      out.push(`an export whose target rule 6 cannot resolve: ${(specifier ?? file).getText(file).slice(0, 80)}`);
+    const named = (specifier ?? file).getText(file).slice(0, 80);
+    // An export inside, or reached through, a form refused above is not refused twice.
+    const inside = (declarations) => (declarations ?? []).some((declaration) => declaration.getSourceFile() === file && unreadable.has(statementOf(declaration)));
+    // The local name an export specifier names, so an alias declared by an unreadable form is not refused twice.
+    const local = specifier !== undefined && ts.isExportSpecifier(specifier) ? checker.getSymbolAtLocation(specifier.propertyName ?? specifier.name) : undefined;
+    // A star export refused above already brought in every name this file does not declare.
+    const throughStar = starRefused && !(target.declarations ?? []).some((declaration) => declaration.getSourceFile() === file);
+    const fromReexport = inside(symbol.declarations) || inside(target.declarations) || inside(local?.declarations) || throughStar;
+    if (target === ts.unknownSymbol || target.declarations === undefined) {
+      if (!fromReexport) {
+        out.push(`an export whose target rule 6 cannot resolve: ${named}`);
+        refused.add(symbol.name);
+      }
+    } else {
+      const foreign = [...new Set(target.declarations.filter((declaration) => declaration.getSourceFile() !== file).map((declaration) => declaration.getSourceFile().fileName))];
+      if (foreign.length > 0 && !fromReexport) {
+        out.push(`an export whose value comes from another module, which rule 6 does not read: ${named} (${foreign.join(', ')})`);
+        refused.add(symbol.name);
+      }
     }
   }
-  // The consumer imports each export under a name of its own and names that in a value position; the
-  // checker's answer there is the value list. A name of its own, because a type-only binding would
-  // otherwise fall back to a global or an inherited member of the same name.
+  // The consumer names every export in a value position; the checker's answer there is the value list.
   const source = exported.map((symbol, index) => `import { ${JSON.stringify(symbol.name)} as probe$${index} } from './index.js';\nvoid probe$${index};\n`).join('');
   let diagnostics;
   let consumer;
@@ -184,16 +213,17 @@ function declarationProblems(text, actual, extraFiles = {}) {
   const declared = [];
   for (let index = 0; index < exported.length; index += 1) {
     const [importStatement, useStatement] = consumer.statements.slice(2 * index, 2 * index + 2);
-    const refused = diagnostics.some((diagnostic) => diagnostic.start >= importStatement.getStart(consumer) && diagnostic.start < useStatement.getEnd());
+    const refusedAt = diagnostics.some((diagnostic) => diagnostic.start >= importStatement.getStart(consumer) && diagnostic.start < useStatement.getEnd());
     // The operand must resolve to the import itself: a binding that is not a value leaves the name to a
     // global of the same name, and silence there would read as a value.
     const imported = checkerOfConsumer.getSymbolAtLocation(importStatement.importClause.namedBindings.elements[0].name);
     const bound = checkerOfConsumer.getSymbolAtLocation(useStatement.expression.expression);
-    if (!refused && imported !== undefined && bound === imported) declared.push(exported[index].name);
+    if (!refusedAt && imported !== undefined && bound === imported) declared.push(exported[index].name);
   }
-  const undocumented = actual.filter((name) => !declared.includes(name));
-  const undeclaredAtRuntime = declared.filter((name) => !actual.includes(name));
-  if (undocumented.length > 0 || undeclaredAtRuntime.length > 0) {
+  // A refusal already stops the declaration; the parity is reported only when nothing was refused.
+  const undocumented = actual.filter((name) => !refused.has(name) && !declared.includes(name));
+  const undeclaredAtRuntime = declared.filter((name) => !refused.has(name) && !actual.includes(name));
+  if (out.length === 0 && (undocumented.length > 0 || undeclaredAtRuntime.length > 0)) {
     out.push(
       `(the module exports ${undocumented.join(', ') || 'nothing'} that the declaration does not; ` +
         `the declaration names ${undeclaredAtRuntime.join(', ') || 'nothing'} the module does not export)`,
@@ -201,7 +231,6 @@ function declarationProblems(text, actual, extraFiles = {}) {
   }
   return out;
 }
-
 
 try {
   const actual = Object.keys(await import('../src/plugin/index.js'));
