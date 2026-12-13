@@ -149,23 +149,40 @@ function declarationProblems(text, actual) {
   return out;
 }
 
+
 try {
   const actual = Object.keys(await import('../src/plugin/index.js'));
   // Each negative must be refused for the reason named, not because its text is echoed back.
+  // A fourth element adds files the checker must see for that proof alone.
   const negatives = [
     ['an exported alias', 'export declare function strata(): void;\nexport { strata as extra };\n', 'the declaration names extra the module does not export'],
     ['a second declarator on one line', 'export declare const strata: () => void, extra: () => void;\n', 'the declaration names extra the module does not export'],
     ['a star export', 'export * from "./other";\n', 'cannot read'],
     ['a type exported as the function', 'interface StrataOptions { site: string }\nexport type { StrataOptions as strata };\n', 'the module exports strata that the declaration does not'],
     ['a type exported as the function, inline modifier', 'interface StrataOptions { site: string }\nexport { type StrataOptions as strata };\n', 'the module exports strata that the declaration does not'],
-    // ponytail: a type re-exported from another module without the modifier cannot be told from a value here; it would need the type checker.
-    ['a type re-exported without the modifier', 'interface StrataOptions { site: string }\nexport { StrataOptions as strata };\n', 'the module exports strata that the declaration does not'],
+    ['a type exported as the function, declared after its use', 'export { StrataOptions as strata };\ninterface StrataOptions { site: string }\n', 'the module exports strata that the declaration does not'],
+    ['a type imported as the function', 'import type { P } from "./probe";\nexport { P as strata };\n', 'the module exports strata that the declaration does not', { 'src/plugin/probe.ts': 'export type P = { a: 1 };\n' }],
+    ['a name that is both a type and a value, exported again', 'export declare function strata(): void;\nexport type strata = string;\nexport { strata as extra };\n', 'the declaration names extra the module does not export'],
+    ['an export whose target cannot be resolved', 'import { missing } from "./nowhere";\nexport { missing as strata };\n', 'cannot resolve'],
+    ['a re-export from another module', 'export { StrataOptions as extra } from "./other";\n', 'cannot read'],
+    ['an export assignment', 'declare const strata: () => void;\nexport = strata;\n', 'cannot read'],
   ];
-  for (const [what, text, expected] of negatives) {
-    const found = declarationProblems(text, ['strata']);
+  for (const [what, text, expected, extra] of negatives) {
+    const found = declarationProblems(text, ['strata'], extra);
     if (!found.some((problem) => problem.includes(expected))) {
       fail(`types: rule 6 no longer refuses ${what}: ${found.join('; ') || 'no problem'}`);
     }
+  }
+  // A correct declaration must pass, so the negatives are not refused merely for existing.
+  const PROBE_VALUE = 'declare const v: () => void;\nexport { v };\n';
+  for (const [what, text, extra] of [
+    ['the function alone', 'export declare function strata(): void;\n'],
+    ['the function under its interface', 'interface StrataOptions { site: string }\nexport declare function strata(options?: StrataOptions): void;\n'],
+    ['the function and its type under a second name', 'interface StrataOptions { site: string }\nexport declare function strata(): void;\nexport { StrataOptions as Options };\n'],
+    ['a value imported from a resolved module', 'import { v } from "./probe";\nexport { v as strata };\n', { 'src/plugin/probe.ts': PROBE_VALUE }],
+  ]) {
+    const found = declarationProblems(text, ['strata'], extra);
+    if (found.length > 0) fail(`types: rule 6 refuses ${what}, which is a correct declaration: ${found.join('; ')}`);
   }
   for (const problem of declarationProblems(readFileSync(DECLARATION, 'utf8'), actual)) {
     fail(`types: ${DECLARATION} and src/plugin/index.js disagree ${problem}`);
