@@ -105,8 +105,9 @@ const DECLARATION = 'src/plugin/index.d.ts';
  * `export =`, `export default`, `export as namespace`, `import A = ns.P`, a
  * module or global augmentation here or in any file this one loads, and a
  * destructured export. Of the names the admitted forms export, including a
- * value declared without `export` when the file has no import or export
- * statement, which a declaration file exports,
+ * value declared without `export` when the file has no export statement,
+ * which a declaration file exports, and never a name an `import type`
+ * bound, in shorthand or under a new name,
  * those the checker binds to a value declared in this file are the value list:
  * a type never counts, and neither does a type-only import, even re-exported
  * under a new name. A parity mismatch is reported only when nothing was
@@ -121,12 +122,22 @@ function declarationProblems(text, actual, extraFiles = {}) {
   // The names the admitted forms export: the node that binds each one, and the name it is exported under.
   const names = [];
   const declaresValue = (statement) => !ts.isInterfaceDeclaration(statement) && !ts.isTypeAliasDeclaration(statement);
-  // In a declaration file, a value declared without `export` is exported unless the file has an import or
-  // export statement; with one, it is a local. The checker's own rule, so the value list follows it.
-  const explicit = file.statements.some((statement) => ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement));
+  // In a declaration file, a value declared without `export` is exported unless the file has an export
+  // statement; with one, it is a local. The binder's own rule (an import alone does not count), so the value
+  // list follows it. The names an `import type` binds are kept apart: exported again, they are a type.
+  const explicit = file.statements.some((statement) => ts.isExportDeclaration(statement) || ts.isExportAssignment(statement));
+  const imported = new Set();
   for (const statement of file.statements) {
     if (ts.isImportDeclaration(statement)) {
       if (statement.importClause?.isTypeOnly !== true) refuse(statement);
+      else {
+        const clause = statement.importClause;
+        if (clause?.name !== undefined) imported.add(clause.name.text);
+        if (clause?.namedBindings !== undefined) {
+          if (ts.isNamespaceImport(clause.namedBindings)) imported.add(clause.namedBindings.name.text);
+          else for (const element of clause.namedBindings.elements) imported.add(element.name.text);
+        }
+      }
     } else if (ts.isExportDeclaration(statement)) {
       const list = statement.exportClause && ts.isNamedExports(statement.exportClause) ? statement.exportClause : undefined;
       if (statement.moduleSpecifier !== undefined || list === undefined) refuse(statement);
@@ -189,20 +200,22 @@ function declarationProblems(text, actual, extraFiles = {}) {
   }
   const declared = [];
   for (const { binding, exported } of names) {
+    // A name an `import type` bound is a type, whichever name it is exported under, in shorthand or under a new one.
+    if (imported.has(binding.text)) continue;
     let symbol = checker.getSymbolAtLocation(binding);
     // An alias is followed one hop only when it is this file's own re-export of a local name; a type-only
     // import is never a value, whichever name it is exported under.
     if (symbol !== undefined && symbol.flags & ts.SymbolFlags.Alias) {
       const origins = symbol.declarations ?? [];
       // One hop, when the alias is this file's own name (a class it also lists under `export type` is still that class).
-      if (origins.some((declaration) => ts.isImportSpecifier(declaration))) symbol = undefined;
+      if (origins.some((declaration) => ts.isImportSpecifier(declaration) || ts.isImportClause(declaration) || ts.isNamespaceImport(declaration))) symbol = undefined;
       else symbol = checker.getAliasedSymbol(symbol) ?? symbol;
     }
     const inThisFile = symbol !== undefined && (symbol.flags & ts.SymbolFlags.Value) !== 0 && (symbol.declarations ?? []).length > 0 && symbol.declarations.every((declaration) => declaration.getSourceFile() === file);
     if (inThisFile) declared.push(exported);
   }
   const undocumented = actual.filter((name) => !declared.includes(name));
-  const undeclaredAtRuntime = declared.filter((name) => !actual.includes(name));
+  const undeclaredAtRuntime = [...new Set(declared)].filter((name) => !actual.includes(name));
   if (out.length === 0 && (undocumented.length > 0 || undeclaredAtRuntime.length > 0)) {
     out.push(
       `(the module exports ${undocumented.join(', ') || 'nothing'} that the declaration does not; ` +
