@@ -104,8 +104,8 @@ const DECLARATION = 'src/plugin/index.d.ts';
  * `export {}`. Every other form is refused by name, quoting the whole
  * statement: any other import, a star, a re-export, `export =`,
  * `export default`, `export as namespace`, `import A = ns.P`, a module or
- * global augmentation here or in any file this one loads, and a destructured
- * declaration that is exported or whose name an export list names. The names
+ * global augmentation here or in any file this one loads, and every destructured
+ * declaration that is exported or whose name an export list names, each once. The names
  * it exports are those of its declarations with `export`, and, when the file
  * has no export statement, of every value declaration, which a declaration
  * file exports there (an import alone changes nothing), plus each
@@ -122,7 +122,13 @@ function declarationProblems(text, actual, extraFiles = {}) {
   const out = [];
   const file = ts.createSourceFile(DECLARATION, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
   const REFUSED = 'an import or export form rule 6 does not read: ';
-  const refuse = (statement) => out.push(REFUSED + statement.getText(file));
+  // Each statement is refused once, whatever names it binds or how many lists name it.
+  const refused = new Set();
+  const refuse = (statement) => {
+    if (refused.has(statement)) return;
+    refused.add(statement);
+    out.push(REFUSED + statement.getText(file));
+  };
   const modifiersOf = (node) => (ts.getModifiers(node) ?? []).map((modifier) => modifier.kind);
   if (file.externalModuleIndicator === undefined) {
     out.push('a declaration file with no import or export is a global script, not a module, which rule 6 does not read');
@@ -180,14 +186,11 @@ function declarationProblems(text, actual, extraFiles = {}) {
   }
   for (const element of lists) {
     const local = (element.propertyName ?? element.name).text;
+    // A name bound through a pattern is a value this reader cannot read: every statement binding it is refused
+    // whole, whether or not another statement declares the same name plainly.
+    for (const pattern of patterns) if (pattern.bound.includes(local)) refuse(pattern.statement);
     const declared = values.get(local);
-    if (declared !== undefined) {
-      for (const declaration of declared) names.push({ declaration, exported: element.name.text });
-    } else if (patterns.some((pattern) => pattern.bound.includes(local))) {
-      // A name bound through a pattern is a value this reader cannot read; the declaration is refused whole.
-      const pattern = patterns.find((candidate) => candidate.bound.includes(local));
-      if (!out.includes(REFUSED + pattern.statement.getText(file))) refuse(pattern.statement);
-    }
+    if (declared !== undefined) for (const declaration of declared) names.push({ declaration, exported: element.name.text });
   }
   const options = {
     noEmit: true,
@@ -241,7 +244,6 @@ function declarationProblems(text, actual, extraFiles = {}) {
   }
   return out;
 }
-
 
 try {
   const actual = Object.keys(await import('../src/plugin/index.js'));
