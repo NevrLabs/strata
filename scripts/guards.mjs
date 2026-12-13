@@ -212,10 +212,11 @@ function declarationProblems(text, actual, extraFiles = {}) {
   return out;
 }
 
+
 try {
   const actual = Object.keys(await import('../src/plugin/index.js'));
-  // A negative is accepted only when every problem is a refusal and one refusal is exactly the whole statement
-  // refused (every statement named, for the forms that must each be refused), or when there is exactly one
+  // A negative is accepted only when every problem is a refusal and every refusal named is exactly a whole
+  // statement refused, or when there is exactly one
   // problem and it is exactly the whole mismatch. Nothing is matched by fragment. A fourth element adds files
   // the checker must see for that proof.
   const CLASS = 'declare class P {}\nexport { P };\n';
@@ -245,8 +246,12 @@ try {
     ['a class exported as the function under an inline type', 'export declare class P {}\nexport { type P as strata };\n', { mismatch: both('P') }],
     ['a type imported as a type and exported as the function', 'import type { StrataOptions } from "./probe";\nexport { StrataOptions as strata };\n', { mismatch: MISSING }, { 'src/plugin/probe.ts': 'export type StrataOptions = { a: 1 };\n' }],
     ['a value imported as a type and exported as the function', 'import type { P } from "./probe";\nexport { P as strata };\n', { mismatch: MISSING }, { 'src/plugin/probe.ts': CLASS }],
-    ['a type-only import of this file re-exported as the function', 'export declare class Impl {}\nexport type { Impl };\nimport type { Impl as T } from "./index.js";\nexport { T as strata };\n', { mismatch: both('Impl') }],
-    ['the same through another file', 'export declare class Impl {}\nexport type { Impl };\nimport type { T } from "./hop";\nexport { T as strata };\n', { mismatch: both('Impl') }, { 'src/plugin/hop.d.ts': 'export type { Impl as T } from "./index.js";\n' }],
+    ['a type-only import of this file re-exported as the function', 'declare class Impl {}\nexport type { Impl };\nimport type { Impl as T } from "./index.js";\nexport { T as strata };\n', { mismatch: MISSING }],
+    ['the same in shorthand', 'declare class Impl {}\nexport type { Impl };\nimport type { Impl as strata } from "./index.js";\nexport { strata };\n', { mismatch: MISSING }],
+    ['a type-only namespace import exported as the function', 'import type * as ns from "./probe";\nexport { ns as strata };\n', { mismatch: MISSING }, { 'src/plugin/probe.ts': CLASS }],
+    ['the same through another file', 'declare class Impl {}\nexport type { Impl };\nimport type { T } from "./hop";\nexport { T as strata };\n', { mismatch: MISSING }, { 'src/plugin/hop.d.ts': 'export type { Impl as T } from "./index.js";\n' }],
+    ['the same in shorthand through another file', 'declare class Impl {}\nexport type { Impl };\nimport type { strata } from "./hop";\nexport { strata };\n', { mismatch: MISSING }, { 'src/plugin/hop.d.ts': 'export type { Impl as strata } from "./index.js";\n' }],
+    ['a default type import exported as the function', 'declare class Impl {}\nexport type { Impl };\nimport type T from "./hop";\nexport { T as strata };\n', { mismatch: MISSING }, { 'src/plugin/hop.d.ts': 'export type { Impl as default } from "./index.js";\n' }],
     ['a class imported and exported as the function', 'import { P } from "./probe";\nexport { P as strata };\n', refused('import { P } from "./probe";'), { 'src/plugin/probe.ts': CLASS }],
     ['a value imported with an inline type and exported as the function', 'import { type P } from "./probe";\nexport { P as strata };\n', refused('import { type P } from "./probe";'), { 'src/plugin/probe.ts': CLASS }],
     ['a class reached through a type-only export', 'import { P } from "./probe";\nexport { P as strata };\n', refused('import { P } from "./probe";'), { 'src/plugin/probe.ts': 'declare class P {}\nexport type { P };\n' }],
@@ -259,7 +264,13 @@ try {
     ['the same hop without the type keyword', VIA_HOP, refused('import { strata } from "./hop";'), { ...HOP, 'src/plugin/probe.d.ts': 'export * from "./p";\n' }],
     ['the hop with the class declared global in this file', VIA_HOP + 'declare global { class P {} }\n', refused('import { strata } from "./hop";', 'declare global { class P {} }'), { ...HOP, 'src/plugin/p.d.ts': 'export { P };\n' }],
     ['the same with the qualified alias exported directly in the other file', VIA_HOP + 'declare global { class P {} }\n', refused('import { strata } from "./hop";', 'declare global { class P {} }'), { ...HOP, 'src/plugin/p.d.ts': 'export { P };\n', 'src/plugin/hop.d.ts': 'import * as ns from "./probe";\nexport import strata = ns.P;\n' }],
+    ['the hop through an ordinary star, with the class declared global in this file', VIA_HOP + 'declare global { class P {} }\n', refused('import { strata } from "./hop";', 'declare global { class P {} }'), { ...HOP, 'src/plugin/probe.d.ts': 'export * from "./p";\n', 'src/plugin/p.d.ts': 'export { P };\n' }],
+    ['the direct form through an ordinary star, with the class declared global in this file', VIA_HOP + 'declare global { class P {} }\n', refused('import { strata } from "./hop";', 'declare global { class P {} }'), { ...HOP, 'src/plugin/probe.d.ts': 'export * from "./p";\n', 'src/plugin/p.d.ts': 'export { P };\n', 'src/plugin/hop.d.ts': 'import * as ns from "./probe";\nexport import strata = ns.P;\n' }],
     ['an unrelated star beside the hop', VIA_HOP + 'export * from "./empty";\n', refused('import { strata } from "./hop";', 'export * from "./empty";'), { ...HOP, 'src/plugin/empty.d.ts': 'export const e: number;\n' }],
+    ['an unrelated star beside the hop, from an empty module', VIA_HOP + 'export * from "./empty";\n', refused('import { strata } from "./hop";', 'export * from "./empty";'), { ...HOP, 'src/plugin/empty.d.ts': 'export {};\n' }],
+    ['a value declared without export in a file with an import and no export statement, which it exports', 'import type { Opt } from "./p";\nexport declare function strata(x?: Opt): void;\ndeclare const more: number;\n', { mismatch: extra('more') }, { 'src/plugin/p.d.ts': 'export interface Opt {}\n' }],
+    ['a namespace declared without export in such a file, which it exports', 'import type { Opt } from "./p";\n' + FN + 'declare namespace extra { export const x: number }\n', { mismatch: extra('extra') }, { 'src/plugin/p.d.ts': 'export interface Opt {}\n' }],
+    ['an enum declared without export in such a file, which it exports', 'import type { Opt } from "./p";\n' + FN + 'const enum more { A }\n', { mismatch: extra('more') }, { 'src/plugin/p.d.ts': 'export interface Opt {}\n' }],
     ['a default export of the function', 'export default function strata(): void;\n', refused('export default function strata(): void;')],
     ['a default export beside the function', FN + 'export default class {}\n', refused('export default class {}')],
     ['a namespace export', FN + 'export as namespace Lib;\n', refused('export as namespace Lib;')],
@@ -290,6 +301,7 @@ try {
     ['a refusal naming no export', [REFUSAL + 'import {  } from "./hop";'], refused('import { strata } from "./hop";')],
     ['a refusal naming a longer export', [REFUSAL + 'import { strataπ } from "./hop";'], refused('import { strata } from "./hop";')],
     ['a name split across two refusals', [REFUSAL + 'import { strata ', REFUSAL + '} from "./hop";'], refused('import { strata } from "./hop";')],
+    ['the name itself split across two refusals', [REFUSAL + 'import { stra', REFUSAL + 'ta } from "./hop";'], refused('import { strata } from "./hop";')],
     ['one of two required refusals', [REFUSAL + 'declare global { class P {} }'], refused('import { strata } from "./hop";', 'declare global { class P {} }')],
     ['a mismatch beside a refusal', [REFUSAL + 'export * from "./other";', MISSING], { mismatch: MISSING }],
     ['a mismatch naming another export', [extra('extra2')], { mismatch: extra('extra') }],
@@ -314,6 +326,9 @@ try {
     ['an empty export marker', 'export {};\n' + FN],
     ['a local class under the function name', 'export {};\ndeclare class P {}\nexport { P as strata };\n'],
     ['a local value in a file with an export marker', 'export {};\ndeclare const local: number;\n' + FN],
+    ['a local value in a file with an export statement and an import', 'export {};\nimport type { Q } from "./q";\n' + FN + 'declare const local: number;\n', { 'src/plugin/q.d.ts': 'export type Q = 1;\n' }],
+    ['the function declared without export in a file with an import and no export statement', 'import type { Opt } from "./p";\ndeclare function strata(x?: Opt): void;\n', { 'src/plugin/p.d.ts': 'export interface Opt {}\n' }],
+    ['a type-only import exported in shorthand under its own name', 'import type { P } from "./probe";\nexport { P };\n' + FN, { 'src/plugin/probe.ts': 'export type P = 1;\n' }],
     ['a local enum under the function name', 'export declare enum strata { A }\n'],
     ['an exported namespace with a value under the function name', 'export namespace strata { export const x: number }\n'],
     ['the function re-imported as a type and exported under a second name', FN + 'import type { strata as T } from "./index.js";\nexport { T as more };\n'],
