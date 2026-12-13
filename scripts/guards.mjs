@@ -158,14 +158,15 @@ function declarationProblems(text, actual, extraFiles = {}) {
     }
   }
   // The consumer names every export in a value position; the checker's answer there is the value list.
-  const source = `import * as strata$module from './index.js';\n` + exported.map((symbol) => `void strata$module.${symbol.name};\n`).join('');
+  const access = (name) => (/^[A-Za-z_$][\w$]*$/.test(name) ? `.${name}` : `[${JSON.stringify(name)}]`);
+  const source = `import * as strata$module from './index.js';\n` + exported.map((symbol) => `void strata$module${access(symbol.name)};\n`).join('');
   const programWithConsumer = programFor({ [CONSUMER]: source }, program);
   const consumer = programWithConsumer.getSourceFile(CONSUMER);
   const diagnostics = consumer ? programWithConsumer.getSemanticDiagnostics(consumer) : [];
   const declared = [];
   for (const statement of consumer ? consumer.statements.slice(1) : []) {
-    const access = statement.expression.expression ?? statement.expression.operand;
-    const name = access.name.text;
+    const property = statement.expression.expression ?? statement.expression.operand;
+    const name = property.name?.text ?? property.argumentExpression.text;
     const refused = diagnostics.some((diagnostic) => diagnostic.start >= statement.getStart(consumer) && diagnostic.start < statement.getEnd());
     if (!refused) declared.push(name);
   }
@@ -186,6 +187,7 @@ try {
   // and not because its text is echoed back. A fourth element adds files the checker must see for that proof.
   const negatives = [
     ['an exported alias', 'export declare function strata(): void;\nexport { strata as extra };\n', 'the declaration names extra the module does not export'],
+    ['an exported alias under a quoted name', 'export declare function strata(): void;\nexport { strata as "s t" };\n', 'the declaration names s t the module does not export'],
     ['a second declarator on one line', 'export declare const strata: () => void, extra: () => void;\n', 'the declaration names extra the module does not export'],
     ['a star export', 'export * from "./other";\n', 'cannot read'],
     ['a type exported as the function', 'interface StrataOptions { site: string }\nexport type { StrataOptions as strata };\n', 'the module exports strata that the declaration does not'],
@@ -212,6 +214,7 @@ try {
   }
   // A correct declaration must pass, so the negatives are not refused merely for existing.
   for (const [what, text, extra] of [
+    ['a quoted name that is the value', 'export declare function strata(): void;\nexport { strata as "strata" };\n'],
     ['the function alone', 'export declare function strata(): void;\n'],
     ['the function under its interface', 'interface StrataOptions { site: string }\nexport declare function strata(options?: StrataOptions): void;\n'],
     ['the function and its type under a second name', 'interface StrataOptions { site: string }\nexport declare function strata(): void;\nexport { StrataOptions as Options };\n'],
