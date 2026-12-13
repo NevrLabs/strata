@@ -96,14 +96,18 @@ for (const [, name] of deploy.matchAll(/secrets\.(GITHUB_(?!TOKEN\b)\w+)/g)) {
  * its exported value names must equal the file's, so a rename cannot leave the
  * `types` condition describing an API the package no longer has. */
 const DECLARATION = 'src/plugin/index.d.ts';
+const CONSUMER = 'src/plugin/rule6-consumer.ts';
 /**
- * The value names a declaration exports, read with the TypeScript checker, so
- * every declarator of a line and every `export { a as b }` counts; a type never
- * does (`export type { T }`, `export { type T }`, a name this file or an import
- * declares as a type, wherever it is declared); and a name that is both keeps
- * its value. A form the checker cannot vouch for is refused by name rather than
- * skipped: a star export, `export =`, a re-export from another module, or an
- * alias whose target does not resolve. `extraFiles` are files the proofs need.
+ * The value names a declaration exports, as a strict TypeScript consumer sees
+ * them: the checker lists the module's exports, an in-memory consumer then
+ * names each one in a value position, and a name the checker refuses there is
+ * not a value. So a type never counts, whichever way it is declared, imported
+ * or re-exported (`export type { T }`, `export { type T }`, `import type`, a
+ * type-only re-export on the way); a name that is both keeps its value; and a
+ * type-only alias of a value is not a value either. A form the checker cannot
+ * vouch for is refused by name rather than skipped: a star export, `export =`,
+ * a re-export from another module, or an alias whose target does not resolve.
+ * `extraFiles` are files the proofs need.
  */
 function declarationProblems(text, actual, extraFiles = {}) {
   const out = [];
@@ -123,31 +127,47 @@ function declarationProblems(text, actual, extraFiles = {}) {
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
   };
-  const host = ts.createCompilerHost(options);
-  const read = host.getSourceFile;
-  const fileExists = host.fileExists;
-  const readFile = host.readFile;
   const absolute = resolve(DECLARATION);
   const extra = new Map(Object.entries(extraFiles).map(([name, source]) => [resolve(name), source]));
-  host.fileExists = (name) => extra.has(resolve(name)) || fileExists(name);
-  host.readFile = (name) => extra.get(resolve(name)) ?? readFile(name);
-  host.getSourceFile = (name, languageVersion, onError, shouldCreateNewSourceFile) => {
-    if (resolve(name) === absolute) return file;
-    const source = extra.get(resolve(name));
-    if (source !== undefined) return ts.createSourceFile(name, source, languageVersion, true);
-    return read(name, languageVersion, onError, shouldCreateNewSourceFile);
+  /** One program over the declaration and the extra files, plus the in-memory files `served` adds. */
+  const programFor = (served = {}, oldProgram) => {
+    const host = ts.createCompilerHost(options);
+    const { getSourceFile, fileExists, readFile } = host;
+    const files = new Map([...extra, ...Object.entries(served).map(([name, source]) => [resolve(name), source])]);
+    host.fileExists = (name) => files.has(resolve(name)) || fileExists(name);
+    host.readFile = (name) => files.get(resolve(name)) ?? readFile(name);
+    host.getSourceFile = (name, languageVersion, onError, shouldCreateNewSourceFile) => {
+      if (resolve(name) === absolute) return file;
+      const source = files.get(resolve(name));
+      if (source !== undefined) return ts.createSourceFile(name, source, languageVersion, true);
+      return getSourceFile(name, languageVersion, onError, shouldCreateNewSourceFile);
+    };
+    return ts.createProgram([DECLARATION, ...Object.keys(extraFiles), ...Object.keys(served)], options, host, oldProgram);
   };
-  const checker = ts.createProgram([DECLARATION, ...Object.keys(extraFiles)], options, host).getTypeChecker();
+  const program = programFor();
+  const checker = program.getTypeChecker();
   const module = checker.getSymbolAtLocation(file);
-  const declared = [];
-  for (const exported of module ? checker.getExportsOfModule(module) : []) {
-    const target = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
-    if (target === ts.unknownSymbol || target.declarations === undefined) {
-      const specifier = exported.declarations?.[0] ?? file;
-      out.push(`an export whose target rule 6 cannot resolve: ${specifier.getText(file).slice(0, 80)}`);
-    } else if (target.flags & ts.SymbolFlags.Value) {
-      declared.push(exported.name);
+  const exported = module ? checker.getExportsOfModule(module) : [];
+  for (const symbol of exported) {
+    const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+    const specifier = symbol.declarations?.[0];
+    // A re-export is refused above already; its target need not be judged again.
+    const alreadyRefused = specifier !== undefined && ts.isExportSpecifier(specifier) && ts.isExportDeclaration(specifier.parent.parent) && specifier.parent.parent.moduleSpecifier !== undefined;
+    if (!alreadyRefused && (target === ts.unknownSymbol || target.declarations === undefined)) {
+      out.push(`an export whose target rule 6 cannot resolve: ${(specifier ?? file).getText(file).slice(0, 80)}`);
     }
+  }
+  // The consumer names every export in a value position; the checker's answer there is the value list.
+  const source = `import * as strata$module from './index.js';\n` + exported.map((symbol) => `void strata$module.${symbol.name};\n`).join('');
+  const programWithConsumer = programFor({ [CONSUMER]: source }, program);
+  const consumer = programWithConsumer.getSourceFile(CONSUMER);
+  const diagnostics = consumer ? programWithConsumer.getSemanticDiagnostics(consumer) : [];
+  const declared = [];
+  for (const statement of consumer ? consumer.statements.slice(1) : []) {
+    const access = statement.expression.expression ?? statement.expression.operand;
+    const name = access.name.text;
+    const refused = diagnostics.some((diagnostic) => diagnostic.start >= statement.getStart(consumer) && diagnostic.start < statement.getEnd());
+    if (!refused) declared.push(name);
   }
   const undocumented = actual.filter((name) => !declared.includes(name));
   const undeclaredAtRuntime = declared.filter((name) => !actual.includes(name));
@@ -159,7 +179,6 @@ function declarationProblems(text, actual, extraFiles = {}) {
   }
   return out;
 }
-
 
 try {
   const actual = Object.keys(await import('../src/plugin/index.js'));
