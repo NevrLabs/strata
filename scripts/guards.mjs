@@ -106,7 +106,8 @@ const CONSUMER = 'src/plugin/rule6-consumer.ts';
  * type-only re-export on the way); a name that is both keeps its value; and a
  * type-only alias of a value is not a value either. A form the checker cannot
  * vouch for is refused by name rather than skipped: a star export, `export =`,
- * a re-export from another module, or an alias whose target does not resolve.
+ * a re-export from another module, an alias whose target does not resolve, or
+ * a path at which the checker itself fails (a type-only star on the way).
  * `extraFiles` are files the proofs need.
  */
 function declarationProblems(text, actual, extraFiles = {}) {
@@ -157,18 +158,29 @@ function declarationProblems(text, actual, extraFiles = {}) {
       out.push(`an export whose target rule 6 cannot resolve: ${(specifier ?? file).getText(file).slice(0, 80)}`);
     }
   }
-  // The consumer names every export in a value position; the checker's answer there is the value list.
-  const access = (name) => (/^[A-Za-z_$][\w$]*$/.test(name) ? `.${name}` : `[${JSON.stringify(name)}]`);
-  const source = `import * as strata$module from './index.js';\n` + exported.map((symbol) => `void strata$module${access(symbol.name)};\n`).join('');
-  const programWithConsumer = programFor({ [CONSUMER]: source }, program);
-  const consumer = programWithConsumer.getSourceFile(CONSUMER);
-  const diagnostics = consumer ? programWithConsumer.getSemanticDiagnostics(consumer) : [];
+  // The consumer imports each export under a name of its own and names that in a value position; the
+  // checker's answer there is the value list. A name of its own, because a type-only binding would
+  // otherwise fall back to a global or an inherited member of the same name.
+  const source = exported.map((symbol, index) => `import { ${JSON.stringify(symbol.name)} as probe$${index} } from './index.js';\nvoid probe$${index};\n`).join('');
+  let diagnostics;
+  let consumer;
+  try {
+    const programWithConsumer = programFor({ [CONSUMER]: source }, program);
+    consumer = programWithConsumer.getSourceFile(CONSUMER);
+    diagnostics = consumer ? programWithConsumer.getSemanticDiagnostics(consumer) : null;
+  } catch (error) {
+    out.push(`an export whose value the checker could not judge: ${exported.map((symbol) => symbol.name).join(', ')} (${String(error.message).slice(0, 80)})`);
+    return out;
+  }
+  if (diagnostics === null) {
+    out.push(`the consumer file could not be read: ${CONSUMER}`);
+    return out;
+  }
   const declared = [];
-  for (const statement of consumer ? consumer.statements.slice(1) : []) {
-    const property = statement.expression.expression ?? statement.expression.operand;
-    const name = property.name?.text ?? property.argumentExpression.text;
-    const refused = diagnostics.some((diagnostic) => diagnostic.start >= statement.getStart(consumer) && diagnostic.start < statement.getEnd());
-    if (!refused) declared.push(name);
+  for (let index = 0; index < exported.length; index += 1) {
+    const [importStatement, useStatement] = consumer.statements.slice(2 * index, 2 * index + 2);
+    const refused = diagnostics.some((diagnostic) => diagnostic.start >= importStatement.getStart(consumer) && diagnostic.start < useStatement.getEnd());
+    if (!refused) declared.push(exported[index].name);
   }
   const undocumented = actual.filter((name) => !declared.includes(name));
   const undeclaredAtRuntime = declared.filter((name) => !actual.includes(name));
@@ -180,7 +192,6 @@ function declarationProblems(text, actual, extraFiles = {}) {
   }
   return out;
 }
-
 
 try {
   const actual = Object.keys(await import('../src/plugin/index.js'));
