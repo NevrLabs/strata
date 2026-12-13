@@ -105,9 +105,8 @@ const DECLARATION = 'src/plugin/index.d.ts';
  * `export =`, `export default`, `export as namespace`, `import A = ns.P`, a
  * module or global augmentation here or in any file this one loads, and a
  * destructured export. Of the names the admitted forms export, including a
- * value declared without `export` when the file has no export statement,
- * which a declaration file exports, and never a name an `import type`
- * bound, in shorthand or under a new name,
+ * value declared without `export` when the file has no import or export
+ * statement, which a declaration file exports,
  * those the checker binds to a value declared in this file are the value list:
  * a type never counts, and neither does a type-only import, even re-exported
  * under a new name. A parity mismatch is reported only when nothing was
@@ -122,22 +121,12 @@ function declarationProblems(text, actual, extraFiles = {}) {
   // The names the admitted forms export: the node that binds each one, and the name it is exported under.
   const names = [];
   const declaresValue = (statement) => !ts.isInterfaceDeclaration(statement) && !ts.isTypeAliasDeclaration(statement);
-  // In a declaration file, a value declared without `export` is exported unless the file has an export
-  // statement; with one, it is a local. The binder's own rule (an import alone does not count), so the value
-  // list follows it. The names an `import type` binds are kept apart: exported again, they are a type.
-  const explicit = file.statements.some((statement) => ts.isExportDeclaration(statement) || ts.isExportAssignment(statement));
-  const imported = new Set();
+  // In a declaration file, a value declared without `export` is exported unless the file has an import or
+  // export statement; with one, it is a local. The checker's own rule, so the value list follows it.
+  const explicit = file.statements.some((statement) => ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement));
   for (const statement of file.statements) {
     if (ts.isImportDeclaration(statement)) {
       if (statement.importClause?.isTypeOnly !== true) refuse(statement);
-      else {
-        const clause = statement.importClause;
-        if (clause?.name !== undefined) imported.add(clause.name.text);
-        if (clause?.namedBindings !== undefined) {
-          if (ts.isNamespaceImport(clause.namedBindings)) imported.add(clause.namedBindings.name.text);
-          else for (const element of clause.namedBindings.elements) imported.add(element.name.text);
-        }
-      }
     } else if (ts.isExportDeclaration(statement)) {
       const list = statement.exportClause && ts.isNamedExports(statement.exportClause) ? statement.exportClause : undefined;
       if (statement.moduleSpecifier !== undefined || list === undefined) refuse(statement);
@@ -200,22 +189,20 @@ function declarationProblems(text, actual, extraFiles = {}) {
   }
   const declared = [];
   for (const { binding, exported } of names) {
-    // A name an `import type` bound is a type, whichever name it is exported under, in shorthand or under a new one.
-    if (imported.has(binding.text)) continue;
     let symbol = checker.getSymbolAtLocation(binding);
     // An alias is followed one hop only when it is this file's own re-export of a local name; a type-only
     // import is never a value, whichever name it is exported under.
     if (symbol !== undefined && symbol.flags & ts.SymbolFlags.Alias) {
       const origins = symbol.declarations ?? [];
       // One hop, when the alias is this file's own name (a class it also lists under `export type` is still that class).
-      if (origins.some((declaration) => ts.isImportSpecifier(declaration) || ts.isImportClause(declaration) || ts.isNamespaceImport(declaration))) symbol = undefined;
+      if (origins.some((declaration) => ts.isImportSpecifier(declaration))) symbol = undefined;
       else symbol = checker.getAliasedSymbol(symbol) ?? symbol;
     }
     const inThisFile = symbol !== undefined && (symbol.flags & ts.SymbolFlags.Value) !== 0 && (symbol.declarations ?? []).length > 0 && symbol.declarations.every((declaration) => declaration.getSourceFile() === file);
     if (inThisFile) declared.push(exported);
   }
   const undocumented = actual.filter((name) => !declared.includes(name));
-  const undeclaredAtRuntime = [...new Set(declared)].filter((name) => !actual.includes(name));
+  const undeclaredAtRuntime = declared.filter((name) => !actual.includes(name));
   if (out.length === 0 && (undocumented.length > 0 || undeclaredAtRuntime.length > 0)) {
     out.push(
       `(the module exports ${undocumented.join(', ') || 'nothing'} that the declaration does not; ` +
@@ -224,6 +211,7 @@ function declarationProblems(text, actual, extraFiles = {}) {
   }
   return out;
 }
+
 
 try {
   const actual = Object.keys(await import('../src/plugin/index.js'));
@@ -241,9 +229,10 @@ try {
   const REFUSAL = 'an import or export form rule 6 does not read: ';
   const refused = (...statements) => ({ refused: statements.map((statement) => REFUSAL + statement) });
   const AUGMENT = 'an augmentation in another file, which rule 6 does not read: aug.d.ts: declare module "./index.js" { export const more: number }';
+  const SCRIPT = 'a declaration file with no import or export is a global script, not a module, which rule 6 does not read';
   const accepts = (found, expected) =>
     'refused' in expected
-      ? found.every((problem) => problem.startsWith(REFUSAL) || problem.startsWith('an augmentation in another file')) && expected.refused.every((message) => found.includes(message))
+      ? found.every((problem) => problem.startsWith(REFUSAL) || problem.startsWith('an augmentation in another file') || problem === SCRIPT) && expected.refused.every((message) => found.includes(message))
       : found.length === 1 && found[0] === expected.mismatch;
   const negatives = [
     ['an exported alias', FN + 'export { strata as extra };\n', { mismatch: extra('extra') }],
@@ -282,7 +271,11 @@ try {
     ['an unrelated star beside the hop, from an empty module', VIA_HOP + 'export * from "./empty";\n', refused('import { strata } from "./hop";', 'export * from "./empty";'), { ...HOP, 'src/plugin/empty.d.ts': 'export {};\n' }],
     ['a value declared without export in a file with an import and no export statement, which it exports', 'import type { Opt } from "./p";\nexport declare function strata(x?: Opt): void;\ndeclare const more: number;\n', { mismatch: extra('more') }, { 'src/plugin/p.d.ts': 'export interface Opt {}\n' }],
     ['a namespace declared without export in such a file, which it exports', 'import type { Opt } from "./p";\n' + FN + 'declare namespace extra { export const x: number }\n', { mismatch: extra('extra') }, { 'src/plugin/p.d.ts': 'export interface Opt {}\n' }],
-    ['an enum declared without export in such a file, which it exports', 'import type { Opt } from "./p";\n' + FN + 'const enum more { A }\n', { mismatch: extra('more') }, { 'src/plugin/p.d.ts': 'export interface Opt {}\n' }],
+    ['an enum declared without export in such a file, which it exports', 'import type { Opt } from "./p";\n' + FN + 'declare const enum more { A }\n', { mismatch: extra('more') }, { 'src/plugin/p.d.ts': 'export interface Opt {}\n' }],
+    ['a declaration file with no import or export, a global script', 'declare function strata(): void;\n', { refused: [SCRIPT] }],
+    ['a local value sharing its name with an imported type, exported in shorthand', 'import type { Opt as more } from "./p";\n' + FN + 'declare const more: number;\nexport { more };\n', { mismatch: extra('more') }, { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
+    ['the same, exported directly', 'import type { Opt as more } from "./p";\n' + FN + 'export declare const more: number;\n', { mismatch: extra('more') }, { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
+    ['a local value sharing its name with an imported type, exported under a new name', 'import type { Opt as more } from "./p";\n' + FN + 'declare const more: number;\nexport { more as again };\n', { mismatch: extra('again') }, { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
     ['a default export of the function', 'export default function strata(): void;\n', refused('export default function strata(): void;')],
     ['a default export beside the function', FN + 'export default class {}\n', refused('export default class {}')],
     ['a namespace export', FN + 'export as namespace Lib;\n', refused('export as namespace Lib;')],
@@ -340,6 +333,8 @@ try {
     ['a local value in a file with an export marker', 'export {};\ndeclare const local: number;\n' + FN],
     ['a local value in a file with an export statement and an import', 'export {};\nimport type { Q } from "./q";\n' + FN + 'declare const local: number;\n', { 'src/plugin/q.d.ts': 'export type Q = 1;\n' }],
     ['the function declared without export in a file with an import and no export statement', 'import type { Opt } from "./p";\ndeclare function strata(x?: Opt): void;\n', { 'src/plugin/p.d.ts': 'export interface Opt {}\n' }],
+    ['a local function sharing its name with an imported type, exported as the function', 'import type { Opt as more } from "./p";\ndeclare function more(): void;\nexport { more as strata };\n', { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
+    ['an imported type alone, exported in shorthand, is not a value', 'import type { Opt as more } from "./p";\nexport { more };\n' + FN, { 'src/plugin/p.d.ts': 'export interface Opt { n: number }\n' }],
     ['a type-only import exported in shorthand under its own name', 'import type { P } from "./probe";\nexport { P };\n' + FN, { 'src/plugin/probe.ts': 'export type P = 1;\n' }],
     ['the function re-imported as a type and exported in shorthand under a second name', FN + 'import type { strata as more } from "./index.js";\nexport { more };\n'],
     ['a local enum under the function name', 'export declare enum strata { A }\n'],
@@ -368,4 +363,3 @@ if (failures.length > 0) {
   process.exit(1);
 }
 console.log('guards: ok');
-
