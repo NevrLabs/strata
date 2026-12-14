@@ -26,9 +26,10 @@ const HOME_ENDPOINT = fileURLToPath(new URL('home.ts', ROUTES));
 const route = (file) => new URL(file, ROUTES).pathname;
 
 /**
- * §6 check 1: a configured redirect at `/` yields to no page and cannot be seen
- * by the resolved-routes hook, which runs after Astro has dropped the file route
- * it shadowed. Refusing the declaration is the only check that can name it.
+ * §6 check 1: a configured redirect at `/` shadows the project's root page. Astro
+ * keeps the redirect and drops the file route it shadows, so the resolved-routes
+ * hook would see a redirect at `/` and could not say why it is there. Refusing
+ * the declaration in setup names it; the hook still checks what Astro resolved.
  *
  * @param {Record<string, string | { destination?: string }>} redirects
  * @param {'docs'|'site'} home
