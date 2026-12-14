@@ -127,5 +127,3 @@ export function strata(options = {}) {
 
   return plugin;
 }
-
-export const STRATA_PROBE = 1;

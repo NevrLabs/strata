@@ -109,7 +109,7 @@ try {
   if (declarationDrift(generated, oneByteOff) === null) {
     fail('types: rule 6 does not report the text one altered byte away, so its comparison proves nothing');
   }
-  const drift = declarationDrift(generated, readFileSync(DECLARATION, 'utf8'));
+  const drift = declarationDrift(generated, readFileSync(DECLARATION));
   if (drift !== null) {
     fail(`types: ${DECLARATION} is not what src/plugin/index.js generates — run node scripts/declaration.mjs --write\n${drift}`);
   }

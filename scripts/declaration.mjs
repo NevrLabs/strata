@@ -9,7 +9,7 @@
  * declaration; `--check`, the default, compares it with the committed file byte
  * for byte and exits 1 on drift. `scripts/guards.mjs` runs the same comparison.
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -82,23 +82,28 @@ export function generateDeclaration() {
 }
 
 /**
- * `null` when the two texts are the same bytes, otherwise the first line where
- * they differ — generated is what the compiler emits, committed is the file.
+ * `null` when the two are the same bytes, otherwise the first line where they
+ * differ — generated is what the compiler emits, committed the file as read (a
+ * Buffer, so a byte the UTF-8 decoder would forgive is still a difference). Only
+ * the message decodes them.
  *
  * @param {string} generated
- * @param {string} committed
+ * @param {Buffer|string} committed
  * @returns {string|null}
  */
 export function declarationDrift(generated, committed) {
-  if (generated === committed) return null;
+  const wantBytes = Buffer.from(generated);
+  const haveBytes = Buffer.isBuffer(committed) ? committed : Buffer.from(committed);
+  if (wantBytes.equals(haveBytes)) return null;
   const want = generated.split('\n');
-  const have = committed.split('\n');
+  const have = haveBytes.toString('utf8').split('\n');
   const differ = want.findIndex((line, index) => line !== have[index]);
   const at = differ === -1 ? want.length : differ;
   return `first difference at line ${at + 1}:\n- ${have[at] ?? '(end of file)'}\n+ ${want[at] ?? '(end of file)'}`;
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const invoked = process.argv[1] === undefined ? undefined : realpathSync(process.argv[1]);
+if (invoked !== undefined && invoked === realpathSync(fileURLToPath(import.meta.url))) {
   const write = process.argv.includes('--write');
   if (write && process.argv.includes('--check')) {
     console.error('declaration: --write and --check are exclusive');
@@ -110,7 +115,7 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
       writeFileSync(DECLARATION, generated);
       console.log(`declaration: wrote ${DECLARATION}`);
     } else {
-      const drift = declarationDrift(generated, readFileSync(DECLARATION, 'utf8'));
+      const drift = declarationDrift(generated, readFileSync(DECLARATION));
       if (drift !== null) {
         console.error(`declaration: ${DECLARATION} is not what ${IMPLEMENTATION} generates — run node scripts/declaration.mjs --write\n${drift}`);
         process.exit(1);

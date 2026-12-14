@@ -8,7 +8,6 @@
  * @returns {import('@astrojs/starlight/types').StarlightPlugin}
  */
 export function strata(options?: StrataOptions): import("@astrojs/starlight/types").StarlightPlugin;
-export const STRATA_PROBE: 1;
 export type StrataOptions = {
     /**
      * Ordered classification labels; the first is public. 1–9 entries.
