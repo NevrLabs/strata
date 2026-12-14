@@ -37,6 +37,26 @@ if [ ! -s page.html ]; then
   exit 1
 fi
 
+# --- §6: `/` is the plugin's redirect, not a page of the install --------------
+# K2: one route answers `/` and it is the plugin's; K5: the response passes the
+# registered middleware, so it carries the page's headers.
+root_hdrs=$(curl -s -o /dev/null -D - "$BASE/" | tr -d '\r')
+root_code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/")
+[ "$root_code" = 302 ] && ok "/ answers 302 (K2)" || bad "/ answered $root_code"
+root_location=$(printf '%s\n' "$root_hdrs" | grep -i '^location:' | sed 's/^[^:]*: *//')
+[ "$root_location" = /docs/ ] && ok "/ redirects to /docs/" || bad "/ redirects to '${root_location:-nothing}'"
+root_cache=$(printf '%s\n' "$root_hdrs" | grep -i '^cache-control:' | sed 's/^[^:]*: *//' | tr '[:upper:]' '[:lower:]')
+[ "$root_cache" = "private, no-store" ] && ok "/ is private, no-store (K5)" || bad "/ Cache-Control is '${root_cache:-missing}'"
+root_csp=$(printf '%s\n' "$root_hdrs" | grep -i '^content-security-policy:' | sed 's/^[^:]*: //')
+page_csp=$(curl -sI "$BASE/docs/" | tr -d '\r' | grep -i '^content-security-policy:' | sed 's/^[^:]*: //')
+if [ -n "$root_csp" ] && [ "$root_csp" = "$page_csp" ]; then
+  ok "/ carries the CSP of /docs/"
+else
+  bad "/ CSP differs from /docs/: ${root_csp:-none}"
+fi
+root_referrer=$(printf '%s\n' "$root_hdrs" | grep -i '^referrer-policy:' | sed 's/^[^:]*: //')
+[ "$root_referrer" = same-origin ] && ok "/ carries Referrer-Policy: same-origin" || bad "/ Referrer-Policy is '${root_referrer:-missing}'"
+
 # --- K1: Strata, not Starlight's empty route, serves /docs/ --------------------
 if grep -q 'served from' page.html && grep -q 'sl-markdown-content' page.html; then
   ok "/docs/ renders the seeded D1 page inside Starlight's layout"
