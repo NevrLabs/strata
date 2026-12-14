@@ -1,0 +1,2 @@
+# The generated declaration is compared byte for byte; keep it LF on every checkout.
+src/plugin/index.d.ts text eol=lf

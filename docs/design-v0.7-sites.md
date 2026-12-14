@@ -634,10 +634,11 @@ happened to install.
   root project's business, not a site's. The public entry is JavaScript, and a strict TypeScript
   consumer resolves a package's types from a declaration file, not from JSDoc in a JavaScript file
   it does not include, so importing `strata` is TS7016 there: `"."` therefore maps to a `types`
-  condition, `./src/plugin/index.d.ts`, beside the `default`, and S1 writes that declaration by hand
-  next to the file, describing the exports the file has; because nothing else checks a hand-written
-  declaration, S1 adds one test assertion that the declaration's exported names equal the file's —
-  names only, not the signatures.
+  condition, `./src/plugin/index.d.ts`, beside the `default`, and that declaration is the compiler's
+  own emit for the implementation: `scripts/declaration.mjs` asks it for the declarations of
+  `src/plugin/index.js` alone — its JSDoc and its signatures, and nothing the modules it imports
+  declare — and `scripts/guards.mjs` fails when the committed file is not byte for byte what it
+  emits, so no name and no signature can drift and the rule reads as "regenerate and compare".
 
 Two gates, named separately: **the package's sources pass the root check** (U7, S1), and **a clean
 consumer passes `astro check` and a rendered request** — the S1 tarball fixture and the S2 fixture
