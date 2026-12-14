@@ -9,8 +9,6 @@ import type { StarlightPlugin } from '@astrojs/starlight/types';
 export interface StrataOptions {
   /** Ordered classification labels; the first is public. 1–9 entries. */
   levels?: string[];
-  /** What answers `/` (§6): `'docs'` (default) injects the plugin's redirect to `/docs/`; `'site'` leaves it to the site's `src/pages/index.astro`. */
-  home?: 'docs' | 'site';
 }
 
 /**

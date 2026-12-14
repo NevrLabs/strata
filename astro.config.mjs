@@ -23,7 +23,7 @@ export default defineConfig({
       pagefind: false,
       disable404Route: true,
       components: { Search: './src/components/Search.astro', SocialIcons: './src/components/SignIn.astro' },
-      plugins: [strata({ levels: LEVELS, home: 'docs' })],
+      plugins: [strata({ levels: LEVELS })],
     }),
   ],
 });
