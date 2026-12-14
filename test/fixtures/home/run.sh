@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # §6's home rule, proved by builds. Assembles each case of the design's list in a
 # throwaway directory and runs `astro build` there. A failure counts only when
-# the build exits non-zero AND the expected text is in its output: a build that
-# fails for any other reason (a missing dependency, a typo) is not a pass.
+# the build exits non-zero AND Strata's own refusal for that case is in its
+# output — every line of it, not one word: a build that fails for any other
+# reason (a missing dependency, a typo, Astro's own collision warning followed
+# by an unrelated error) is not a pass. `--selftest` feeds the matcher such
+# outputs and requires it to refuse them.
 #
 #   run.sh root    the checkout is the install: cases assemble under
 #                  .wrangler/home/, and `strata` is the checkout's plugin
@@ -12,6 +15,60 @@
 #
 # One shape per run; the two CI jobs together run all twenty cases.
 set -uo pipefail
+
+# What each refusal must carry: the whole line Strata prints for that case
+# (`src/plugin/index.js` and `src/plugin/home.js`), so an unrelated failure that
+# happens to contain one word cannot pass. Several strings = all required.
+CONFIGURED='configured redirect answers `/` → /docs/'
+TWO='strata: 2 routes answer `/`, not one:'
+COMPETITOR='external endpoint src/competitor-endpoint.ts'
+LANDING='project page src/pages/index.astro'
+ENDPOINT='`/` is answered by project endpoint src/pages/index.ts'
+NOT_LANDING='not by project page'
+NONE='strata: no route answers `/`'
+INVALID='strata: `home` is "x"'
+VALUES="it must be 'docs' or 'site'"
+
+# refused <log> <text>... — 0 when the build's output is Strata's refusal.
+refused() {
+  local log=$1
+  shift
+  printf '%s' "$log" | grep -qF -- "$1"
+}
+
+# Without colour, so a wrapped or tinted line still matches.
+plain() { sed -E 's/\x1b\[[0-9;]*m//g'; }
+
+if [ "${1:-}" = --selftest ]; then
+  # The matcher's own proof: outputs it must refuse, and the real lines it must accept.
+  self=0
+  bad() { echo "- ❌ selftest: $1"; self=1; }
+  good() { echo "- ✅ selftest: $1"; }
+  collision='The route "/" is defined in both "src/pages/index.astro" and "node_modules/@nevrlabs/strata/src/plugin/routes/home.ts" using SSR mode. A dynamic SSR route cannot be defined more than once.
+[ERROR] Could not resolve "../missing"'
+  if refused "$collision" "$TWO" "$LANDING"; then bad 'a collision warning and an unrelated error pass case 5'; else good 'a collision warning and an unrelated error do not pass case 5'; fi
+  if refused 'error building src/external-endpoint.ts' "$TWO" "$COMPETITOR"; then bad '"external" in a filename passes case 3'; else good '"external" in a filename does not pass case 3'; fi
+  if refused 'Endpoint "/docs/[...slug]" failed to compile' "$ENDPOINT" "$NOT_LANDING"; then bad '"endpoint" in a diagnostic passes case 8'; else good '"endpoint" in a diagnostic does not pass case 8'; fi
+  if refused 'Error: "x" is not a valid specifier' "$INVALID" "$VALUES"; then bad 'a bare "x" passes case 10'; else good 'a bare "x" does not pass case 10'; fi
+  # Every line is required: the first without the second is not Strata's refusal for that case.
+  if refused "$TWO:
+  - project page src/pages/index.astro
+  - external endpoint node_modules/other/index.ts" "$TWO" "$COMPETITOR"; then bad 'the heading without this competitor passes case 3'; else good 'the heading without this competitor does not pass case 3'; fi
+  if refused "strata: $ENDPOINT, not by external endpoint src/other.ts" "$ENDPOINT" "$NOT_LANDING"; then bad 'the wrong-owner line without the expected owner passes case 8'; else good 'the wrong-owner line without the expected owner does not pass case 8'; fi
+  if refused "$INVALID" "$INVALID" "$VALUES"; then bad 'the value without the accepted ones passes case 10'; else good 'the value without the accepted ones does not pass case 10'; fi
+  if refused "strata: a $CONFIGURED; remove it from \`redirects\` (home: 'site' answers \`/\`)." "$CONFIGURED"; then good 'the configured-redirect line passes cases 2, 6, 7'; else bad 'the configured-redirect line is refused'; fi
+  if refused "$TWO:
+  - project page src/pages/index.astro
+  - $COMPETITOR" "$TWO" "$COMPETITOR"; then good 'the two-routes message passes case 3'; else bad 'the two-routes message is refused'; fi
+  if refused "$TWO:
+  - project page src/pages/index.astro
+  - external endpoint node_modules/@nevrlabs/strata/src/plugin/routes/home.ts" "$TWO" "$LANDING"; then good 'the two-routes message passes case 5'; else bad 'the two-routes message is refused'; fi
+  if refused "strata: $ENDPOINT, $NOT_LANDING /site/src/pages/index.astro — home: 'site' wants one project page, /site/src/pages/index.astro." "$ENDPOINT" "$NOT_LANDING"; then good 'the wrong-owner line passes case 8'; else bad 'the wrong-owner line is refused'; fi
+  if refused "$NONE; home: 'site' wants one project page, /site/src/pages/index.astro." "$NONE"; then good 'the no-route line passes case 9'; else bad 'the no-route line is refused'; fi
+  if refused "strata: \`home\` is \"x\"; $VALUES" "$INVALID" "$VALUES"; then good 'the invalid-value line passes case 10'; else bad 'the invalid-value line is refused'; fi
+  [ "$self" = 0 ] || exit 1
+  exit 0
+fi
 
 shape=${1:-root}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -34,7 +91,7 @@ case "$shape" in
     echo "- packed install: $(readlink -f "$SCRATCH/node_modules/@nevrlabs/strata" 2>/dev/null || echo unresolved)"
     ;;
   *)
-    echo "usage: $0 <root|packed>" >&2
+    echo "usage: $0 <root|packed|--selftest>" >&2
     exit 1
     ;;
 esac
@@ -43,8 +100,10 @@ pass=0
 fail=0
 total=0
 
-# assemble <dir> <flags> <page files...>
-assemble() {
+# assemble <dir> <flags> <page files...> — in a subshell under `set -e`, so a
+# failed copy ends the case before Astro runs, and is never read as a refusal.
+assemble() (
+  set -euo pipefail
   local dir=$1 flags=$2
   shift 2
   rm -rf "$dir"
@@ -59,17 +118,24 @@ assemble() {
   for page in "$@"; do
     cp "$here/cases/$page" "$dir/src/pages/$page"
   done
-}
+)
 
-# check <n> <what> <home> <flags> <pages> <ok|fail> [text the refusal must name]
+# check <n> <what> <home> <flags> <pages> <ok|fail> [lines the refusal must carry]
 check() {
-  local n=$1 what=$2 mode=$3 flags=$4 pages=$5 expect=$6 text=${7:-}
+  local n=$1 what=$2 mode=$3 flags=$4 pages=$5 expect=$6
+  shift 6
   local dir="$base/case-$n"
   local id="$mode${flags:+,$flags}"
   local out status
-  assemble "$dir" "$flags" $pages
+  if ! assemble "$dir" "$flags" $pages; then
+    fail=$((fail + 1))
+    total=$((total + 1))
+    echo "- ❌ case $n — $what ($id): the fixture could not be assembled"
+    return
+  fi
   out=$(cd "$dir" && STRATA_HOME_CASE="$id" STRATA_HOME_PLUGIN="$plugin" "$bin" build 2>&1)
   status=$?
+  out=$(printf '%s' "$out" | plain)
   total=$((total + 1))
   if [ "$expect" = ok ]; then
     if [ "$status" = 0 ]; then
@@ -80,27 +146,27 @@ check() {
       echo "- ❌ case $n — $what ($id): expected a build, got status $status"
       printf '%s\n' "$out" | tail -n 20
     fi
-  elif [ "$status" != 0 ] && printf '%s' "$out" | grep -qF -- "$text"; then
+  elif [ "$status" != 0 ] && refused "$out" "$@"; then
     pass=$((pass + 1))
-    echo "- ✅ case $n — $what ($id): refused, naming “$text”"
+    echo "- ✅ case $n — $what ($id): refused by Strata — $(printf '%s\n' "$out" | grep -F 'strata:' | head -n 1)"
   else
     fail=$((fail + 1))
-    echo "- ❌ case $n — $what ($id): expected a refusal naming “$text”, got status $status"
+    echo "- ❌ case $n — $what ($id): expected Strata's refusal ($*), got status $status"
     printf '%s\n' "$out" | tail -n 20
   fi
 }
 
 # The ten cases of §6, each in both shapes.
-check 1 'the landing page alone'          site ''           'index.astro' ok
-check 2 'the landing page and a / redirect' site 'redirect' 'index.astro' fail 'configured redirect'
-check 3 'the landing page and a competitor' site 'competitor' 'index.astro' fail 'external'
-check 4 'docs with no root'               docs ''           ''            ok
-check 5 'docs with a project page'        docs ''           'index.astro' fail 'src/pages/index.astro'
-check 6 'docs with a / redirect'           docs 'redirect'   ''            fail 'configured redirect'
-check 7 'site with only a / redirect'      site 'redirect'   ''            fail 'configured redirect'
-check 8 'site with only a project endpoint' site ''          'index.ts'    fail 'endpoint'
-check 9 'site with no root'                site ''           ''            fail 'no route answers'
-check 10 'home: x'                         x    ''           ''            fail '"x"'
+check 1 'the landing page alone'           site ''           'index.astro' ok
+check 2 'the landing page and a / redirect' site 'redirect' 'index.astro' fail "$CONFIGURED"
+check 3 'the landing page and a competitor' site 'competitor' 'index.astro' fail "$TWO" "$COMPETITOR"
+check 4 'docs with no root'                docs ''           ''            ok
+check 5 'docs with a project page'         docs ''           'index.astro' fail "$TWO" "$LANDING"
+check 6 'docs with a / redirect'           docs 'redirect'   ''            fail "$CONFIGURED"
+check 7 'site with only a / redirect'      site 'redirect'   ''            fail "$CONFIGURED"
+check 8 'site with only a project endpoint' site ''          'index.ts'    fail "$ENDPOINT" "$NOT_LANDING"
+check 9 'site with no root'                site ''           ''            fail "$NONE"
+check 10 'home: x'                         x    ''           ''            fail "$INVALID" "$VALUES"
 
 echo "- $shape: $pass/$total passed"
 [ "$fail" = 0 ] || exit 1

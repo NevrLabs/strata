@@ -220,15 +220,17 @@ jobs:
           # middleware's headers reach it (K2, K5).
           root_url=${url%docs/}
           code=$(curl --silent --show-error --output /dev/null --dump-header root.hdr -w '%{http_code}' "$root_url")
-          location=$(tr -d '\r' < root.hdr | grep -i '^location:' | sed 's/^[^:]*: *//')
+          # The status is printed before any header is read, so a refusal leaves its number in the log.
+          echo "- / answered $code"
+          location=$(tr -d '\r' < root.hdr | grep -i '^location:' | sed 's/^[^:]*: *//' || true)
           if [ "$code" != 302 ] || [ "$location" != "/docs/" ]; then
             cat root.hdr
             echo "::error::/ answered $code with Location: ${location:-none}, not 302 to /docs/"
             exit 1
           fi
           echo "- ✅ / answers 302 and redirects to /docs/ (K2)"
-          root_cache=$(tr -d '\r' < root.hdr | grep -i '^cache-control:' | sed 's/^[^:]*: *//' | tr '[:upper:]' '[:lower:]')
-          root_csp=$(tr -d '\r' < root.hdr | grep -i '^content-security-policy:' | sed 's/^[^:]*: //')
+          root_cache=$(tr -d '\r' < root.hdr | grep -i '^cache-control:' | sed 's/^[^:]*: *//' | tr '[:upper:]' '[:lower:]' || true)
+          root_csp=$(tr -d '\r' < root.hdr | grep -i '^content-security-policy:' | sed 's/^[^:]*: *//' || true)
           if [ "$root_cache" != "private, no-store" ] || [ "$root_csp" != "$header" ]; then
             cat root.hdr
             echo "::error::/ does not carry the page's headers: Cache-Control '$root_cache'"
@@ -263,6 +265,10 @@ jobs:
       # symlinks, so this half of the proof runs in Node.
       - name: File identity, not a path string
         run: node test/fixtures/home/identity.mjs
+
+      # The runner's own proof: outputs it must refuse, and the lines it must accept.
+      - name: The runner's own refusals
+        run: bash test/fixtures/home/run.sh --selftest
 
       # The ten cases of §6, each a real `astro build` in a throwaway directory
       # under .wrangler/home/. Full-repository checks only, as everywhere here.

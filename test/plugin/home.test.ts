@@ -185,6 +185,31 @@ describe('the resolved routes: exactly one answers `/`, and it is the one `home`
       }),
     ).toContain('src/pages/other.astro');
   });
+
+  it('refuses a sole `site` route with the right file but the wrong origin, and with the wrong type', () => {
+    const { root, homeEndpoint } = tree();
+    const wrongOrigin = homeProblem({ home: 'site', homeEndpoint, root, routes: [landing({ origin: 'external' })] });
+    expect(wrongOrigin).toContain('`/` is answered by external page src/pages/index.astro');
+    const wrongType = homeProblem({ home: 'site', homeEndpoint, root, routes: [landing({ type: 'endpoint' })] });
+    expect(wrongType).toContain('`/` is answered by project endpoint src/pages/index.astro');
+  });
+
+  it('refuses when neither file exists: two missing paths are not one file', () => {
+    const { root, homeEndpoint, landingPage } = tree();
+    fs.rmSync(landingPage);
+    expect(homeProblem({ home: 'site', homeEndpoint, root, routes: [landing()] })).toContain(
+      '`/` is answered by project page src/pages/index.astro',
+    );
+  });
+
+  it('refuses the same basename in another directory', () => {
+    const { root, homeEndpoint } = tree();
+    fs.mkdirSync(`${root}/src/other`);
+    fs.writeFileSync(`${root}/src/other/index.astro`, '');
+    expect(
+      homeProblem({ home: 'site', homeEndpoint, root, routes: [landing({ entrypoint: 'src/other/index.astro' })] }),
+    ).toContain('`/` is answered by project page src/other/index.astro');
+  });
 });
 
 describe("the option (§6): `home` is 'docs' or 'site'", () => {
@@ -196,6 +221,14 @@ describe("the option (§6): `home` is 'docs' or 'site'", () => {
     expect(() => strata()).not.toThrow();
     expect(() => strata({ home: 'docs' })).not.toThrow();
     expect(() => strata({ home: 'site' })).not.toThrow();
+  });
+
+  it('names a value JSON cannot print, and throws nothing but its own message', () => {
+    expect(() => strata({ home: 1n as unknown as 'docs' })).toThrow(/`home` is 1; it must be 'docs' or 'site'/);
+    expect(() => strata({ home: Number.NaN as unknown as 'docs' })).toThrow(/`home` is NaN; it must be 'docs' or 'site'/);
+    const cycle: Record<string, unknown> = {};
+    cycle.self = cycle;
+    expect(() => strata({ home: cycle as unknown as 'docs' })).toThrow(/it must be 'docs' or 'site'/);
   });
 });
 
