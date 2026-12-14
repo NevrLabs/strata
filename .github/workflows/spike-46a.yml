@@ -177,8 +177,8 @@ jobs:
             msg="SPIKE_LOCK root: no bun.lock, bootstrap (migrate pnpm-lock.yaml)"
             echo "$msg" | tee -a /tmp/lock-mode.log
             bun install --lockfile-only --no-frozen-lockfile
-            mkdir -p .spike-lock
-            cp bun.lock .spike-lock/root.bun.lock
+            mkdir -p spike-lock
+            cp bun.lock spike-lock/root.bun.lock
             bun install
           fi
           ls -l bun.lock node_modules/astro/package.json node_modules/wrangler/package.json
@@ -272,8 +272,8 @@ jobs:
             msg="SPIKE_LOCK consumer: no bun.lock, bootstrap"
             echo "$msg" | tee -a /tmp/lock-mode.log
             bun install --lockfile-only --no-frozen-lockfile
-            mkdir -p "$GITHUB_WORKSPACE/.spike-lock"
-            cp bun.lock "$GITHUB_WORKSPACE/.spike-lock/consumer.bun.lock"
+            mkdir -p "$GITHUB_WORKSPACE/spike-lock"
+            cp bun.lock "$GITHUB_WORKSPACE/spike-lock/consumer.bun.lock"
             bun install
           fi
           ls -l bun.lock node_modules/astro/package.json
@@ -337,7 +337,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: bun-lockfiles
-          path: .spike-lock/*.bun.lock
+          path: spike-lock/*.bun.lock
           if-no-files-found: ignore
 
       - name: Verdict — every measured command, its rc and its wall time
