@@ -104,7 +104,8 @@ try {
   if (declarationDrift(generated, generated) !== null) {
     fail('types: rule 6 reports drift between identical texts, so its comparison proves nothing');
   }
-  const oneByteOff = `${generated.slice(0, 20)}x${generated.slice(21)}`;
+  // The altered byte is one the text does not hold there, whatever the text is.
+  const oneByteOff = `${generated.slice(0, 20)}${generated[20] === 'x' ? 'y' : 'x'}${generated.slice(21)}`;
   if (declarationDrift(generated, oneByteOff) === null) {
     fail('types: rule 6 does not report the text one altered byte away, so its comparison proves nothing');
   }
