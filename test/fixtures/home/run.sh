@@ -165,6 +165,10 @@ if [ "$shape" = --selftest ]; then
   # anything.
   printf '#!/bin/sh\n[ "${1:-}" = -rf ] && [ "${2:-}" = "$CR_CASE99" ] && exit 0\necho "blocked rm: $*" >&2\nexit 1\n' >"$cr/bin/rm" || exit 1
   chmod +x "$cr/bin/rm" || exit 1
+  # The shim lets exactly one call through — `-rf <case 99's directory>` — and
+  # nothing more; it never deletes, so these calls are safe to make.
+  if PATH="$cr/bin:$PATH" CR_CASE99="$cr/base/case-99" rm -rf "$cr/base/case-99" extra 2>/dev/null; then bad 'the shim lets an extra argument through'; else good 'the shim refuses an extra argument'; fi
+  if PATH="$cr/bin:$PATH" rm -rf 2>/dev/null; then bad 'the shim lets a bare -rf through when no directory is named'; else good 'the shim refuses a bare -rf'; fi
   if [ -z "${STRATA_SELFTEST_NESTED:-}" ]; then
     cr_out=$(STRATA_SELFTEST_NESTED=1 PATH="$cr/bin:$PATH" TMPDIR="$cr/not-a-dir" bash "$0" --selftest 2>&1)
     cr_status=$?
