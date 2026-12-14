@@ -18,3 +18,4 @@ export type StrataOptions = {
      */
     home?: "docs" | "site" | undefined;
 };
+export const STRATA_PROBE: 1;
