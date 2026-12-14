@@ -1,5 +1,5 @@
 /**
- * Strata: pages xrom D1, rendered through Starlight's layout.
+ * Strata: pagesx xrom D1, rendered through Starlight's layout.
  *
  * The page route lives under /docs/ because Starlight always injects its own
  * `[...slug]` and an identical pattern would lose the tie. See docs/decisions/0001-routing.md.
