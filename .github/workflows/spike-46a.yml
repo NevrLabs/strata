@@ -1,0 +1,336 @@
+# Spike #46a — can `astro build` run under Bun with no Node on PATH?
+#
+# This workflow is evidence, not product: it exists to answer one question on a
+# runner, with numbers and exact error text. It never deploys and uses no
+# secrets. The report lives outside the repository.
+name: Spike 46a — Bun-only build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [lane/spike-46a-bun-build]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike-46a-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bun-only:
+    name: Build the repo and the packed consumer in oven/bun, no Node
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      # Pinned by tag and index digest; the image is Debian trixie with Bun and
+      # its `bun-node-fallback-bin/node -> bun` shim (not Node.js).
+      image: oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
+      options: --user 0
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Image facts, before anything is installed
+        run: |
+          set -u
+          echo "=== kernel / os ==="
+          uname -a
+          cat /etc/os-release
+          echo "=== interpreters on PATH ==="
+          echo "bun: $(command -v bun || echo no-bun) ($(bun --version 2>&1 || true))"
+          echo "node: $(command -v node || echo no-node)"
+          if command -v node >/dev/null 2>&1; then
+            echo "node resolves to: $(readlink -f "$(command -v node)")"
+            echo "node --version: $(node --version 2>&1 || true)"
+          fi
+          echo "pnpm: $(command -v pnpm || echo no-pnpm)"
+          echo "npm: $(command -v npm || echo no-npm)"
+          echo "git: $(command -v git || echo no-git)"
+          echo "ps: $(command -v ps || echo no-ps)"
+          echo "/usr/bin/time: $(test -x /usr/bin/time && echo present || echo absent)"
+          echo "PATH=$PATH"
+          echo "=== Bun's reported versions (the Astro engine gate reads node here) ==="
+          bun -e 'console.log(JSON.stringify(process.versions, null, 2))'
+
+      # The image ships Bun and ca-certificates only; checkout needs git and the
+      # measurement wants GNU time. Neither brings Node.
+      - name: Image tools the spike needs (git, GNU time)
+        run: |
+          set -euo pipefail
+          if ! command -v git >/dev/null 2>&1 || [ ! -x /usr/bin/time ]; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git time
+          fi
+          echo "git: $(git --version)"
+          echo "/usr/bin/time: $(/usr/bin/time --version 2>&1 | head -1 || true)"
+          echo "npm: $(command -v npm || echo no-npm)"
+
+      - uses: actions/checkout@v4
+
+      # The image's only `node` is Bun's own /usr/local/bun-node-fallback-bin
+      # shim. Remove that directory and any runner-mounted Node from PATH so the
+      # build below is measured with no node command at all.
+      - name: Strip node shims from PATH and write the measurement helpers
+        run: |
+          set -eu
+          echo "node before strip: $(command -v node || echo no-node)"
+          if command -v node >/dev/null 2>&1; then
+            echo "  resolves to: $(readlink -f "$(command -v node)")"
+          fi
+          NEWPATH=$(printf '%s' "$PATH" | tr ':' '\n' \
+            | grep -v -e '^/usr/local/bun-node-fallback-bin$' -e '^/__e/node' \
+            | paste -sd:)
+          { printf 'export PATH='; printf '%q' "$NEWPATH"; printf '\n'; } > /tmp/nonode.env
+          . /tmp/nonode.env
+          echo "node after strip: $(command -v node || echo no-node)"
+          echo "PATH after strip: $PATH"
+
+          cat > /tmp/rss.mjs <<'MJS'
+          const t0 = performance.now();
+          const mib = (n) => n / 1048576;
+          const start = mib(process.memoryUsage.rss());
+          let peak = start;
+          const timer = setInterval(() => {
+            const now = mib(process.memoryUsage.rss());
+            if (now > peak) peak = now;
+          }, 25);
+          process.on('exit', () => {
+            clearInterval(timer);
+            const end = mib(process.memoryUsage.rss());
+            if (end > peak) peak = end;
+            console.log(
+              `SPIKE_MEASURE label=${process.env.SPIKE_LABEL ?? '?'}` +
+              ` wall_ms=${(performance.now() - t0).toFixed(0)}` +
+              ` start_rss_mib=${start.toFixed(1)}` +
+              ` peak_rss_mib=${peak.toFixed(1)}` +
+              ` exit_rss_mib=${end.toFixed(1)}`,
+            );
+          });
+          MJS
+
+          cat > /tmp/watch-node.sh <<'SH'
+          #!/bin/sh
+          # 100 Hz sweep of /proc for any process whose comm names Node or a
+          # Node package manager. The sweep itself is /bin/sh, never node.
+          out="$1"
+          while :; do
+            for d in /proc/[0-9]*; do
+              [ -r "$d/comm" ] || continue
+              comm=$(cat "$d/comm" 2>/dev/null) || continue
+              case "$comm" in
+                node|nodejs|npm|npx|pnpm|yarn)
+                  printf '%s pid=%s comm=%s cmd=%s\n' \
+                    "$(date +%s)" "${d#/proc/}" "$comm" \
+                    "$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)" >> "$out"
+                  ;;
+              esac
+            done
+            sleep 0.01
+          done
+          SH
+
+          cat > /tmp/spike.sh <<'SH'
+          set +e
+          run_measured() {
+            label="$1"; shift
+            log="/tmp/$label.log"
+            watch="/tmp/$label.node-children.log"
+            : > "$watch"
+            sh /tmp/watch-node.sh "$watch" &
+            watcher=$!
+            start_ns=$(date +%s%N)
+            SPIKE_LABEL="$label" bun --preload /tmp/rss.mjs "$@" >"$log" 2>&1
+            rc=$?
+            end_ns=$(date +%s%N)
+            kill "$watcher" 2>/dev/null
+            wait "$watcher" 2>/dev/null
+            wall_ms=$(( (end_ns - start_ns) / 1000000 ))
+            cat "$log"
+            echo "SPIKE_RESULT label=$label rc=$rc wall_ms=$wall_ms"
+            echo "$label rc=$rc wall_ms=$wall_ms" >> /tmp/spike-results.txt
+            if [ -s "$watch" ]; then
+              echo "SPIKE_NODE_CHILDREN label=$label seen:"
+              sort -u "$watch"
+            else
+              echo "SPIKE_NODE_CHILDREN label=$label none (100 Hz /proc sweep)"
+            fi
+            return $rc
+          }
+          SH
+
+          echo "node (helper step, after strip): $(command -v node || echo no-node)"
+
+      - name: Root install (frozen once bun.lock is committed)
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env
+          echo "node: $(command -v node || echo no-node)"
+          if [ -f bun.lock ]; then
+            msg="SPIKE_LOCK root: committed bun.lock present, frozen install"
+            echo "$msg" | tee -a /tmp/lock-mode.log
+            bun install --frozen-lockfile
+          else
+            msg="SPIKE_LOCK root: no bun.lock, bootstrap (migrate pnpm-lock.yaml)"
+            echo "$msg" | tee -a /tmp/lock-mode.log
+            bun install --lockfile-only --no-frozen-lockfile
+            mkdir -p .spike-lock
+            cp bun.lock .spike-lock/root.bun.lock
+            bun install
+          fi
+          ls -l bun.lock node_modules/astro/package.json node_modules/wrangler/package.json
+
+      - name: Astro CLI under Bun, with no node command
+        continue-on-error: true
+        run: |
+          . /tmp/nonode.env
+          . /tmp/spike.sh
+          echo "node: $(command -v node || echo no-node)"
+          run_measured astro-cli-repo ./node_modules/astro/bin/astro.mjs --version
+
+      - name: The build the repository runs as `pnpm build`
+        continue-on-error: true
+        run: |
+          . /tmp/nonode.env
+          . /tmp/spike.sh
+          echo "node: $(command -v node || echo no-node)"
+          run_measured repo-build ./node_modules/astro/bin/astro.mjs build
+
+      - name: Repo build output
+        if: always()
+        run: |
+          echo "=== dist ==="
+          find dist -maxdepth 2 -type f 2>/dev/null | head -20 || true
+          du -sh dist 2>/dev/null || true
+          grep -E 'SPIKE_MEASURE|Maximum resident set size|Elapsed \(wall clock\)' /tmp/repo-build.log 2>/dev/null || true
+
+      - name: Wrangler under Bun — version and types, no deploy, no credentials
+        continue-on-error: true
+        run: |
+          . /tmp/nonode.env
+          . /tmp/spike.sh
+          echo "node: $(command -v node || echo no-node)"
+          run_measured wrangler-version-repo ./node_modules/wrangler/bin/wrangler.js --version
+          run_measured wrangler-types-repo ./node_modules/wrangler/bin/wrangler.js types
+
+      - name: Wrangler types output
+        if: always()
+        run: |
+          ls -l worker-configuration.d.ts 2>/dev/null || echo "no worker-configuration.d.ts"
+          head -20 worker-configuration.d.ts 2>/dev/null || true
+
+      # The consumer fixture has no committed lockfile: CI installs it with
+      # `pnpm install --no-frozen-lockfile`. Bun's lockfile is generated here on
+      # the first (bootstrap) run and uploaded for the branch; the frozen run is
+      # the evidence.
+      - name: Pack the package and copy the consumer fixture outside the repo
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env
+          bun pm pack
+          ls -l ./*.tgz
+          tarball=$(ls nevrlabs-strata-*.tgz | head -1)
+          scratch=$(mktemp -d "${RUNNER_TEMP:-/tmp}/consumer.XXXXXX")
+          cp -R test/fixtures/consumer/. "$scratch/"
+          mv "$tarball" "$scratch/"
+          printf 'SCRATCH=%s\n' "$scratch" >> "$GITHUB_ENV"
+          echo "SCRATCH=$scratch"
+          ls -la "$scratch"
+
+      - name: Consumer install (frozen once the fixture lockfile is committed)
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env
+          cd "$SCRATCH"
+          echo "node: $(command -v node || echo no-node)"
+          if [ -f bun.lock ]; then
+            msg="SPIKE_LOCK consumer: committed bun.lock present, frozen install"
+            echo "$msg" | tee -a /tmp/lock-mode.log
+            bun install --frozen-lockfile
+          else
+            msg="SPIKE_LOCK consumer: no bun.lock, bootstrap"
+            echo "$msg" | tee -a /tmp/lock-mode.log
+            bun install --lockfile-only --no-frozen-lockfile
+            mkdir -p "$GITHUB_WORKSPACE/.spike-lock"
+            cp bun.lock "$GITHUB_WORKSPACE/.spike-lock/consumer.bun.lock"
+            bun install
+          fi
+          ls -l bun.lock node_modules/astro/package.json
+
+      - name: Consumer Astro CLI under Bun, with no node command
+        continue-on-error: true
+        run: |
+          . /tmp/nonode.env
+          . /tmp/spike.sh
+          cd "$SCRATCH"
+          echo "node: $(command -v node || echo no-node)"
+          run_measured astro-cli-consumer ./node_modules/astro/bin/astro.mjs --version
+
+      - name: Consumer build — Cloudflare SSR fixture, under Bun
+        continue-on-error: true
+        run: |
+          . /tmp/nonode.env
+          . /tmp/spike.sh
+          cd "$SCRATCH"
+          echo "node: $(command -v node || echo no-node)"
+          run_measured consumer-build ./node_modules/astro/bin/astro.mjs build
+
+      - name: Consumer build output
+        if: always()
+        run: |
+          cd "${SCRATCH:-/tmp}"
+          echo "=== dist ==="
+          find dist -maxdepth 2 -type f 2>/dev/null | head -30 || true
+          du -sh dist 2>/dev/null || true
+          grep -E 'SPIKE_MEASURE|Maximum resident set size|Elapsed \(wall clock\)' /tmp/consumer-build.log 2>/dev/null || true
+
+      - name: Consumer wrangler under Bun — version and types, no deploy
+        continue-on-error: true
+        run: |
+          . /tmp/nonode.env
+          . /tmp/spike.sh
+          cd "$SCRATCH"
+          echo "node: $(command -v node || echo no-node)"
+          run_measured wrangler-version-consumer ./node_modules/wrangler/bin/wrangler.js --version
+          run_measured wrangler-types-consumer ./node_modules/wrangler/bin/wrangler.js types
+
+      - name: Consumer wrangler types output
+        if: always()
+        run: |
+          cd "${SCRATCH:-/tmp}"
+          ls -l worker-configuration.d.ts 2>/dev/null || echo "no worker-configuration.d.ts"
+          head -20 worker-configuration.d.ts 2>/dev/null || true
+
+      - name: Upload the bootstrap lockfiles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bun-lockfiles
+          path: .spike-lock/*.bun.lock
+          if-no-files-found: ignore
+
+      - name: Verdict — every measured command, its rc and its wall time
+        if: always()
+        run: |
+          echo "=== measured commands ==="
+          cat /tmp/spike-results.txt 2>/dev/null || echo "no /tmp/spike-results.txt"
+          echo
+          echo "=== node children seen during any measured build ==="
+          cat /tmp/*.node-children.log 2>/dev/null | sort -u || true
+          echo
+          echo "=== install mode ==="
+          cat /tmp/lock-mode.log 2>/dev/null || true
+          echo
+          echo "=== final check: node on PATH ==="
+          . /tmp/nonode.env
+          command -v node || echo no-node
+          echo
+          echo "=== per-build measurement lines ==="
+          grep -h -E 'SPIKE_MEASURE|SPIKE_RESULT' /tmp/*.log 2>/dev/null || true
+          # The job is red when a measured command failed; a failure is a result
+          # and the report quotes it either way.
+          if grep -q 'rc=[1-9]' /tmp/spike-results.txt 2>/dev/null; then
+            echo "::warning::at least one measured command failed; see SPIKE_RESULT lines"
+            exit 1
+          fi
