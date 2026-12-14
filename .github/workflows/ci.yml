@@ -220,15 +220,20 @@ jobs:
           # middleware's headers reach it (K2, K5).
           root_url=${url%docs/}
           code=$(curl --silent --show-error --output /dev/null --dump-header root.hdr -w '%{http_code}' "$root_url")
-          test "$code" = 302
-          echo "- ✅ / answers 302 (K2)"
           location=$(tr -d '\r' < root.hdr | grep -i '^location:' | sed 's/^[^:]*: *//')
-          test "$location" = "/docs/"
-          echo "- ✅ / redirects to /docs/"
+          if [ "$code" != 302 ] || [ "$location" != "/docs/" ]; then
+            cat root.hdr
+            echo "::error::/ answered $code with Location: ${location:-none}, not 302 to /docs/"
+            exit 1
+          fi
+          echo "- ✅ / answers 302 and redirects to /docs/ (K2)"
           root_cache=$(tr -d '\r' < root.hdr | grep -i '^cache-control:' | sed 's/^[^:]*: *//' | tr '[:upper:]' '[:lower:]')
           root_csp=$(tr -d '\r' < root.hdr | grep -i '^content-security-policy:' | sed 's/^[^:]*: //')
-          test "$root_cache" = "private, no-store"
-          test "$root_csp" = "$header"
+          if [ "$root_cache" != "private, no-store" ] || [ "$root_csp" != "$header" ]; then
+            cat root.hdr
+            echo "::error::/ does not carry the page's headers: Cache-Control '$root_cache'"
+            exit 1
+          fi
           echo "- ✅ / carries the page's Cache-Control and CSP (K5)"
 
       # §6 in the packed shape: the guard's identity comparison sees a

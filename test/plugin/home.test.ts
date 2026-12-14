@@ -67,7 +67,7 @@ function configure(
   let integration: Integration | undefined;
   const setup = (plugin.hooks as unknown as Record<string, (value: unknown) => void>)['config:setup'];
   setup({
-    addIntegration: (value) => {
+    addIntegration: (value: unknown) => {
       integration = value as Integration;
     },
     config: { prerender: false },
@@ -191,7 +191,7 @@ describe('the resolved routes: exactly one answers `/`, and it is the one `home`
   });
 });
 
-describe('the option (§6): `home` is `'docs'` or `'site'`', () => {
+describe("the option (§6): `home` is 'docs' or 'site'", () => {
   it('refuses any other value at call time, naming it and the two accepted ones', () => {
     expect(() => strata({ home: 'x' as unknown as 'docs' })).toThrow(/"x".*'docs' or 'site'/);
   });

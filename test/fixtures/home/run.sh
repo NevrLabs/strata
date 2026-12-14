@@ -21,6 +21,7 @@ case "$shape" in
   root)
     base="$repo/.wrangler/home"
     plugin="$repo/src/plugin/index.js"
+    bin="$repo/node_modules/.bin/astro"
     ;;
   packed)
     if [ -z "${SCRATCH:-}" ]; then
@@ -29,6 +30,7 @@ case "$shape" in
     fi
     base="$SCRATCH/home"
     plugin="@nevrlabs/strata"
+    bin="$SCRATCH/node_modules/.bin/astro"
     echo "- packed install: $(readlink -f "$SCRATCH/node_modules/@nevrlabs/strata" 2>/dev/null || echo unresolved)"
     ;;
   *)
@@ -66,7 +68,7 @@ check() {
   local id="$mode${flags:+,$flags}"
   local out status
   assemble "$dir" "$flags" $pages
-  out=$(cd "$dir" && STRATA_HOME_CASE="$id" STRATA_HOME_PLUGIN="$plugin" pnpm exec astro build 2>&1)
+  out=$(cd "$dir" && STRATA_HOME_CASE="$id" STRATA_HOME_PLUGIN="$plugin" "$bin" build 2>&1)
   status=$?
   total=$((total + 1))
   if [ "$expect" = ok ]; then
