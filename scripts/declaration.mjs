@@ -98,6 +98,9 @@ export function declarationDrift(generated, committed) {
   const want = generated.split('\n');
   const have = haveBytes.toString('utf8').split('\n');
   const differ = want.findIndex((line, index) => line !== have[index]);
+  if (differ === -1 && have.length <= want.length) {
+    return 'the bytes differ where the decoded text does not (an invalid or replaced UTF-8 sequence)';
+  }
   const at = differ === -1 ? want.length : differ;
   return `first difference at line ${at + 1}:\n- ${have[at] ?? '(end of file)'}\n+ ${want[at] ?? '(end of file)'}`;
 }
