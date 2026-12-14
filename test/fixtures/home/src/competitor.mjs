@@ -4,7 +4,7 @@ export default function competitor() {
   return {
     name: 'competitor',
     hooks: {
-      'astro:config:setup'({ injectRoute }: { injectRoute: (route: { entrypoint: string; pattern: string }) => void }) {
+      'astro:config:setup'({ injectRoute }) {
         injectRoute({ pattern: '/', entrypoint: new URL('./competitor-endpoint.ts', import.meta.url).pathname });
       },
     },

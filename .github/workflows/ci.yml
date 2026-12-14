@@ -258,6 +258,12 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      # §6's identity comparison is by real path, and a packed install reaches
+      # the plugin through pnpm's symlink. workerd's file system cannot resolve
+      # symlinks, so this half of the proof runs in Node.
+      - name: File identity, not a path string
+        run: node test/fixtures/home/identity.mjs
+
       # The ten cases of §6, each a real `astro build` in a throwaway directory
       # under .wrangler/home/. Full-repository checks only, as everywhere here.
       - name: The fixture builds refuse what §6 refuses

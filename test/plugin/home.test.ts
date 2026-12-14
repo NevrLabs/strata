@@ -160,22 +160,18 @@ describe('the resolved routes: exactly one answers `/`, and it is the one `home`
     expect(under('site', landing({ entrypoint: 'src/pages/index.ts' }))).toContain('src/pages/index.ts');
   });
 
-  it('compares real paths: a relative spelling and a symlinked root are the same file', () => {
+  it('accepts the same file spelled differently, and refuses a look-alike', () => {
     const { root, homeEndpoint, landingPage } = tree();
-    const linked = `${root}-link`;
-    fs.symlinkSync(root, linked);
 
-    // The root reached through a symlink, the entrypoint spelled relatively: one
-    // file, so the rule holds — a string comparison would see two different paths.
+    // A trailing slash on the root, a leading `./` and an inner `..`: one file.
     expect(
       homeProblem({
         home: 'docs',
         homeEndpoint,
-        root: linked,
-        routes: [home({ entrypoint: './src/plugin/routes/home.ts' })],
+        root: `${root}/`,
+        routes: [home({ entrypoint: './src/plugin/routes/../routes/home.ts' })],
       }),
     ).toBeNull();
-    expect(homeProblem({ home: 'site', homeEndpoint, root: linked, routes: [landing()] })).toBeNull();
 
     // A sibling that shares the last segment is not that file.
     fs.writeFileSync(`${root}/src/pages/other.astro`, '');
@@ -184,7 +180,7 @@ describe('the resolved routes: exactly one answers `/`, and it is the one `home`
       homeProblem({
         home: 'site',
         homeEndpoint,
-        root: linked,
+        root,
         routes: [landing({ entrypoint: 'src/pages/other.astro' })],
       }),
     ).toContain('src/pages/other.astro');
