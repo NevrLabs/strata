@@ -163,15 +163,16 @@ exit 1
 ' >"$cr/bin/rm" || exit 1
   chmod +x "$cr/bin/rm" || exit 1
   if [ -z "${STRATA_SELFTEST_NESTED:-}" ]; then
-    cr_out=$(STRATA_SELFTEST_NESTED=1 PATH="$cr/bin:$PATH" TMPDIR="$cr/not-a-dir" bash "$0" --selftest 2>/dev/null)
-    if [ -z "$cr_out" ]; then good 'no temporary directory stops the selftest before any control'; else bad 'a selftest without a temporary directory still runs its controls'; fi
+    cr_out=$(STRATA_SELFTEST_NESTED=1 PATH="$cr/bin:$PATH" TMPDIR="$cr/not-a-dir" bash "$0" --selftest 2>&1)
+    cr_status=$?
+    if [ "$cr_status" = 1 ] && [[ $cr_out != *"selftest: "* ]] && [[ $cr_out == *"cannot create the selftest's directory"* ]]; then good 'no temporary directory stops the selftest before any control, saying so'; else bad 'a selftest without a temporary directory does not stop cleanly and say so'; printf '%s\n' "$cr_out" | head -n 3; fi
   fi
   root=/r/case-8
   endpoint=${ENDPOINT//'{root}'/$root}
   none=${NONE//'{root}'/$root}
   # Astro's own warning when two files answer `/` (static, as its manifest prints it),
   # followed by an unrelated error: not Strata's refusal for case 5.
-  collision='The route "/" is defined in both "src/pages/index.astro" and "node_modules/@nevrlabs/strata/src/plugin/routes/home.ts" using static mode. A static route cannot be defined more than once.
+  collision='The route "/" is defined in both "src/pages/index.astro" and "node_modules/@nevrlabs/strata/src/plugin/routes/home.ts". A static route cannot be defined more than once.
 [ERROR] Could not resolve "../missing"'
   if refused "$collision" "$TWO" "$LANDING"; then bad 'a collision warning and an unrelated error pass case 5'; else good 'a collision warning and an unrelated error do not pass case 5'; fi
   if refused 'error building src/external-endpoint.ts' "$TWO" "$COMPETITOR"; then bad '"external" in a filename passes case 3'; else good '"external" in a filename does not pass case 3'; fi
@@ -188,7 +189,7 @@ exit 1
   # Each line whole: a longer destination, or the value and the accepted ones on
   # separate lines, is not Strata's refusal.
   if refused "strata: a configured redirect answers \`/\` → /docs/other/; remove it from \`redirects\` (home: 'site' answers \`/\`)." "$CONFIGURED_SITE"; then bad 'a redirect to /docs/other/ passes cases 2 and 7'; else good 'a redirect to /docs/other/ does not pass cases 2 and 7'; fi
-  if refused "$CONFIGURED_SITE" "$CONFIGURED_SITE"; then good 'the configured-redirect line passes cases 2, 6 and 7'; else bad 'the configured-redirect line is refused'; fi
+  if refused "$CONFIGURED_SITE" "$CONFIGURED_SITE" && refused "$CONFIGURED_DOCS" "$CONFIGURED_DOCS"; then good 'the configured-redirect lines pass cases 2, 6 and 7'; else bad 'a configured-redirect line is refused'; fi
   if refused "${INVALID%;*}
 it must be 'docs' or 'site'" "$INVALID"; then bad 'the value and the accepted ones on separate lines pass case 10'; else good 'the value and the accepted ones on separate lines do not pass case 10'; fi
   if refused "$TWO
@@ -202,8 +203,8 @@ $pad" "$TWO" "$LANDING"; then good 'a long log with every line is credited'; els
   # An early failed copy is an assembly failure, reported and never run: the
   # fixture directory here has the page but none of the files copied before it.
   cr_out=$(here="$cr/here" base="$cr/base" PATH="$cr/bin:$PATH" check 99 'an early failed copy' site '' 'index.astro' fail "$CONFIGURED_SITE" 2>&1)
-  if printf '%s' "$cr_out" | grep -q 'the fixture could not be assembled'; then good 'an early failed copy is reported as an assembly failure'; else bad 'an early failed copy is not reported as an assembly failure'; printf '%s
-' "$cr_out" | head -n 3; fi
+  # The failure must be the copy's: the report carries `cp`'s own diagnostic.
+  if printf '%s' "$cr_out" | grep -q 'the fixture could not be assembled' && printf '%s' "$cr_out" | grep -q 'cannot stat'; then good 'an early failed copy is reported as an assembly failure that names the copy'; else bad 'an early failed copy is not reported as an assembly failure that names the copy'; printf '%s\n' "$cr_out" | head -n 3; fi
 
   [ "$self" = 0 ] || exit 1
   exit 0
