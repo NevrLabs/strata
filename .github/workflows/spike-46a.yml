@@ -141,7 +141,9 @@ jobs:
             sh /tmp/watch-node.sh "$watch" &
             watcher=$!
             start_ns=$(date +%s%N)
-            SPIKE_LABEL="$label" bun --preload /tmp/rss.mjs "$@" >"$log" 2>&1
+            timeout_secs=${SPIKE_TIMEOUT:-180}
+            SPIKE_LABEL="$label" timeout -k 5 "$timeout_secs" \
+              bun --preload /tmp/rss.mjs "$@" </dev/null >"$log" 2>&1
             rc=$?
             end_ns=$(date +%s%N)
             kill "$watcher" 2>/dev/null
@@ -205,14 +207,32 @@ jobs:
           du -sh dist 2>/dev/null || true
           grep -E 'SPIKE_MEASURE|Maximum resident set size|Elapsed \(wall clock\)' /tmp/repo-build.log 2>/dev/null || true
 
-      - name: Wrangler under Bun — version and types, no deploy, no credentials
+      - name: Wrangler version under Bun — launcher (bin/wrangler.js)
         continue-on-error: true
+        timeout-minutes: 4
         run: |
           . /tmp/nonode.env
           . /tmp/spike.sh
           echo "node: $(command -v node || echo no-node)"
-          run_measured wrangler-version-repo ./node_modules/wrangler/bin/wrangler.js --version
-          run_measured wrangler-types-repo ./node_modules/wrangler/bin/wrangler.js types
+          SPIKE_TIMEOUT=60 run_measured wrangler-version-repo ./node_modules/wrangler/bin/wrangler.js --version
+
+      - name: Wrangler version under Bun — direct CLI (diagnostic, bypasses launcher)
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          . /tmp/nonode.env
+          . /tmp/spike.sh
+          echo "node: $(command -v node || echo no-node)"
+          SPIKE_TIMEOUT=60 run_measured wrangler-version-repo-direct ./node_modules/wrangler/wrangler-dist/cli.js --version
+
+      - name: Wrangler types under Bun — `pnpm types` equivalent, no deploy, no credentials
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          . /tmp/nonode.env
+          . /tmp/spike.sh
+          echo "node: $(command -v node || echo no-node)"
+          SPIKE_TIMEOUT=120 run_measured wrangler-types-repo ./node_modules/wrangler/bin/wrangler.js types
 
       - name: Wrangler types output
         if: always()
@@ -285,15 +305,25 @@ jobs:
           du -sh dist 2>/dev/null || true
           grep -E 'SPIKE_MEASURE|Maximum resident set size|Elapsed \(wall clock\)' /tmp/consumer-build.log 2>/dev/null || true
 
-      - name: Consumer wrangler under Bun — version and types, no deploy
+      - name: Consumer wrangler version under Bun — launcher, no deploy
         continue-on-error: true
+        timeout-minutes: 4
         run: |
           . /tmp/nonode.env
           . /tmp/spike.sh
           cd "$SCRATCH"
           echo "node: $(command -v node || echo no-node)"
-          run_measured wrangler-version-consumer ./node_modules/wrangler/bin/wrangler.js --version
-          run_measured wrangler-types-consumer ./node_modules/wrangler/bin/wrangler.js types
+          SPIKE_TIMEOUT=60 run_measured wrangler-version-consumer ./node_modules/wrangler/bin/wrangler.js --version
+
+      - name: Consumer wrangler types under Bun — no deploy, no credentials
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          . /tmp/nonode.env
+          . /tmp/spike.sh
+          cd "$SCRATCH"
+          echo "node: $(command -v node || echo no-node)"
+          SPIKE_TIMEOUT=120 run_measured wrangler-types-consumer ./node_modules/wrangler/bin/wrangler.js types
 
       - name: Consumer wrangler types output
         if: always()
