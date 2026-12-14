@@ -51,7 +51,10 @@ const redirectAtRoot = (redirects, home) => {
  * @param {StrataOptions} [options]
  * @returns {import('@astrojs/starlight/types').StarlightPlugin}
  */
-export function strata({ levels = DEFAULT_LEVELS, home = 'docs' } = {}) {
+export function strata(options = {}) {
+  // Destructured here rather than in the signature: the declaration the
+  // compiler emits for this file is `strata(options?: StrataOptions)` (§2.8).
+  const { levels = DEFAULT_LEVELS, home = 'docs' } = options;
   if (levels.length < 1 || levels.length > 9) {
     throw new Error('strata: `levels` must have 1–9 labels');
   }

@@ -26,6 +26,7 @@
     "test": "vitest run",
     "lint": "eslint .",
     "guards": "node scripts/guards.mjs",
+    "declaration": "node scripts/declaration.mjs --write",
     "types": "wrangler types"
   },
   "dependencies": {
