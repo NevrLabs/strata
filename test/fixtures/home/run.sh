@@ -7,13 +7,14 @@
 # by an unrelated error) is not a pass. `--selftest` feeds the matcher such
 # outputs and requires it to refuse them.
 #
-#   run.sh root    the checkout is the install: cases assemble under
-#                  .wrangler/home/, and `strata` is the checkout's plugin
+#   run.sh root    the checkout is the install: cases assemble under a fresh
+#                  .wrangler/home.*/ of this run, and `strata` is the checkout's plugin
 #   run.sh packed  cases assemble inside the consumer job's scratch project
 #                  ($SCRATCH), and `strata` is the packed @nevrlabs/strata. The
 #                  runner prints where that resolved: file identity is the point.
 #
-# One shape per run; the two CI jobs together run all twenty cases.
+# One shape per run, in a directory of its own; the two CI jobs together run all
+# twenty cases.
 set -uo pipefail
 
 # What each refusal must carry: the whole line Strata prints for that case
@@ -53,7 +54,8 @@ case "$shape" in
   --selftest)
     ;;
   root)
-    base="$repo/.wrangler/home"
+    mkdir -p "$repo/.wrangler" || exit 1
+    base=$(mktemp -d "$repo/.wrangler/home.XXXXXX") || exit 1
     plugin="$repo/src/plugin/index.js"
     bin="$repo/node_modules/.bin/astro"
     ;;
@@ -62,7 +64,8 @@ case "$shape" in
       echo "SCRATCH is unset: the packed shape runs in the consumer job" >&2
       exit 1
     fi
-    base="$SCRATCH/home"
+    mkdir -p "$SCRATCH" || exit 1
+    base=$(mktemp -d "$SCRATCH/home.XXXXXX") || exit 1
     plugin="@nevrlabs/strata"
     bin="$SCRATCH/node_modules/.bin/astro"
     echo "- packed install: $(readlink -f "$SCRATCH/node_modules/@nevrlabs/strata" 2>/dev/null || echo unresolved)"
@@ -163,7 +166,7 @@ if [ "$shape" = --selftest ]; then
   # The nested selftest and the assembly control see an `rm` that refuses everything
   # but clearing case 99's one fresh directory, so a regression here can never remove
   # anything.
-  printf '#!/bin/sh\n[ "${1:-}" = -rf ] && [ "${2:-}" = "$CR_CASE99" ] && exit 0\necho "blocked rm: $*" >&2\nexit 1\n' >"$cr/bin/rm" || exit 1
+  printf '#!/bin/sh\n[ $# = 2 ] && [ "$1" = -rf ] && [ -n "${CR_CASE99:-}" ] && [ "$2" = "$CR_CASE99" ] && exit 0\necho "blocked rm: $*" >&2\nexit 1\n' >"$cr/bin/rm" || exit 1
   chmod +x "$cr/bin/rm" || exit 1
   # The shim lets exactly one call through — `-rf <case 99's directory>` — and
   # nothing more; it never deletes, so these calls are safe to make.
