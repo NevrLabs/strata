@@ -137,50 +137,68 @@ check() {
 }
 
 if [ "$shape" = --selftest ]; then
-  # The proofs' own proof: outputs the matcher must refuse and the lines it must
-  # accept, and an assembly failure that must be reported before Astro runs.
+  # The proofs' own proof: outputs the matcher must refuse, the lines it must
+  # accept, an assembly failure that must be reported before Astro runs, and a
+  # stop when this block's own setup cannot build its directory.
   self=0
   bad() { echo "- ❌ selftest: $1"; self=1; }
   good() { echo "- ✅ selftest: $1"; }
-  # The matcher's own proof: outputs it must refuse, and the real lines it must accept.
-  self=0
-  bad() { echo "- ❌ selftest: $1"; self=1; }
-  good() { echo "- ✅ selftest: $1"; }
-  collision='The route "/" is defined in both "src/pages/index.astro" and "node_modules/@nevrlabs/strata/src/plugin/routes/home.ts" using SSR mode. A dynamic SSR route cannot be defined more than once.
+  root=/r/case-8
+  endpoint=${ENDPOINT//'{root}'/$root}
+  none=${NONE//'{root}'/$root}
+  # Astro's own warning when two files answer `/` (static, as its manifest prints it),
+  # followed by an unrelated error: not Strata's refusal for case 5.
+  collision='The route "/" is defined in both "src/pages/index.astro" and "node_modules/@nevrlabs/strata/src/plugin/routes/home.ts" using static mode. A static route cannot be defined more than once.
 [ERROR] Could not resolve "../missing"'
   if refused "$collision" "$TWO" "$LANDING"; then bad 'a collision warning and an unrelated error pass case 5'; else good 'a collision warning and an unrelated error do not pass case 5'; fi
   if refused 'error building src/external-endpoint.ts' "$TWO" "$COMPETITOR"; then bad '"external" in a filename passes case 3'; else good '"external" in a filename does not pass case 3'; fi
-  if refused 'Endpoint "/docs/[...slug]" failed to compile' "$ENDPOINT" "$NOT_LANDING"; then bad '"endpoint" in a diagnostic passes case 8'; else good '"endpoint" in a diagnostic does not pass case 8'; fi
+  if refused 'endpoint "/docs/[...slug]" failed to compile' "$ENDPOINT" "$NOT_LANDING"; then bad '"endpoint" in a diagnostic passes case 8'; else good '"endpoint" in a diagnostic does not pass case 8'; fi
   if refused 'Error: "x" is not a valid specifier' "$INVALID" "$VALUES"; then bad 'a bare "x" passes case 10'; else good 'a bare "x" does not pass case 10'; fi
-  # Every line is required: the first without the second is not Strata's refusal for that case.
-  if refused "$TWO:
-  - project page src/pages/index.astro
-  - external endpoint node_modules/other/index.ts" "$TWO" "$COMPETITOR"; then bad 'the heading without this competitor passes case 3'; else good 'the heading without this competitor does not pass case 3'; fi
-  if refused "strata: $ENDPOINT, not by external endpoint src/other.ts" "$ENDPOINT" "$NOT_LANDING"; then bad 'the wrong-owner line without the expected owner passes case 8'; else good 'the wrong-owner line without the expected owner does not pass case 8'; fi
-  if refused "$INVALID" "$INVALID" "$VALUES"; then bad 'the value without the accepted ones passes case 10'; else good 'the value without the accepted ones does not pass case 10'; fi
-  if refused "strata: a $CONFIGURED; remove it from \`redirects\` (home: 'site' answers \`/\`)." "$CONFIGURED"; then good 'the configured-redirect line passes cases 2, 6, 7'; else bad 'the configured-redirect line is refused'; fi
-  if refused "$TWO:
-  - project page src/pages/index.astro
-  - $COMPETITOR" "$TWO" "$COMPETITOR"; then good 'the two-routes message passes case 3'; else bad 'the two-routes message is refused'; fi
-  if refused "$TWO:
-  - project page src/pages/index.astro
-  - external endpoint node_modules/@nevrlabs/strata/src/plugin/routes/home.ts" "$TWO" "$LANDING"; then good 'the two-routes message passes case 5'; else bad 'the two-routes message is refused'; fi
+  # Every line is required: the heading without a row is not Strata's refusal.
+  if refused "$TWO
+  - project page src/pages/index.astro" "$TWO" "$COMPETITOR"; then bad 'the heading without this competitor passes case 3'; else good 'the heading without this competitor does not pass case 3'; fi
+  if refused "$TWO" "$TWO" "$LANDING"; then bad 'the heading without the landing passes case 5'; else good 'the heading without the landing does not pass case 5'; fi
+  if refused "strata: \`/\` is answered by project endpoint src/pages/index.ts, not by external endpoint src/other.ts — home: 'site' wants one project page, $root/src/pages/index.astro." "$ENDPOINT" "$NOT_LANDING"; then bad 'the wrong-owner line passes case 8'; else good 'the wrong-owner line does not pass case 8'; fi
   if refused "strata: $ENDPOINT, $NOT_LANDING /site/src/pages/index.astro — home: 'site' wants one project page, /site/src/pages/index.astro." "$ENDPOINT" "$NOT_LANDING"; then good 'the wrong-owner line passes case 8'; else bad 'the wrong-owner line is refused'; fi
-  if refused "$NONE; home: 'site' wants one project page, /site/src/pages/index.astro." "$NONE"; then good 'the no-route line passes case 9'; else bad 'the no-route line is refused'; fi
-  if refused "strata: \`home\` is \"x\"; $VALUES" "$INVALID" "$VALUES"; then good 'the invalid-value line passes case 10'; else bad 'the invalid-value line is refused'; fi
+  if refused "strata: $NONE; home: 'site' wants one project page, /site/src/pages/index.astro." "$NONE"; then good 'the no-route line passes case 9'; else bad 'the no-route line is refused'; fi
+  if refused "strata: $INVALID; $VALUES" "$INVALID" "$VALUES"; then good 'the invalid-value line passes case 10'; else bad 'the invalid-value line is refused'; fi
+  # Each line whole: a longer destination, or the value and the accepted ones on
+  # separate lines, is not Strata's refusal.
+  if refused "strata: a configured redirect answers \`/\` → /docs/other/; remove it from \`redirects\` (home: 'site' answers \`/\`)." "$CONFIGURED"; then bad 'a redirect to /docs/other/ passes cases 2 and 7'; else good 'a redirect to /docs/other/ does not pass cases 2 and 7'; fi
+  if refused "strata: $CONFIGURED; remove it from \`redirects\` (home: 'site' answers \`/\`)." "$CONFIGURED"; then good 'the configured-redirect line passes cases 2, 6 and 7'; else bad 'the configured-redirect line is refused'; fi
+  if refused "${INVALID}
+it must be 'docs' or 'site'" "$INVALID" "$VALUES"; then bad 'the value and the accepted ones on separate lines pass case 10'; else good 'the value and the accepted ones on separate lines do not pass case 10'; fi
+  if refused "$TWO
+  - project page src/pages/index.astro
+  - external endpoint src/competitor-endpoint.ts" "$TWO" "$COMPETITOR"; then good 'the two-routes message passes case 3'; else bad 'the two-routes message is refused'; fi
+  # A long log is no excuse: the lines are there, so the refusal counts.
+  pad=$(head -c 1048576 /dev/zero | tr '\0' x)
+  if refused "$TWO
+$LANDING
+$pad" "$TWO" "$LANDING"; then good 'a long log with every line is credited'; else bad 'a long log with every line is not credited'; fi
   # An early failed copy is an assembly failure, reported and never run: the
   # fixture directory here has the page but none of the files copied before it.
+  cr_tmp=$(mktemp -d)
+  mkdir -p "$cr_tmp/bin"
+  : >"$cr_tmp/not-a-dir"
+  printf '#!/bin/sh\necho "blocked rm: $*" >&2\nexit 1\n' >"$cr_tmp/bin/rm"
+  chmod +x "$cr_tmp/bin/rm"
+  if [ -z "${STRATA_SELFTEST_NESTED:-}" ]; then
+    cr_out=$(STRATA_SELFTEST_NESTED=1 PATH="$cr_tmp/bin:$PATH" TMPDIR="$cr_tmp/not-a-dir" bash "$0" --selftest 2>/dev/null)
+    if [ -z "$cr_out" ]; then good 'no temporary directory stops the selftest before any control'; else bad 'a selftest without a temporary directory still runs its controls'; fi
+  fi
   cr_here=$here
   cr_base=${base:-}
   here=$(mktemp -d)
   mkdir -p "$here/cases"
   : >"$here/cases/index.astro"
   base=$(mktemp -d)
-  cr_out=$(check 99 'an early failed copy' site '' 'index.astro' fail "$CONFIGURED" 2>&1)
-  rm -rf "$here" "$base"
+  cr_out=$(here="$here" base="$base" PATH="$cr_tmp/bin:$PATH" check 99 'an early failed copy' site '' 'index.astro' fail "$CONFIGURED" 2>&1)
+  rm -rf "$here" "$base" "$cr_tmp"
   here=$cr_here
   base=$cr_base
   if printf '%s' "$cr_out" | grep -q 'the fixture could not be assembled'; then good 'an early failed copy is reported as an assembly failure'; else bad 'an early failed copy is not reported as an assembly failure'; printf '%s\n' "$cr_out" | head -n 3; fi
+
   [ "$self" = 0 ] || exit 1
   exit 0
 fi
