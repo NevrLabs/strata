@@ -12,7 +12,7 @@ export type StrataOptions = {
     /**
      * Ordered classification labels; the first is public. 1–9 entries.
      */
-  levels?: string[] | undefined;
+    levels?: string[] | undefined;
     /**
      * What answers `/` (§6): `'docs'` injects the plugin's redirect to `/docs/`; `'site'` leaves it to the site's `src/pages/index.astro`. Default `'docs'`.
      */
