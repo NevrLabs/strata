@@ -102,7 +102,12 @@ check() {
   local dir="$base/case-$n"
   local id="$mode${flags:+,$flags}"
   local out status
-  if ! assemble "$dir" "$flags" $pages; then
+  # A plain command, not `if ! assemble`: in an `if` condition bash ignores
+  # `errexit` for everything the function runs, its inner `set -e` included, so
+  # an early failed copy followed by a good one would return zero.
+  assemble "$dir" "$flags" $pages
+  assembled=$?
+  if [ "$assembled" != 0 ]; then
     fail=$((fail + 1))
     total=$((total + 1))
     echo "- ❌ case $n — $what ($id): the fixture could not be assembled"
