@@ -42,42 +42,14 @@ refused() {
 # Without colour, so a wrapped or tinted line still matches.
 plain() { sed -E 's/\x1b\[[0-9;]*m//g'; }
 
-if [ "${1:-}" = --selftest ]; then
-  # The matcher's own proof: outputs it must refuse, and the real lines it must accept.
-  self=0
-  bad() { echo "- ❌ selftest: $1"; self=1; }
-  good() { echo "- ✅ selftest: $1"; }
-  collision='The route "/" is defined in both "src/pages/index.astro" and "node_modules/@nevrlabs/strata/src/plugin/routes/home.ts" using SSR mode. A dynamic SSR route cannot be defined more than once.
-[ERROR] Could not resolve "../missing"'
-  if refused "$collision" "$TWO" "$LANDING"; then bad 'a collision warning and an unrelated error pass case 5'; else good 'a collision warning and an unrelated error do not pass case 5'; fi
-  if refused 'error building src/external-endpoint.ts' "$TWO" "$COMPETITOR"; then bad '"external" in a filename passes case 3'; else good '"external" in a filename does not pass case 3'; fi
-  if refused 'Endpoint "/docs/[...slug]" failed to compile' "$ENDPOINT" "$NOT_LANDING"; then bad '"endpoint" in a diagnostic passes case 8'; else good '"endpoint" in a diagnostic does not pass case 8'; fi
-  if refused 'Error: "x" is not a valid specifier' "$INVALID" "$VALUES"; then bad 'a bare "x" passes case 10'; else good 'a bare "x" does not pass case 10'; fi
-  # Every line is required: the first without the second is not Strata's refusal for that case.
-  if refused "$TWO:
-  - project page src/pages/index.astro
-  - external endpoint node_modules/other/index.ts" "$TWO" "$COMPETITOR"; then bad 'the heading without this competitor passes case 3'; else good 'the heading without this competitor does not pass case 3'; fi
-  if refused "strata: $ENDPOINT, not by external endpoint src/other.ts" "$ENDPOINT" "$NOT_LANDING"; then bad 'the wrong-owner line without the expected owner passes case 8'; else good 'the wrong-owner line without the expected owner does not pass case 8'; fi
-  if refused "$INVALID" "$INVALID" "$VALUES"; then bad 'the value without the accepted ones passes case 10'; else good 'the value without the accepted ones does not pass case 10'; fi
-  if refused "strata: a $CONFIGURED; remove it from \`redirects\` (home: 'site' answers \`/\`)." "$CONFIGURED"; then good 'the configured-redirect line passes cases 2, 6, 7'; else bad 'the configured-redirect line is refused'; fi
-  if refused "$TWO:
-  - project page src/pages/index.astro
-  - $COMPETITOR" "$TWO" "$COMPETITOR"; then good 'the two-routes message passes case 3'; else bad 'the two-routes message is refused'; fi
-  if refused "$TWO:
-  - project page src/pages/index.astro
-  - external endpoint node_modules/@nevrlabs/strata/src/plugin/routes/home.ts" "$TWO" "$LANDING"; then good 'the two-routes message passes case 5'; else bad 'the two-routes message is refused'; fi
-  if refused "strata: $ENDPOINT, $NOT_LANDING /site/src/pages/index.astro — home: 'site' wants one project page, /site/src/pages/index.astro." "$ENDPOINT" "$NOT_LANDING"; then good 'the wrong-owner line passes case 8'; else bad 'the wrong-owner line is refused'; fi
-  if refused "$NONE; home: 'site' wants one project page, /site/src/pages/index.astro." "$NONE"; then good 'the no-route line passes case 9'; else bad 'the no-route line is refused'; fi
-  if refused "strata: \`home\` is \"x\"; $VALUES" "$INVALID" "$VALUES"; then good 'the invalid-value line passes case 10'; else bad 'the invalid-value line is refused'; fi
-  [ "$self" = 0 ] || exit 1
-  exit 0
-fi
 
 shape=${1:-root}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 
 case "$shape" in
+  --selftest)
+    ;;
   root)
     base="$repo/.wrangler/home"
     plugin="$repo/src/plugin/index.js"
@@ -158,6 +130,55 @@ check() {
     printf '%s\n' "$out" | tail -n 20
   fi
 }
+
+if [ "$shape" = --selftest ]; then
+  # The proofs' own proof: outputs the matcher must refuse and the lines it must
+  # accept, and an assembly failure that must be reported before Astro runs.
+  self=0
+  bad() { echo "- ❌ selftest: $1"; self=1; }
+  good() { echo "- ✅ selftest: $1"; }
+  # The matcher's own proof: outputs it must refuse, and the real lines it must accept.
+  self=0
+  bad() { echo "- ❌ selftest: $1"; self=1; }
+  good() { echo "- ✅ selftest: $1"; }
+  collision='The route "/" is defined in both "src/pages/index.astro" and "node_modules/@nevrlabs/strata/src/plugin/routes/home.ts" using SSR mode. A dynamic SSR route cannot be defined more than once.
+[ERROR] Could not resolve "../missing"'
+  if refused "$collision" "$TWO" "$LANDING"; then bad 'a collision warning and an unrelated error pass case 5'; else good 'a collision warning and an unrelated error do not pass case 5'; fi
+  if refused 'error building src/external-endpoint.ts' "$TWO" "$COMPETITOR"; then bad '"external" in a filename passes case 3'; else good '"external" in a filename does not pass case 3'; fi
+  if refused 'Endpoint "/docs/[...slug]" failed to compile' "$ENDPOINT" "$NOT_LANDING"; then bad '"endpoint" in a diagnostic passes case 8'; else good '"endpoint" in a diagnostic does not pass case 8'; fi
+  if refused 'Error: "x" is not a valid specifier' "$INVALID" "$VALUES"; then bad 'a bare "x" passes case 10'; else good 'a bare "x" does not pass case 10'; fi
+  # Every line is required: the first without the second is not Strata's refusal for that case.
+  if refused "$TWO:
+  - project page src/pages/index.astro
+  - external endpoint node_modules/other/index.ts" "$TWO" "$COMPETITOR"; then bad 'the heading without this competitor passes case 3'; else good 'the heading without this competitor does not pass case 3'; fi
+  if refused "strata: $ENDPOINT, not by external endpoint src/other.ts" "$ENDPOINT" "$NOT_LANDING"; then bad 'the wrong-owner line without the expected owner passes case 8'; else good 'the wrong-owner line without the expected owner does not pass case 8'; fi
+  if refused "$INVALID" "$INVALID" "$VALUES"; then bad 'the value without the accepted ones passes case 10'; else good 'the value without the accepted ones does not pass case 10'; fi
+  if refused "strata: a $CONFIGURED; remove it from \`redirects\` (home: 'site' answers \`/\`)." "$CONFIGURED"; then good 'the configured-redirect line passes cases 2, 6, 7'; else bad 'the configured-redirect line is refused'; fi
+  if refused "$TWO:
+  - project page src/pages/index.astro
+  - $COMPETITOR" "$TWO" "$COMPETITOR"; then good 'the two-routes message passes case 3'; else bad 'the two-routes message is refused'; fi
+  if refused "$TWO:
+  - project page src/pages/index.astro
+  - external endpoint node_modules/@nevrlabs/strata/src/plugin/routes/home.ts" "$TWO" "$LANDING"; then good 'the two-routes message passes case 5'; else bad 'the two-routes message is refused'; fi
+  if refused "strata: $ENDPOINT, $NOT_LANDING /site/src/pages/index.astro — home: 'site' wants one project page, /site/src/pages/index.astro." "$ENDPOINT" "$NOT_LANDING"; then good 'the wrong-owner line passes case 8'; else bad 'the wrong-owner line is refused'; fi
+  if refused "$NONE; home: 'site' wants one project page, /site/src/pages/index.astro." "$NONE"; then good 'the no-route line passes case 9'; else bad 'the no-route line is refused'; fi
+  if refused "strata: \`home\` is \"x\"; $VALUES" "$INVALID" "$VALUES"; then good 'the invalid-value line passes case 10'; else bad 'the invalid-value line is refused'; fi
+  # An early failed copy is an assembly failure, reported and never run: the
+  # fixture directory here has the page but none of the files copied before it.
+  cr_here=$here
+  cr_base=${base:-}
+  here=$(mktemp -d)
+  mkdir -p "$here/cases"
+  : >"$here/cases/index.astro"
+  base=$(mktemp -d)
+  cr_out=$(check 99 'an early failed copy' site '' 'index.astro' fail "$CONFIGURED" 2>&1)
+  rm -rf "$here" "$base"
+  here=$cr_here
+  base=$cr_base
+  if printf '%s' "$cr_out" | grep -q 'the fixture could not be assembled'; then good 'an early failed copy is reported as an assembly failure'; else bad 'an early failed copy is not reported as an assembly failure'; printf '%s\n' "$cr_out" | head -n 3; fi
+  [ "$self" = 0 ] || exit 1
+  exit 0
+fi
 
 # The ten cases of §6, each in both shapes.
 check 1 'the landing page alone'           site ''           'index.astro' ok
