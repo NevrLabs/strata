@@ -107,21 +107,26 @@ check() {
   # A plain command, not `if ! assemble`: in an `if` condition bash ignores
   # `errexit` for everything the function runs, its inner `set -e` included, so
   # an early failed copy followed by a good one would return zero.
-  assemble "$dir" "$flags" $pages
+  assembled_out=$(assemble "$dir" "$flags" $pages 2>&1)
   assembled=$?
   if [ "$assembled" != 0 ]; then
     fail=$((fail + 1))
     total=$((total + 1))
-    echo "- ❌ case $n — $what ($id): the fixture could not be assembled"
+    echo "- ❌ case $n — $what ($id): the fixture could not be assembled — $(printf '%s\n' "$assembled_out" | tail -n 1)"
     return
   fi
   out=$(cd "$dir" && STRATA_HOME_CASE="$id" STRATA_HOME_PLUGIN="$plugin" "$bin" build 2>&1)
   status=$?
   out=$(printf '%s' "$out" | plain)
   total=$((total + 1))
+  # `{root}` in a named line is the case's own directory as Astro reports it: the
+  # physical path (its cwd, symlinks resolved), with the replacement quoted so a
+  # path containing `&` is not rewritten.
+  local dir_phys
+  dir_phys=$(cd "$dir" && pwd -P)
   local -a lines=()
   local text
-  for text in "$@"; do lines+=("${text//'{root}'/$dir}"); done
+  for text in "$@"; do lines+=("${text//'{root}'/"$dir_phys"}"); done
   if [ "$expect" = ok ]; then
     if [ "$status" = 0 ]; then
       pass=$((pass + 1))
@@ -150,17 +155,15 @@ if [ "$shape" = --selftest ]; then
   good() { echo "- ✅ selftest: $1"; }
   # One checked temporary parent for the controls below; nothing outside it is
   # removed, and a selftest that cannot create it stops here, before any control.
-  cr=$(mktemp -d) || exit 1
+  cr=$(mktemp -d) || { echo "cannot create the selftest's directory" >&2; exit 1; }
   trap 'rm -rf "$cr"' EXIT
   mkdir -p "$cr/here/cases" "$cr/base" "$cr/bin" || exit 1
   : >"$cr/not-a-dir" || exit 1
   : >"$cr/here/cases/index.astro" || exit 1
-  # The nested selftest and the assembly control see an `rm` that refuses, so a
-  # regression here can never remove anything.
-  printf '#!/bin/sh
-echo "blocked rm: $*" >&2
-exit 1
-' >"$cr/bin/rm" || exit 1
+  # The nested selftest and the assembly control see an `rm` that refuses everything
+  # but clearing case 99's one fresh directory, so a regression here can never remove
+  # anything.
+  printf '#!/bin/sh\n[ "${1:-}" = -rf ] && [ "${2:-}" = "$CR_CASE99" ] && exit 0\necho "blocked rm: $*" >&2\nexit 1\n' >"$cr/bin/rm" || exit 1
   chmod +x "$cr/bin/rm" || exit 1
   if [ -z "${STRATA_SELFTEST_NESTED:-}" ]; then
     cr_out=$(STRATA_SELFTEST_NESTED=1 PATH="$cr/bin:$PATH" TMPDIR="$cr/not-a-dir" bash "$0" --selftest 2>&1)
@@ -202,7 +205,7 @@ $LANDING
 $pad" "$TWO" "$LANDING"; then good 'a long log with every line is credited'; else bad 'a long log with every line is not credited'; fi
   # An early failed copy is an assembly failure, reported and never run: the
   # fixture directory here has the page but none of the files copied before it.
-  cr_out=$(here="$cr/here" base="$cr/base" PATH="$cr/bin:$PATH" check 99 'an early failed copy' site '' 'index.astro' fail "$CONFIGURED_SITE" 2>&1)
+  cr_out=$(CR_CASE99="$cr/base/case-99" here="$cr/here" base="$cr/base" PATH="$cr/bin:$PATH" check 99 'an early failed copy' site '' 'index.astro' fail "$CONFIGURED_SITE" 2>&1)
   # The failure must be the copy's: the report carries `cp`'s own diagnostic.
   if printf '%s' "$cr_out" | grep -q 'the fixture could not be assembled' && printf '%s' "$cr_out" | grep -q 'cannot stat'; then good 'an early failed copy is reported as an assembly failure that names the copy'; else bad 'an early failed copy is not reported as an assembly failure that names the copy'; printf '%s\n' "$cr_out" | head -n 3; fi
 
