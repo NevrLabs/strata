@@ -9,6 +9,7 @@ type PluginModule = { name: string; load: (id: string) => string | null };
 type Middleware = { entrypoint: string | URL; order: 'pre' | 'post' };
 type AstroSetup = (options: {
   addMiddleware: (middleware: Middleware) => void;
+  config: { redirects: Record<string, string>; root: URL };
   injectRoute: (route: unknown) => void;
   updateConfig: (update: { vite: { plugins: PluginModule[] } }) => void;
 }) => void;
@@ -36,6 +37,7 @@ function run(levels?: string[]): { source: string; middlewares: Middleware[] } {
   const middlewares: Middleware[] = [];
   (integration as Integration).hooks['astro:config:setup']({
     addMiddleware: (middleware) => middlewares.push(middleware),
+    config: { redirects: {}, root: new URL('file:///site/') },
     injectRoute: () => {},
     updateConfig: ({ vite }) => {
       source = vite.plugins.find((entry) => entry.name === 'strata-config')?.load('\0' + CONFIG_ID) ?? '';

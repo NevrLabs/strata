@@ -1,0 +1,7 @@
+{
+  // Nothing is deployed: this file exists so the Cloudflare adapter resolves a
+  // config in the case's own directory instead of the repository's.
+  "name": "strata-home-fixture",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"]
+}
