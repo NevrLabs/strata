@@ -29,11 +29,14 @@ NONE='strata: no route answers `/`'
 INVALID='strata: `home` is "x"'
 VALUES="it must be 'docs' or 'site'"
 
-# refused <log> <text>... — 0 when the build's output is Strata's refusal.
+# refused <log> <text>... — 0 when every line the case names is in the build's output.
 refused() {
   local log=$1
   shift
-  printf '%s' "$log" | grep -qF -- "$1"
+  local text
+  for text in "$@"; do
+    printf '%s' "$log" | grep -qF -- "$text" || return 1
+  done
 }
 
 # Without colour, so a wrapped or tinted line still matches.

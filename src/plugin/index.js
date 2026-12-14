@@ -55,7 +55,10 @@ export function strata({ levels = DEFAULT_LEVELS, home = 'docs' } = {}) {
     throw new Error('strata: `levels` must have 1–9 labels');
   }
   if (home !== 'docs' && home !== 'site') {
-    throw new Error(`strata: \`home\` is ${JSON.stringify(home)}; it must be 'docs' or 'site'`);
+    // `String` for anything but a string: `JSON.stringify` throws on a BigInt or a
+    // cycle and prints NaN as null, and a bad option must read as a config error.
+    const shown = typeof home === 'string' ? JSON.stringify(home) : String(home);
+    throw new Error(`strata: \`home\` is ${shown}; it must be 'docs' or 'site'`);
   }
 
   /** @type {import('@astrojs/starlight/types').StarlightPlugin} */

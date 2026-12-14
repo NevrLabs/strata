@@ -61,6 +61,8 @@ export function homeProblem({ home, routes, root, homeEndpoint }) {
   if (
     route.origin === expected.origin &&
     route.type === expected.type &&
+    // Two files that both do not exist are not the same file.
+    identity !== null &&
     identity === expectedIdentity
   ) {
     return null;
