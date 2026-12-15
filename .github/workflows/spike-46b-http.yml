@@ -150,9 +150,9 @@ jobs:
           echo "${line:-SPIKE_RESULT label=seed rc=1 no-seed-line}" | tee -a /tmp/probe-results.txt
           [ "$rc" = 0 ] && printf '%s' "${line:-}" | grep -q 'rc=0'
 
-      - name: Start the stub IdP and the Bun server
+      - name: Start the stub IdP and the Bun server, run the probes, SIGTERM
         run: |
-          set -euo pipefail
+          set +e
           . /tmp/nonode.env
           bun -e '
             Bun.serve({
@@ -171,14 +171,17 @@ jobs:
               },
             });
           ' > /tmp/idp.log 2>&1 &
-          echo "$!" > /tmp/idp.pid
+          idp=$!
 
-          export STRATA_DATA_DIR="$PWD/.spike-data"
-          STRATA_DATA_DIR="$STRATA_DATA_DIR" HOST=127.0.0.1 PORT=4599 \
+          STRATA_DATA_DIR="$PWD/.spike-data" HOST=127.0.0.1 PORT=4599 \
             OIDC_ISSUER=http://127.0.0.1:4600 OIDC_CLIENT_ID=spike-client OIDC_CLIENT_SECRET=spike-secret \
             OIDC_PROJECT_ID=spike-project SESSION_SECRET=spike-session-secret-0123456789abcdef \
             bun dist/server/entry.mjs > /tmp/server.log 2>&1 &
-          echo "$!" > /tmp/server.pid
+          pid=$!
+
+          # A file on disk that is not in the asset manifest: the entry must pass
+          # it to app.render, never serve it from disk.
+          printf 'spike-not-an-asset\n' > dist/client/not-in-manifest.txt
 
           code=000
           for _ in $(seq 1 200); do
@@ -188,30 +191,23 @@ jobs:
           done
           echo "server answered /docs/ with $code"
           cat /tmp/server.log
-          [ "$code" = 200 ]
+          probe_fail=0
+          if [ "$code" = 200 ]; then
+            asset=$(cd dist/client && find _astro -maxdepth 1 -type f | head -1)
+            echo "probe asset: /$asset"
+            BASE=http://127.0.0.1:4599 SPIKE_DATA_DIR="$PWD/.spike-data" OIDC_ISSUER=http://127.0.0.1:4600 \
+              ASSET="/$asset" bash test/bun/http-probes.sh > /tmp/probes.log 2>&1
+            probe_rc=$?
+            cat /tmp/probes.log
+            echo "SPIKE_RESULT label=probes-suite rc=$probe_rc" | tee -a /tmp/probe-results.txt
+            [ "$probe_rc" = 0 ] || probe_fail=1
+          else
+            echo "SPIKE_RESULT label=probes-suite rc=1 server_never_ready=$code" | tee -a /tmp/probe-results.txt
+            probe_fail=1
+          fi
 
-          # A file on disk that is not in the asset manifest: the entry must pass
-          # it to app.render, never serve it from disk.
-          printf 'spike-not-an-asset\n' > dist/client/not-in-manifest.txt
-
-      - name: HTTP parity probes
-        continue-on-error: true
-        run: |
-          set +e
-          . /tmp/nonode.env
-          asset=$(cd dist/client && find _astro -maxdepth 1 -type f | head -1)
-          echo "probe asset: /$asset"
-          BASE=http://127.0.0.1:4599 SPIKE_DATA_DIR="$PWD/.spike-data" OIDC_ISSUER=http://127.0.0.1:4600 \
-            ASSET="/$asset" bash test/bun/http-probes.sh > /tmp/probes.log 2>&1
-          rc=$?
-          cat /tmp/probes.log
-          echo "SPIKE_RESULT label=probes-suite rc=$rc" | tee -a /tmp/probe-results.txt
-
-      - name: SIGTERM shutdown after the probes
-        run: |
-          set +e
-          . /tmp/nonode.env
-          pid=$(cat /tmp/server.pid)
+          # SIGTERM on the listener: it must close and the process exit on its own
+          # (no forced exit in the entry, so a dangling handle would hang).
           kill -TERM "$pid"
           exited=no
           for _ in $(seq 1 100); do
@@ -219,11 +215,11 @@ jobs:
             sleep 0.05
           done
           if [ "$exited" = yes ]; then wait "$pid"; rc=$?; else kill -KILL "$pid"; rc=124; fi
-          kill "$(cat /tmp/idp.pid)" 2>/dev/null || true
-          tail -5 /tmp/server.log
+          kill "$idp" 2>/dev/null || true
+          tail -8 /tmp/server.log
           stopped=$(grep -c 'strata-bun: stopped' /tmp/server.log)
           echo "SPIKE_RESULT label=shutdown-after-probes rc=$([ "$rc" = 0 ] && [ "$stopped" = 1 ] && [ "$exited" = yes ] && echo 0 || echo 1) exit=$rc closed_within_5s=$exited stopped_line=$stopped" | tee -a /tmp/probe-results.txt
-          [ "$rc" = 0 ] && [ "$stopped" = 1 ]
+          [ "$rc" = 0 ] && [ "$stopped" = 1 ] && [ "$probe_fail" = 0 ]
 
       - name: Verdict
         if: always()

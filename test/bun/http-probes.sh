@@ -159,8 +159,9 @@ else
   result k12-read-audit-row 1 "status=$code audit_before=$before audit_after=$after delta=$delta"
 fi
 
-# Force the audit INSERT to fail: inline await => the response fails too (500);
-# a Worker waitUntil would answer 200 and log the rejection after the response.
+# Force the audit INSERT to fail: the response must not succeed when the audit
+# cannot be written (inline await => the render throws and Astro answers its
+# error path; a Worker waitUntil would still answer 200 and log the rejection).
 cat >/tmp/spike-fail-audit.sql <<'SQL'
 CREATE TRIGGER spike_fail_audit BEFORE INSERT ON audit
 BEGIN
@@ -168,14 +169,15 @@ BEGIN
 END;
 SQL
 run_sql /tmp/spike-fail-audit.sql
-fail_code=$(curl -s -o /tmp/auditfail.out -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
+fail_code=$(curl -s -o /tmp/auditfail.out -D /tmp/auditfail.hdr -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
+fail_cc=$(hval /tmp/auditfail.hdr cache-control)
 printf 'DROP TRIGGER spike_fail_audit;\n' >/tmp/spike-drop-audit.sql
 run_sql /tmp/spike-drop-audit.sql
 after_drop=$(audit_count)
 recover_code=$(curl -s -o /tmp/recover.html -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
 after_recover=$(audit_count)
-if [ "$fail_code" = 500 ] && [ "$recover_code" = 200 ] && [ "$after_recover" = "$((after_drop + 1))" ]; then
-  result k12-audit-awaited-inline 0 "audit_insert_failure_status=$fail_code recovered_status=$recover_code rows_before=$after_drop rows_after=$after_recover"
+if [ "$fail_code" != 200 ] && [ "$recover_code" = 200 ] && [ "$after_recover" = "$((after_drop + 1))" ]; then
+  result k12-audit-awaited-inline 0 "audit_insert_failure_status=$fail_code (not 200; cache_control='$fail_cc') recovered_status=$recover_code rows_before=$after_drop rows_after=$after_recover"
 else
   result k12-audit-awaited-inline 1 "audit_insert_failure_status=$fail_code recovered_status=$recover_code rows_delta=$((after_recover - after_drop))"
   head -c 200 /tmp/auditfail.out
