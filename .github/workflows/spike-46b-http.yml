@@ -1,0 +1,247 @@
+# Spike #46b-2 — Bun server parity: adapter, entry, bindings and HTTP probes.
+#
+# Evidence only: no deploy, no secrets, no GitHub comments. Builds the
+# repository's own site with STRATA_ADAPTER=bun, boots dist/server/entry.mjs
+# under Bun with a fresh data directory, seeds one level-2 and one level-4 page
+# through the real store, and compares the responses with the Cloudflare
+# Worker's smoke assertions. Runs in the pinned oven/bun image with Node shims
+# stripped from PATH.
+name: Spike 46b-2 — Bun server HTTP parity
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [lane/spike-46b-bun-http]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike-46b-http-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bun-http:
+    name: Bun adapter build, entry, HTTP parity in oven/bun
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      # Same pinned image as spike-46b.yml (Debian trixie, Bun 1.4.5).
+      image: oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
+      options: --user 0
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Image facts
+        run: |
+          set -u
+          uname -a
+          cat /etc/os-release | head -3
+          echo "bun: $(command -v bun) ($(bun --version 2>&1))"
+          echo "node: $(command -v node || echo no-node)"
+          bun -e 'console.log(JSON.stringify(process.versions, null, 2))'
+
+      - name: Image tools the spike needs (git, curl, diffutils)
+        run: |
+          set -euo pipefail
+          missing=""
+          for tool in git curl cmp diff; do command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"; done
+          if [ -n "$missing" ]; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git ca-certificates curl diffutils
+          fi
+          git --version
+          curl --version | head -1
+
+      - uses: actions/checkout@v4
+
+      - name: Strip Node shims from PATH (Bun-only run)
+        run: |
+          set -eu
+          echo "node before strip: $(command -v node || echo no-node)"
+          NEWPATH=$(printf '%s' "$PATH" | tr ':' '\n' \
+            | grep -v -e '^/usr/local/bun-node-fallback-bin$' -e '^/__e/node' \
+            | paste -sd:)
+          { printf 'export PATH='; printf '%q' "$NEWPATH"; printf '\n'; } > /tmp/nonode.env
+          . /tmp/nonode.env
+          echo "node after strip: $(command -v node || echo no-node)"
+          echo "bun: $(command -v bun) ($(bun --version))"
+          : > /tmp/probe-results.txt
+
+      - name: Frozen install with the spike bun.lock
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env
+          bun install --frozen-lockfile
+          ls -l bun.lock
+
+      - name: Build the repository site with STRATA_ADAPTER=bun
+        run: |
+          set -uo pipefail
+          . /tmp/nonode.env
+          start=$(date +%s%3N)
+          STRATA_ADAPTER=bun bun ./node_modules/astro/bin/astro.mjs build > /tmp/build.log 2>&1
+          rc=$?
+          end=$(date +%s%3N)
+          cat /tmp/build.log
+          exists=0
+          [ "$rc" = 0 ] && test -f dist/server/entry.mjs && exists=1
+          echo "SPIKE_RESULT label=bun-build rc=$([ "$rc" = 0 ] && [ "$exists" = 1 ] && echo 0 || echo 1) wall_ms=$((end - start)) entry_exists=$exists" | tee -a /tmp/probe-results.txt
+          ls -l dist/server/entry.mjs 2>/dev/null || echo "missing dist/server/entry.mjs"
+          ls dist/server | head -20
+          ls dist/client | head -20
+          [ "$rc" = 0 ] && [ "$exists" = 1 ]
+
+      - name: Fresh data directory — migrate on boot, startup time, RSS, SIGTERM
+        run: |
+          set +e
+          . /tmp/nonode.env
+          export STRATA_DATA_DIR="$PWD/.spike-data"
+          rm -rf "$STRATA_DATA_DIR"
+          start=$(date +%s%3N)
+          STRATA_DATA_DIR="$STRATA_DATA_DIR" HOST=127.0.0.1 PORT=4599 bun dist/server/entry.mjs > /tmp/boot1.log 2>&1 &
+          pid=$!
+          code=000
+          for _ in $(seq 1 200); do
+            code=$(curl -s -o /tmp/first.html -w '%{http_code}' http://127.0.0.1:4599/docs/ 2>/dev/null)
+            [ "$code" = 200 ] && break
+            sleep 0.05
+          done
+          ready=$(date +%s%3N)
+          rss=$(awk '/VmRSS/{print $2}' "/proc/$pid/status" 2>/dev/null)
+          fail=0
+          echo "SPIKE_RESULT label=fresh-boot rc=$([ "$code" = 200 ] && echo 0 || echo 1) startup_ms=$((ready - start)) rss_kib=${rss:-0} first_status=$code first_bytes=$(wc -c < /tmp/first.html)" | tee -a /tmp/probe-results.txt
+          [ "$code" = 200 ] || fail=1
+          DB_FILE="$STRATA_DATA_DIR/db.sqlite" bun -e '
+            import { Database } from "bun:sqlite";
+            const db = new Database(process.env.DB_FILE);
+            const ledger = db.query("SELECT count(*) AS n FROM strata_migrations").get().n;
+            const pages = db.query("SELECT count(*) AS n FROM pages").get().n;
+            const seed = db.query("SELECT path FROM pages WHERE id = 1").get()?.path;
+            const ok = ledger === 8 && pages === 1 && seed === "/";
+            console.log(`SPIKE_RESULT label=migrate-on-boot rc=${ok ? 0 : 1} ledger=${ledger} pages=${pages} seed_path=${seed}`);
+            db.close();
+          ' | tee -a /tmp/probe-results.txt
+          grep -q 'label=migrate-on-boot rc=0' /tmp/probe-results.txt || fail=1
+          kill -TERM "$pid"
+          exited=no
+          for _ in $(seq 1 100); do
+            kill -0 "$pid" 2>/dev/null || { exited=yes; break; }
+            sleep 0.05
+          done
+          if [ "$exited" = yes ]; then wait "$pid"; rc=$?; else kill -KILL "$pid"; rc=124; fi
+          cat /tmp/boot1.log
+          stopped=$(grep -c 'strata-bun: stopped' /tmp/boot1.log)
+          echo "SPIKE_RESULT label=shutdown-fresh rc=$([ "$rc" = 0 ] && [ "$stopped" = 1 ] && [ "$exited" = yes ] && echo 0 || echo 1) exit=$rc closed_within_5s=$exited stopped_line=$stopped" | tee -a /tmp/probe-results.txt
+          [ "$rc" = 0 ] && [ "$stopped" = 1 ] && [ "$exited" = yes ] || fail=1
+          exit "$fail"
+
+      - name: Seed a level-2 and level-4 page through the real store
+        run: |
+          set +e
+          . /tmp/nonode.env
+          export STRATA_DATA_DIR="$PWD/.spike-data"
+          bun test ./test/bun/http-seed.test.ts > /tmp/seed.log 2>&1
+          rc=$?
+          cat /tmp/seed.log
+          line=$(grep '^SPIKE_RESULT label=seed' /tmp/seed.log || true)
+          echo "${line:-SPIKE_RESULT label=seed rc=1 no-seed-line}" | tee -a /tmp/probe-results.txt
+          [ "$rc" = 0 ] && printf '%s' "${line:-}" | grep -q 'rc=0'
+
+      - name: Start the stub IdP and the Bun server
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env
+          bun -e '
+            Bun.serve({
+              hostname: "127.0.0.1",
+              port: 4600,
+              fetch(request) {
+                const { pathname } = new URL(request.url);
+                if (pathname === "/.well-known/openid-configuration") {
+                  return Response.json({
+                    authorization_endpoint: "http://127.0.0.1:4600/authorize",
+                    token_endpoint: "http://127.0.0.1:4600/token",
+                    jwks_uri: "http://127.0.0.1:4600/jwks",
+                  });
+                }
+                return new Response("not found", { status: 404 });
+              },
+            });
+          ' > /tmp/idp.log 2>&1 &
+          echo "$!" > /tmp/idp.pid
+
+          export STRATA_DATA_DIR="$PWD/.spike-data"
+          STRATA_DATA_DIR="$STRATA_DATA_DIR" HOST=127.0.0.1 PORT=4599 \
+            OIDC_ISSUER=http://127.0.0.1:4600 OIDC_CLIENT_ID=spike-client OIDC_CLIENT_SECRET=spike-secret \
+            OIDC_PROJECT_ID=spike-project SESSION_SECRET=spike-session-secret-0123456789abcdef \
+            bun dist/server/entry.mjs > /tmp/server.log 2>&1 &
+          echo "$!" > /tmp/server.pid
+
+          code=000
+          for _ in $(seq 1 200); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4599/docs/ 2>/dev/null || true)
+            [ "$code" = 200 ] && break
+            sleep 0.05
+          done
+          echo "server answered /docs/ with $code"
+          cat /tmp/server.log
+          [ "$code" = 200 ]
+
+          # A file on disk that is not in the asset manifest: the entry must pass
+          # it to app.render, never serve it from disk.
+          printf 'spike-not-an-asset\n' > dist/client/not-in-manifest.txt
+
+      - name: HTTP parity probes
+        continue-on-error: true
+        run: |
+          set +e
+          . /tmp/nonode.env
+          asset=$(cd dist/client && find _astro -maxdepth 1 -type f | head -1)
+          echo "probe asset: /$asset"
+          BASE=http://127.0.0.1:4599 SPIKE_DATA_DIR="$PWD/.spike-data" OIDC_ISSUER=http://127.0.0.1:4600 \
+            ASSET="/$asset" bash test/bun/http-probes.sh > /tmp/probes.log 2>&1
+          rc=$?
+          cat /tmp/probes.log
+          echo "SPIKE_RESULT label=probes-suite rc=$rc" | tee -a /tmp/probe-results.txt
+
+      - name: SIGTERM shutdown after the probes
+        run: |
+          set +e
+          . /tmp/nonode.env
+          pid=$(cat /tmp/server.pid)
+          kill -TERM "$pid"
+          exited=no
+          for _ in $(seq 1 100); do
+            kill -0 "$pid" 2>/dev/null || { exited=yes; break; }
+            sleep 0.05
+          done
+          if [ "$exited" = yes ]; then wait "$pid"; rc=$?; else kill -KILL "$pid"; rc=124; fi
+          kill "$(cat /tmp/idp.pid)" 2>/dev/null || true
+          tail -5 /tmp/server.log
+          stopped=$(grep -c 'strata-bun: stopped' /tmp/server.log)
+          echo "SPIKE_RESULT label=shutdown-after-probes rc=$([ "$rc" = 0 ] && [ "$stopped" = 1 ] && [ "$exited" = yes ] && echo 0 || echo 1) exit=$rc closed_within_5s=$exited stopped_line=$stopped" | tee -a /tmp/probe-results.txt
+          [ "$rc" = 0 ] && [ "$stopped" = 1 ]
+
+      - name: Verdict
+        if: always()
+        run: |
+          echo "=== all SPIKE_RESULT lines ==="
+          cat /tmp/probe-results.txt 2>/dev/null || echo "no results"
+          echo
+          echo "=== probe lines ==="
+          grep -h '^SPIKE_RESULT label=' /tmp/probes.log 2>/dev/null || true
+          echo
+          echo "=== server log ==="
+          cat /tmp/server.log 2>/dev/null || true
+          echo
+          echo "=== bun / node final ==="
+          . /tmp/nonode.env 2>/dev/null || true
+          bun --version
+          command -v node || echo no-node
+          if grep -q 'rc=[1-9]' /tmp/probe-results.txt /tmp/probes.log 2>/dev/null; then
+            echo "::warning::at least one probe failed; see SPIKE_RESULT lines"
+            exit 1
+          fi
