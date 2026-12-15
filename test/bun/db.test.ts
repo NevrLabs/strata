@@ -256,11 +256,11 @@ if (process.env.STRATA_PRELOAD === '1') {
         expect(pageError).toBeInstanceOf(Error);
         expect(pageError.message).toMatch(/UNIQUE constraint failed/i);
         const pageId = await prep("SELECT id FROM pages WHERE path = '/dup'").first<{ id: number }>();
-        await prep("INSERT INTO revisions (page_id, base_revision_id, body_md, title, level) VALUES (?, NULL, 'a', 'A', 1)")
+        await prep("INSERT INTO revisions (page_id, base_revision_id, body_md, title, level) VALUES (?, 1, 'a', 'A', 1)")
           .bind(pageId!.id)
           .run();
         const revisionError = await rejection(
-          prep("INSERT INTO revisions (page_id, base_revision_id, body_md, title, level) VALUES (?, NULL, 'b', 'B', 1)")
+          prep("INSERT INTO revisions (page_id, base_revision_id, body_md, title, level) VALUES (?, 1, 'b', 'B', 1)")
             .bind(pageId!.id)
             .run(),
         );
@@ -535,7 +535,7 @@ if (process.env.STRATA_PRELOAD === '1') {
     it('levels', () =>
       caseRun('levels', async () => {
         await fresh();
-        expect(await levels.maxStoredLevel()).toBeNull();
+        expect(await levels.maxStoredLevel()).toBe(1);
         expect(await levels.levelsFit()).toBe(true);
         await importer.importPages(fixtures.operator(), [
           { path: '/ladder', title: 'Ladder', level: 1, body_md: 'x' },

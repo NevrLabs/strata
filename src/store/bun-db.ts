@@ -167,7 +167,8 @@ export function openBunDb(location = ':memory:'): BunDb {
     raw.transaction(() =>
       statements.map((statement) => {
         if (!(statement instanceof BunStatement)) throw new Error('batch expects statements from this database');
-        return statement.executeSync() as BunResult<T>;
+        const { rows, changes, lastRowId } = statement.executeSync();
+        return { success: true, results: rows as T[], meta: { changes, last_row_id: lastRowId } };
       }),
     )();
   const database: BunD1Database = { prepare: (sql) => new BunStatement(raw, sql), batch };
