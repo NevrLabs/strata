@@ -28,7 +28,10 @@ is superseded by its fifth — and each section says so.
 B1, every `/_strata/*` handler runs where the site's database is held (§1); B2, the site operator
 token is sealed, its hash kept (§3.2, §3.3); B3, the projection row is authoritative until rewritten
 or deleted (L3, §4); B4, §5 agrees with L2 and K15; B5, the CLI's credential is a control-plane
-bearer (L12, K7).
+bearer (L12, K7). Commit 2 — the majors: M1, the registry lives under `src/store/registry/` and
+AGENTS.md is unamended; M2, the generation fence's marker; M3, the build credential; M4, only
+build-queuing changes write `build_queued`; M5, the site repository's push; M6, the audit list; M7,
+O17 is the controller's resolution; M8, the owner-supplied gates per slice.
 
 ### 0.1 Owner decisions
 
@@ -50,7 +53,7 @@ bearer (L12, K7).
 | O14 | **The personal wiki is adopted in place as the first site** — its D1, R2 and Worker become the site's, its sources its projects, no content moves; its site code lives in **its own repository**, the example site doubles as it; nothing changes live without the owner's separate go. | #44 |
 | O15 | **Static exceptions, public static pages only**: no read audit (K12); a fixed anonymous `llms.txt`; mutable pages cache briefly or `no-store`, hashed assets immutable, a purge on publish and on reclassification; a host that cannot purge does not host reclassifiable content. Each with a test. | #54 |
 | O16 | **AI-native scope**: the per-page Markdown twin, exactly as hidden as its HTML, advertised with `Link: rel="alternate"`; a request-time, reader-filtered `llms.txt`; the reader-facing MCP deferred; `robots.txt`/`ai.txt` are never access controls. | #42 |
-| O17 | **The compiler contract and the operator surface**, as resolved from research #58: a server-owned policy table (executor.sh's ungated-by-default is rejected), browser-mode approvals only; commit ≠ deploy; a compiler is `strata/compiler.ts` in its repository, pinned by commit + hash + runner version, `api: 1` checked; a 16-tool surface over the existing bearer verification with `mcp_bindings`/`mcp_calls`/`mcp_approvals`; the compile is all-or-nothing through the ingest, capped at `MAX_IMPORT = 50`. | #32, Decisions so far (research #58 resolved); #56's words |
+| O17 | **The compiler contract and the operator surface are the controller's resolution, not an owner decision.** The owner's words (#56) are code-first with proper MCP, per-tool policies and approvals, every operation audited (O10); what they resolve to — the compiler contract and its cap, the sixteen tools, the policy table, single-use browser-mode approvals — is this lane's, in L15 and L16. | #58's resolution comment (`https://github.com/NevrLabs/strata/issues/58#issuecomment-7734174126`, from research #10); #56's words |
 
 ### 0.2 Standing owner direction (`owner-direction.md`, every line binding)
 
@@ -70,7 +73,7 @@ Each is reversible, says why, and is the lane's, not the owner's.
 
 | # | Choice | Why |
 |---|---|---|
-| L1 | **The build runner talks only to the control plane; the control plane is the only caller of a site's admin routes**, with that site's operator token from the registry's secrets. The runner's authority is its control-plane session or MCP binding; no separate "build credential" exists. | One credential shape per site (`OPERATOR_TOKEN`, K15, already on every admin route), one verification point, and the runner never holds a secret that reaches a site's database (RESEARCH-09's CLI contract, step 4; RESEARCH-10's narrow build credential is not needed). |
+| L1 | **The build runner talks only to the control plane; the control plane is the only caller of a site's admin routes**, with that site's operator token unsealed from the registry's secrets (§3.3). The runner's authority is a **build credential** minted by the control plane per build: a short-lived bearer whose audience is the site and the build id, good for that build's snapshot read and ingest relay only; the CLI's own bearer (L12) resolves the inputs, mints it and activates, and never reaches the compile step. | One credential shape per site (`OPERATOR_TOKEN`, K15, already on every admin route), one verification point, and the runner never holds a secret that reaches a site's database (RESEARCH-09's CLI contract, step 4). The build credential is RESEARCH-09's narrow one: site code or a compiler that reads the build step's environment gains one build's relay of one site, never a panel session, and it dies with the build (K17, K21). |
 | L2 | **One per-site service secret — the site's `OPERATOR_TOKEN` — authenticates both directions**: the control plane → the site's `/_strata/admin/*`, and the site → the control plane's registry API (`/_strata/c/registry/*`). The registry keeps the plaintext sealed (L4) for its own calls to the site and the SHA-256 in `sites.operator_token_sha256` for verifying the site's; an unknown token is the one 404 (K15's rule). | The site must reach the registry for two things (its pull credentials at tick time, and "a change was accepted, queue a static build"); a second credential would be a second custody path. Minted at provisioning (O6). |
 | L3 | **The site's database holds a read-only projection of its projects** (`projects` table, §4.2), written by the control plane — through `POST /_strata/admin/projects` in server mode, in process for a static site (§1); the push route verifies the workload token against that row, not against the registry at request time. The row is authoritative at the site until the control plane rewrites or deletes it; its deletion is the fail-closed revocation, and no `registry_version` is compared on the site's request path. | Push and ingest run where the database is held (§1, K1); a per-request registry read would make every sync depend on the control plane's availability, and binding the registry into a site Worker would expose sibling rows to a bad predicate (RESEARCH-05: "do not bind registry … to a site"). |
 | L4 | **Registry secrets are sealed with AES-256-GCM (Web Crypto) under `STRATA_REGISTRY_KEY`** (32 bytes, the control plane's runtime secret); the decrypted value exists only inside the one function that uses it. | No new dependency (Web Crypto is native on both runtimes); the column never holds plaintext, so a registry export leaks nothing. |
@@ -78,12 +81,14 @@ Each is reversible, says why, and is the lane's, not the owner's.
 | L6 | **`mcp_calls` is append-only like `audit`** (the D-6 rule, design §12.12: nothing is purged); RESEARCH-10's 30-day/10,000-row bound is not applied. | "Every operation is audited" (#56) and the owner's no-purge decision; a delete path on a ledger is a control to build and review, not a default. |
 | L7 | **A teaser visit answers 403** with the Restricted page; it is audited as `teaser_view` on every GET, awaited inline, on both runtimes. | The one place existence is deliberately revealed; a 200 would be indexed and cached as if public. |
 | L8 | **The workload-identity token's `iat` must be within 15 minutes**; `iss` is `https://token.actions.githubusercontent.com`, `aud` is bound per project, `sub` must equal the project's `push_subject` exactly. | GitHub's tokens live 24 h; the ingest is a one-shot request, so a short window bounds replay without a nonce store. |
-| L9 | **Approvals expire after 15 minutes** and are single-use; the approval surface is the panel (browser mode only). | Executor's proven human-wait budget (RESEARCH-10 §1.2); `automatic` and `model` modes are rejected (O17). |
+| L9 | **Approvals expire after 15 minutes** and are single-use; the approval surface is the panel (browser mode only). | Executor's proven human-wait budget (RESEARCH-10 §1.2); `automatic` and `model` modes are rejected (L16). |
 | L10 | **Projects are assigned by longest matching prefix**: the root project has the empty prefix; a page whose path starts with a non-root project's prefix belongs to that project, and an ingest naming another project for that path is refused. Prefixes are unique and non-overlapping. | Makes `project_id` a function of the path, so a wrong `project_id` can never land a page in a sibling's namespace. |
 | L11 | **A static site's admin panel (`docs/design.md` §12), editor and `/_strata/*` handlers (§1) are served by the control plane against the site's database**, under `/_strata/c/sites/<id>/…`; the panel's screens are unchanged in scope. | The static-editor case (O4) generalised to the panel's screens and the site's own handlers; one shared-database mechanism, not two. |
 | L12 | **The CLI signs in as the operator through an OIDC loopback redirect** (RFC 8252: `http://127.0.0.1:<port>/callback`, PKCE), registered as a redirect URI on the installation's client; the control plane then issues the CLI a **bearer** — audience `strata-cli`, one hour, signed with the control plane's own key, carrying the user's permissions at issue — and never a cookie (K7's row, §9). | The CLI needs the control plane's JSON routes (the generated site config, build rows, receipts); a device flow or a CLI token would be a second login path, and O12 forbids anything but OIDC; a panel session is a cookie, which K7 takes on no registry route. |
 | L13 | **Bun layout**: `<data>/registry.db`; per site `<data>/sites/<id>/db.sqlite`, `files/`, `env` (mode 0600: the site's runtime secrets); per build `<data>/builds/<id>/` (removed after hand-off). One process per site; the control plane is its own process. | RESEARCH-09 §9; one process per site keeps the ladder and the session single-flight local (`src/plugin/middleware.ts:12-13`). |
-| L14 | **The registry has its own access discipline**: `src/registry/` is the only code touching `env.REGISTRY`/the registry file, and every exported function takes an `Operator` (`{sub, perms}`); the K1 lint and guard are extended to it (§9, K1). | K1's shape, applied to the second database; the registry holds secrets and must not be readable from a route. |
+| L14 | **The registry has its own access discipline**: `src/store/registry/` is the only code touching `env.REGISTRY`/the registry file, and every exported function takes an `Operator` (`{sub, perms}`) — a second `Reader`-shaped type, so AGENTS.md's rule holds unamended (all D1 access lives in `src/store/`); `code-edits.ts` lives there too, with exactly one unseal call, into `secrets.ts`; the K1 lint and guard are extended to it (§9, K1). | K1's shape, applied to the second database; the registry holds secrets and must not be readable from a route. |
+| L15 | **The compiler contract**: `strata/compiler.ts` is the project's default export at its source repository, pinned by commit + file hash + runner version, declaring `api: 1` (any other value refused before a line runs); no runtime import; the compile is all-or-nothing through the ingest and capped at `MAX_COMPILE_PAGES = MAX_IMPORT = 50`. | The controller's resolution of research #58 (its comment of 2026-12-14), from executor.sh read at `39fbe4c`: commit ≠ deploy and the pinned program transfer; a runtime dependency path does not. Not an owner decision (O17). |
+| L16 | **The operator surface**: sixteen tools over the existing bearer verification, a server-owned policy table (tool → permission and `read \| write \| approval`), approvals in the panel's browser mode only — single-use, 15 minutes (L9) — and the tables `mcp_bindings`, `mcp_calls`, `mcp_approvals`; executor.sh's ungated-by-default is rejected; no code-mode `execute`, `skills` or batched `call` in v0.8. | The same resolution (#58): a server-owned policy, never app-authored. The owner's words are #56's (O10); this is how the lane applies them. |
 
 ### 0.4 Open items (each with its options and the trigger that closes it)
 
@@ -156,7 +161,7 @@ it holds `SITE_<ID>_DB` (L11) — and everything that writes the site's database
 the editor, the ingest endpoints (push, upload, compile) and the pull timer. In static mode the site
 has no server: the control plane runs those handlers against the site's database — the push and
 upload routes and the compile handler under `/_strata/c/sites/<id>/…` (§6), the snapshot export and
-the activation's generation reads in process (§2.2), and the pull in the control plane's own timer
+the two activation transactions in process (§2.2), and the pull in the control plane's own timer
 (§6.3); the static *output* contains no handler. The control plane always holds the registry, the
 dashboard, provisioning and the MCP route. The runner (the build runner) holds a scratch directory,
 the site's code, and nothing else (§7.4). The diagram above shows server mode.
@@ -227,14 +232,22 @@ SELECT EXISTS(SELECT 1 FROM revisions WHERE level > 1)
   references as well as HTML.
 - **Generation fence.** The export runs in one read transaction, records the site's `generation`
   (§4.2) and a SHA-256 over the canonical snapshot; the build carries both in its receipt. A
-  reclassification, unpublish, archive, source removal or file revocation bumps the generation. At
-  activation the runner asks the control plane (`POST /_strata/c/registry/builds/<id>/activate`),
-  which reads the current generation from the site's database — through the site's
-  `/_strata/admin/*` in server mode, in process in static mode (§1): equal → activate; different →
-  the candidate is `stale`, is not activated, and the previous deployment keeps serving (K20). The
-  check and the activation are one control-plane operation, serialised per site; the site's write
-  that bumps the generation and the activation read are ordered by the site's single writer (D1's
-  serialisation; `bun:sqlite`'s one connection).
+  reclassification, unpublish, archive, source removal or file revocation bumps the generation.
+  Activation (`POST /_strata/c/registry/builds/<id>/activate`, serialised per site) is the **marker
+  fence** (G-race's design, §12.3) and never orders a read against a write across two connections:
+  (1) the artifact's digest is compared with the receipt's — a mismatch is refused; (2) **the
+  activate transaction** — one transaction on the site's database, run by the process that holds it
+  (§1: the site's `POST /_strata/admin/activate` in server mode, in process in static mode) — reads
+  `generation` and, only when it equals the build's, records the deploy in the `publishing` marker
+  (`site.publishing_build_id`, §4.2); unequal → the candidate is `stale`, nothing is switched and
+  the previous deployment keeps serving (K20); (3) the runner commits the artifact on the host only
+  after (2) answered, then runs the target's read-back; (4) **the confirm transaction** — the second
+  on the site's database, the site's `POST /_strata/admin/activate/confirm` in server mode — finds
+  the marker still naming this build → the control plane records the deploy active and clears the
+  marker; cleared → a content write landed during the switch (the site's write path bumps the
+  generation and clears the marker in the same batch), the build is `stale`, the deploy is not
+  recorded active, and the next build supersedes the artifact — a write that forbids bytes already
+  withdrew them (§2.3).
 - A static content change therefore **rebuilds** (the SSR rule "content never triggers a build"
   holds for server mode only — RESEARCH-07's recommendation, narrowed by #41). Reclassification in
   static mode additionally **withdraws** the old public objects before the restriction counts
@@ -289,12 +302,13 @@ reuses `src/auth/*` for its own OIDC sign-in (operators, L5; O12) and the §8 he
 | `/_strata/c/` and `/_strata/c/sites/<id>/…` | cookie session, `site:create`/`site:admin` | the dashboard (R5) and, for static sites, the §12 panel, the editor (L11) and the site's admin and compile handlers (§1) |
 | `/_strata/c/sites/<id>/sync/push`, `/admin/upload` | the GitHub workload token on the push (K19); an editor session with `page:write`, same-origin, on the upload (K8) | a static site's ingest routes (§6.2, §6.4): the site's own handlers, run by the control plane against the site's database (§1) |
 | `/_strata/c/json/…` | cookie session (same-origin POSTs, K8) | the dashboard's data |
-| `/_strata/c/registry/*` | **bearer only**: a site's `OPERATOR_TOKEN` (L2) or the CLI's bearer (audience `strata-cli`, L12); cookies never (K7) | the service API: project projection, credential release, build rows, snapshot relay, compile relay, activation |
+| `/_strata/c/registry/*` | **bearer only**: a site's `OPERATOR_TOKEN` (L2) or the CLI's bearer (audience `strata-cli`, L12) or a build credential (audience = site + build id, L1); cookies never (K7) | the service API: project projection, the site-repository push (§6.1), credential release, build rows and the build credential, snapshot relay, compile relay, activation |
 | `/_strata/mcp` | **bearer = an agent token + `mcp_bindings`** (§8.3) | the operator MCP (C3–C6); cookies never accepted |
 
 Per route, the bearer accepted is the narrowest that needs it: a site's token only on the routes a
 site calls (`sites/self/events`, its pull credentials — §6.3); the CLI's only on the routes the CLI
-calls (§7); neither on `/_strata/mcp` (K15).
+calls (§7); a build credential only on its own build's snapshot read and ingest relay (L1); none of
+them on `/_strata/mcp` (K15).
 
 The control plane holds no page content except transiently: a snapshot or a compile batch is
 relayed to or from the runner and never stored (the receipt stores counts and hashes).
@@ -336,8 +350,9 @@ scratch, a command argument, a log, a receipt, a site's environment or the dashb
 | `oidc_client` (per site) | registry + the site's runtime (installed at provisioning/rotation) | the site's BFF | registry first, then the runtime; a mismatch fails sign-in closed (503, design §9) |
 | `session` (per site) | the site's runtime only (never in the registry: it is not service-held) | cookie sealing | rotate = every session ends |
 | `github_pull` (per source) | registry | the site's pull tick, fetched at tick start through `/_strata/c/registry/sites/self/sources/<id>/credential` and audited `credential_release` | replace + audit |
-| `github_write` (per site) | registry | `src/store/code-edits.ts` only — never a build (K22) | replace + audit |
+| `github_write` (per site) | registry | `src/store/registry/code-edits.ts` only, through its one unseal into `secrets.ts` — never a build (K22) | replace + audit |
 | registry key (`STRATA_REGISTRY_KEY`) | the control plane's runtime | sealing (L4) | re-seal procedure, later lane |
+| bearer key (`STRATA_BEARER_KEY`) | the control plane's runtime | signing the CLI's bearer and the build credentials (L12, L1; `jose`, HS256) | both live an hour: replace, then drop the old key when the last one has expired |
 
 A site's runtime therefore holds only its own OIDC client secret, its session secret and its
 operator token; everything the *service* holds about many sites is in the registry (O9).
@@ -361,11 +376,11 @@ immutable once applied in either — `ci.yml`'s "Migration history is immutable"
 (`.github/workflows/ci.yml:13`) covers both directories. The registry's live under
 `migrations/registry/`, the site's under `migrations/` (today's `0001`–`0008`, then `0009`…).
 
-### 4.1 The registry (`REGISTRY`; `src/registry/` only, every function takes an `Operator`)
+### 4.1 The registry (`REGISTRY`; `src/store/registry/` only, every function takes an `Operator`)
 
 | Table | Key columns | Notes |
 |---|---|---|
-| `sites` | `id, slug UNIQUE, name, domain, runtime ('cloudflare'\|'bun'), target ('auto'\|'s3'\|'cloudflare'\|'docker'), repo (site code), home ('docs'\|'site'), restricted_mode ('hidden'\|'teaser'), db_ref, files_ref, oidc_issuer, oidc_client_ref, operator_token_sha256, provisioned_at, created_at` | `target = 'auto'` lets the compiler choose the mode; a fixed target refuses a build that proves the other mode. `db_ref` is a D1 id or a file path; `files_ref` a bucket or a directory. The registry holds no content. |
+| `sites` | `id, slug UNIQUE, name, domain, runtime ('cloudflare'\|'bun'), target ('auto'\|'s3'\|'cloudflare'\|'docker'), repo (site code), push_subject, push_audience (the site's own repository, §6.1), home ('docs'\|'site'), restricted_mode ('hidden'\|'teaser'), db_ref, files_ref, oidc_issuer, oidc_client_ref, operator_token_sha256, provisioned_at, created_at` | `target = 'auto'` lets the compiler choose the mode; a fixed target refuses a build that proves the other mode. `db_ref` is a D1 id or a file path; `files_ref` a bucket or a directory. `push_subject`/`push_audience` bind the site repository's Action the way `projects` binds a source's (K19, §6.1). The registry holds no content. |
 | `projects` | `id, site_id, slug (path prefix), source_kind ('github_push'\|'github_pull'\|'upload'\|'wysiwyg'\|'compiler'), compiler_repo, compiler_path, compiler_commit, compiler_sha256, version, created_at` | `slug` unique per site and non-overlapping (L10). `compiler_*` are the last committed pin a build may read; `version` is copied onto the site's projection as `registry_version`, for the control plane's next re-projection; nothing on the site's request path compares it (L3). |
 | `sources` | `id, project_id, kind, repo, ref, glob, path_prefix, push_subject, push_audience, credential_id NULL, last_ingest_at, last_commit` | One source per project in v0.8. `push_subject = repo:<owner>/<name>:ref:<ref>` (K19). Cursors and applied SHAs stay in the site's `sync_sources`; the registry mirrors only what the dashboard shows. |
 | `builds` | `id, site_id, project_id NULL, kind ('ingest'\|'site'\|'deploy'), trigger ('push'\|'pull'\|'manual'\|'publish'\|'upload'\|'code_commit'), state ('queued'\|'running'\|'succeeded'\|'failed'\|'refused'\|'stale'), generation, source_commit, compiler_commit, compiler_sha256, runner_version, runner ('local'\|'hosted'), mode ('static'\|'server'), log_tail, error_category, receipt_json, created_at, started_at, finished_at` | The build state of record (O7: build state lives in the registry). `log_tail` is bounded and redacted; `receipt_json` holds ids, counts and digests, never a secret. |
@@ -394,8 +409,9 @@ Today's schema is `docs/design.md` §4 (`pages`, `revisions`, `attachments`, `se
   deleted only by it (L3): the row is authoritative at the site until then, its deletion is the
   fail-closed revocation, and no `registry_version` is compared on the site's request path.
 - **`site`** (one row): `id, registry_site_id, restricted_mode ('hidden'|'teaser'), home,
-  generation INTEGER NOT NULL DEFAULT 1`. `generation` is bumped by every content or
-  classification write (the same batches that write `audit`) and by nothing else.
+  generation INTEGER NOT NULL DEFAULT 1, publishing_build_id NULL`. `generation` is bumped by
+  every content or classification write (the same batches that write `audit`) and by nothing
+  else; the same batches clear `publishing_build_id`, the activation marker (§2.2).
 - **`project_id`** on `pages`, `revisions`, `attachments`, `sync_sources` (NOT NULL, FK to
   `projects`) and nullable on `audit` (site-level rows carry none). `pages` uniqueness becomes
   `(project_id, path)`; `revisions` `(project_id, page_id, base_revision_id)`; the pull and push
@@ -413,22 +429,23 @@ Today's schema is `docs/design.md` §4 (`pages`, `revisions`, `attachments`, `se
   ownership and ingest, not a compartment (compartments stay "later", design §11).
 
 **Migrations for the first site** (§10): `0009_projects.sql` creates the root project (empty
-prefix), one project per existing `sync_sources` row (its `path_prefix` becomes the slug; an
-empty prefix joins the root), stamps `project_id` on every existing row by that rule, adds the
-constraints and the `generation` column. Existing pages keep their ids, paths and levels. The
-migration is written so each prefix is old-code-compatible (the old binary may run between the
-migrate and the deploy — v0.7 §2.6 rule 5): the new columns are added with defaults that the old
-code ignores, and the `(path)` uniqueness is replaced in the same migration.
+prefix), one project per existing `sync_sources` row (its `path_prefix` becomes the slug; an empty
+prefix joins the root), stamps `project_id` on every existing row by that rule, adds the constraints
+and the `generation` and `publishing_build_id` columns. Existing pages keep their ids, paths and
+levels. The migration is written so each prefix is old-code-compatible (the old binary may run
+between the migrate and the deploy — v0.7 §2.6 rule 5): the new columns are added with defaults that
+the old code ignores, and the `(path)` uniqueness is replaced in the same migration.
 
 ### 4.3 Audit rows v0.8 adds (same table, same append-only triggers, `migrations/0001_init.sql:78-84`)
 
-`project_create`, `project_configure`, `project_project` (the projection), `site_settings_change`,
-`teaser_view`, `llms_view`, `compile_import` (per page, in the ingest batch), `build_queued`,
-`code_commit` (site or compiler: repo, commit sha, diff hash, files count, approval id),
-`secret_rotate`, `credential_release`, `site_provision` (per step, in the registry's own audit
-table `registry_audit`, same triggers). Every one is written in the same transaction as the
-change it records; the K12 guard (`scripts/guards.mjs:39-45`) extends to `mcp_calls` and
-`registry_audit`.
+`project_create`, `project_configure`, `project_project` (the projection), `project_trigger`,
+`site_settings_change`, `teaser_view`, `llms_view`, `compile_import` (per page, in the ingest
+batch), `source_upload`, `source_pull`, `build_queued`, `build_run`, `build_snapshot` (one per
+export, with the generation and digest), `code_commit` (site or compiler: repo, commit sha, diff
+hash, files count, approval id), `secret_rotate`, `credential_release`, `site_provision` (per step,
+in the registry's own audit table `registry_audit`, same triggers). Every write's row is written in
+the same transaction as the change it records, every audited read's in the transaction that reads
+(K12); the K12 guard (`scripts/guards.mjs:39-45`) extends to `mcp_calls` and `registry_audit`.
 
 ## 5. Identity
 
@@ -478,13 +495,16 @@ change it records; the K12 guard (`scripts/guards.mjs:39-45`) extends to `mcp_ca
 | A plain `.md` upload | the upload itself (§6.4) | the same |
 | A project with a compiler | any of the above for its source | the compile (§8.2) then the ingest; the same follow-up |
 | A basic Markdown edit (save) | nothing | live on save in server mode; a draft in a static site until the next trigger |
-| Site code change (a commit) | a push to the site's repository (or a panel code edit, E1) | a site build, both modes; no ingest |
+| Site code change (a commit) | a push to the site's repository: its Action sends a workload-identity token bound to the **site** to `POST /_strata/c/registry/site-builds` (K19 extended, §6.2) and the control plane writes the `builds` row (`trigger = 'push'`); or a panel code edit (E1, `trigger = 'code_commit'`) | a site build, both modes; no ingest |
 
-Per project: a trigger recompiles the project that changed, never its siblings. Per site: the
-site build runs after an accepted change in static mode and after a code change in either mode; in
-server mode a content change builds nothing. Every accepted change writes a `build_queued` audit
-row and notifies the control plane (`POST /_strata/c/registry/sites/self/events`, L2), which
-writes the `builds` row; the runner picks it up (§7).
+Per project: a trigger recompiles the project that changed, never its siblings. Per site: the site
+build runs after a static site's trigger and after a code change in either mode; in server mode a
+content change builds nothing. Every change that queues a build — a project's trigger in a static
+site (its ingest, §6.2–§6.4), a site-code commit (a push or a panel edit), a manual trigger — writes
+a `build_queued` audit row and notifies the control plane
+(`POST /_strata/c/registry/sites/self/events`, L2, from the site's server; in process for a static
+site, §1), which writes the `builds` row; the runner picks it up (§7). A basic Markdown edit queues
+nothing in either mode (O8).
 
 ### 6.2 Push: GitHub OIDC workload identity (K19)
 
@@ -499,7 +519,11 @@ projects created before the cutover (P5). A project row carries either `push_sub
   `src/plugin/routes/push.ts:32,94`) — to the site's server in server mode, to the control plane's
   `/_strata/c/sites/<id>/sync/push` in static mode (§1). The reusable workflow
   `.github/workflows/sync.yml` gains this as a new major input; existing callers keep their pin
-  (P5).
+  (P5). **The site's own repository** pushes the same way (K19 extended): its Action's token has
+  `audience=strata://<site-host>` and the same `sub` shape, bound to the `sites` row
+  (`push_subject`, `push_audience`, §4.1); it calls `POST /_strata/c/registry/site-builds`, the
+  control plane verifies it with the table below and writes the `builds` row (`kind = 'site'`,
+  `trigger = 'push'`, `source_commit = head`), and any failure is the one 404.
 - **Verification, on both runtimes, with `jose`** (present, `package.json:36`): fetch GitHub's
   discovery document and JWKS (`https://token.actions.githubusercontent.com/.well-known/jwks`),
   cached per isolate/process for 10 minutes as `src/auth/oidc.ts:33` does for the IdP; require
@@ -567,19 +591,25 @@ strata build status <build-id> | log <build-id> | receipt <build-id>
 
 ### 7.2 Inputs, resolved outside the site's code
 
-The trusted parent (the CLI) resolves, from the control plane
-(`GET /_strata/c/registry/builds/<id>`), before any site code runs: the site id and its code commit,
-the pinned `@nevrlabs/strata` version, the ladder and `home`, the origin/base, the requested target,
-the project set, and — in static mode — the **snapshot** with its generation and digest (§2.2), read
-from the process that holds the site's database (§1) — the site's `GET /_strata/build/snapshot`
-through the control plane's relay (`GET /_strata/c/registry/builds/<id>/snapshot`), or the control
-plane's own export for a site that has no server; in server mode, the generated runtime config
-(bindings, `OIDC_*` names, no secrets). Content for the Astro build comes from a **generation-bound
-snapshot export** or a **whole git checkout at one commit** — never the bearer API, which cannot
-prove the site all-public. The site's code is a checkout of `sites.repo` at `source_commit`; a
-project with a repository source is compiled from the same commit the ingest read (the `builds`
-row's `source_commit`), and a mixed-source site needs the snapshot, since one git source cannot
-certify it.
+The trusted parent (the CLI) resolves, from the control plane with its own bearer
+(`GET /_strata/c/registry/builds/<id>`, L12), before any site code runs: the site id and its code
+commit, the pinned `@nevrlabs/strata` version, the ladder and `home`, the origin/base, the requested
+target, the project set (a compiler's source credential is released once beside them, audited
+`credential_release` — §8.2), and — in static mode — the **snapshot** with its generation and digest
+(§2.2), read from the process that holds the site's database (§1) — the site's
+`GET /_strata/build/snapshot` through the control plane's relay
+(`GET /_strata/c/registry/builds/<id>/snapshot`), or the control plane's own export for a site that
+has no server; in server mode, the generated runtime config (bindings, `OIDC_*` names, no secrets).
+Content for the Astro build comes from a **generation-bound snapshot export** or a **whole git
+checkout at one commit** — never the bearer API, which cannot prove the site all-public. The site's
+code is a checkout of `sites.repo` at `source_commit`; a project with a repository source is
+compiled from the same commit the ingest read (the `builds` row's `source_commit`), and a
+mixed-source site needs the snapshot, since one git source cannot certify it. With the inputs in
+hand the CLI asks for the build's **build credential**
+(`POST /_strata/c/registry/builds/<id>/credential`, L1) — a bearer for the audience site + build id,
+one hour, accepted only while the build is `running` — and the snapshot read and the ingest relay
+use it; the CLI's own bearer is used for nothing after the inputs but status, receipt and
+activation.
 
 ### 7.3 The runner's steps (RESEARCH-09's CLI contract, restated as the rule)
 
@@ -605,11 +635,16 @@ certify it.
    (P1 names the executor); `docker` — a static image (nginx, host rules) or the Bun server image
    with `dist/server`, `dist/client`, the entry and a mounted data volume; no credential or
    database in a layer; a pushed image reports its digest, not "live".
-5. **Activate under the fence** (§2.2): `POST /_strata/c/builds/<id>/activate` compares the
-   generation, runs the target's read-back (a public page 200 with the §8 headers, the one 404,
-   K5), records `deploys.version_id`, and only then marks the deploy active. A stale candidate is
-   `stale` and nothing is switched. Rollback is the previous `deploys` row's version (or image)
-   under the same fence, and never restores bytes a newer generation forbids.
+5. **Activate under the fence** (§2.2), with the CLI's bearer:
+   `POST /_strata/c/registry/builds/<id>/activate` compares the artifact's digest with the
+   receipt's, then arms — the activate transaction reads the generation and sets the `publishing`
+   marker (unequal → `stale`, nothing is switched); only then does the runner commit the artifact
+   and run the target's read-back (a public page 200 with the §8 headers, the one 404, K5); the
+   confirm transaction then finds the marker intact, and the control plane records
+   `deploys.version_id` and marks the deploy active — a cleared marker means a write landed during
+   the switch: the build is `stale` and the deploy is not recorded active. Rollback is the previous
+   `deploys` row's version (or image) under the same fence, and never restores bytes a newer
+   generation forbids.
 6. **Remove the scratch** on success and on failure, after the artifact has been handed off.
    The receipt is the registry's; the scratch holds nothing worth keeping.
 
@@ -619,10 +654,13 @@ No bearer, git or App key, registry token, Worker secret, deploy key or cloud cr
 written to the scratch, a command argument, the output or the log. The generated Wrangler config,
 paths, account, routes, bindings, build hooks and image context are validated against the trusted
 inputs **before** a credentialed operation. Site code and compilers run with no deploy credential,
-no registry access and no sibling site's data (§8.1). On the user's own machine the enforceable
-claim is "no deploy credential and no secret file in the step"; hard network isolation there is
-not claimed (RESEARCH-10 UNVERIFIED 1). The hosted runner, when it exists, is where the claim is
-a container's.
+no registry credential and no sibling site's data in their environment (§8.1). The build credential
+(L1) stays in the trusted parent's memory for its build's snapshot read and ingest relay, and the
+CLI's bearer stays in the CLI's own store (mode 0600) and is passed to no child. On the user's own
+machine the enforceable claim is "no credential and no secret file in the build step's environment
+or arguments": the user's own files are not fenced against code the same OS user runs, and hard
+network isolation there is not claimed (RESEARCH-10 UNVERIFIED 1). The hosted runner, when it
+exists, is where the claim is a container's.
 
 ### 7.5 Migrations before activation
 
@@ -651,7 +689,7 @@ deploy credential in the step (K17).
 | Audit row | `code_commit`: actor, site, commit sha, diff hash, files count, approval id; the build that compiled it links by receipt | `code_commit`: actor, project, commit sha, file sha256, diff hash, approval id; the ingest receipt records commit + hash + runner version |
 | Where it runs | the site Astro build's scratch: pinned toolchain, the site's code, all its projects' content as data, locked dependencies | the runner's compiler sandbox: a child with a scrubbed environment, the compiler file, the source snapshot, and a fetch broker that holds the credential |
 | Can reach | its scratch; package installs (locked, frozen, scripts off) | the snapshot, `ctx.pages`/`ctx.files`, `ctx.fetch` through the broker (source-host allow-list, broker-injected credential) |
-| Cannot reach | deploy credentials, the registry, sibling sites, the operator token; packaging rejects `/_strata/*` and non-manifest artifacts | deploy credentials, registry rows and secrets, sibling projects and sites, the filesystem outside the scratch, host env, the source credential (broker-held), hosts outside the allow-list |
+| Cannot reach | deploy credentials, the registry (no credential in its environment; a network claim only on the hosted runner), the CLI's bearer and the build credential (the trusted parent holds both), sibling sites, the operator token; packaging rejects `/_strata/*` and non-manifest artifacts | deploy credentials, registry rows and secrets, sibling projects and sites, the filesystem outside the scratch, host env, the source credential and the build credential (broker- and parent-held), hosts outside the allow-list |
 | Kill switch | permission revoked; commit reverted; the build refuses reserved paths and non-manifest files | permission revoked; compiler commit reverted or removed; fail-closed on `api`, import, cap, timeout |
 
 A binding is a permission (RESEARCH-05): site code runs inside the site's server with that site's
@@ -673,12 +711,12 @@ path. Widening to dependencies is a later lane.
 
 **Where it runs.** In the runner's sandbox, as a step of the project's ingest, separate from the
 site build: a child process with fixed argv, a scrubbed environment, a fresh cwd holding the
-compiler file and the source snapshot, a 300 s timeout and a memory cap; the parent runs the
-**fetch broker** — the child's `ctx.fetch` posts `{url, method, headers, body}` to it, the broker
-enforces the source descriptor's host allow-list (panel-configured, never compiler-declared),
-injects the source credential and relays the response. The credential is a registry secret per
-source (§3.3), handed to the runner's broker by the control plane at build start and never
-written anywhere.
+compiler file and the source snapshot, a 300 s timeout and a memory cap; the parent runs the **fetch
+broker** — the child's `ctx.fetch` posts `{url, method, headers, body}` to it, the broker enforces
+the source descriptor's host allow-list (panel-configured, never compiler-declared), injects the
+source credential and relays the response. The credential is a registry secret per source (§3.3),
+released to the trusted parent with the build's inputs (§7.2, audited `credential_release`), handed
+by it to the broker before the compile step runs, and never written anywhere.
 
 ```ts
 // strata/compiler.ts — the project's default export. No runtime imports.
@@ -707,17 +745,17 @@ export interface PageInput {
 export interface FileInput { readonly bytes: Uint8Array; readonly type?: string }  // ≤ 1 MB; sniffed by the trusted side
 ```
 
-**Output through the ingest.** Everything the program puts is validated by trusted code before
-one write: the page path is derived with the existing pure helpers (`normalizePrefix`,
-`pagePathFromRel`, `isIndex`, `canonicalPath`, `hasPercentEscape`, `src/sync/reconcile.ts:67-81,173`,
-moved to `src/sync/content.ts` so the compiler path imports no store); `title` non-empty, `level`
-an integer within `1..top` (absent = top, as `resolveLevel`, `:157`), body ≤ 1 MB
-(`src/store/import.ts:11`), description ≤ 1000; **any two puts that derive one page path
-(`x.md` and `x/index.md`) are a compile error**; a file is accepted only for a page of the same
-compile, magic-sniffed by trusted code, stored under the project's private namespace. The write
-is the import's shape — validate every entry, then one transaction with the page, revision,
-audit and pointer statements per entry (`src/store/import.ts:80-118`) — capped at
-`MAX_COMPILE_PAGES = MAX_IMPORT = 50` (O17); exceeding the cap is a compile error, not a partial
+**Output through the ingest.** Everything the program puts is validated by trusted code before one
+write: the page path is derived with the existing pure helpers (`normalizePrefix`,
+`pagePathFromRel`, `isIndex`, `canonicalPath`, `hasPercentEscape`,
+`src/sync/reconcile.ts:67-81,173`, moved to `src/sync/content.ts` so the compiler path imports no
+store); `title` non-empty, `level` an integer within `1..top` (absent = top, as `resolveLevel`,
+`:157`), body ≤ 1 MB (`src/store/import.ts:11`), description ≤ 1000; **any two puts that derive one
+page path (`x.md` and `x/index.md`) are a compile error**; a file is accepted only for a page of the
+same compile, magic-sniffed by trusted code, stored under the project's private namespace. The write
+is the import's shape — validate every entry, then one transaction with the page, revision, audit
+and pointer statements per entry (`src/store/import.ts:80-118`) — capped at
+`MAX_COMPILE_PAGES = MAX_IMPORT = 50` (L15); exceeding the cap is a compile error, not a partial
 write. Each page writes a `compile_import` audit row carrying the source commit and the compiler
 hash, in the batch.
 
@@ -729,8 +767,8 @@ compile never publishes to the site: it feeds the project's ingest; in static mo
 follows (§6.1).
 
 **Transport.** The runner posts the validated batch to the control plane
-(`POST /_strata/c/registry/builds/<id>/ingest`, ≤ 8 MB, the runner's session), which relays it to
-the site's compile handler — `POST /_strata/admin/compile` on the site's server with the site's
+(`POST /_strata/c/registry/builds/<id>/ingest`, ≤ 8 MB, the build credential, L1), which relays it
+to the site's compile handler — `POST /_strata/admin/compile` on the site's server with the site's
 operator token (L1), or the control plane's own `/_strata/c/sites/<id>/admin/compile` for a static
 site (§1); the handler runs `src/store/compiler-ingest.ts` against the site's database and answers
 the counts and the audit ids; the control plane writes them into the receipt. The site's route is
@@ -805,28 +843,28 @@ no runtime named holds on both.
 
 | ID | Rule in v0.8 | Scope | Test that fails without it |
 |---|---|---|---|
-| K1 | All D1 access through `src/store/`, every exported function takes a `Reader` (`docs/design.md` §7). The Bun facade is `src/store/bun-db.ts` and `src/store/` is untouched; **the registry has the same discipline**: `src/registry/` is the only code that touches `env.REGISTRY` or opens `registry.db`, and every exported function takes an `Operator` (L14). The lint (`eslint.k1.mjs:11-17`) and the guard (`scripts/guards.mjs:29`) gain `env.REGISTRY` and a `bun:sqlite` import outside `src/store/bun-*.ts`. | both; server and static | the K1 fixture: every `// expect:` line still reported (`scripts/guards.mjs:49-69`), plus new fixture lines for `env.REGISTRY` in a route, a `bun:sqlite` import in `src/plugin/`, and a `.prepare(` in `src/control/` — B1, R1 |
+| K1 | All D1 access through `src/store/`, every exported function takes a `Reader` (`docs/design.md` §7). The Bun facade is `src/store/bun-db.ts` and `src/store/` is untouched; **the registry has the same discipline**: `src/store/registry/` is the only code that touches `env.REGISTRY` or opens `registry.db`, and every exported function takes an `Operator` — a second `Reader`-shaped type, so AGENTS.md's rule needs no amendment (L14). The lint (`eslint.k1.mjs:11-17`) and the guard (`scripts/guards.mjs:29`) gain `env.REGISTRY` and a `bun:sqlite` import outside `src/store/bun-*.ts`. | both; server and static | the K1 fixture: every `// expect:` line still reported (`scripts/guards.mjs:49-69`), plus new fixture lines for `env.REGISTRY` in a route, a `bun:sqlite` import in `src/plugin/`, and a `.prepare(` in `src/control/` — B1, R1 |
 | K2 | Unchanged: anything not visible gets the one 404, byte-identical to missing, nothing written (`docs/design.md` §7). **Teaser** is the explicit, per-site exception, scoped to a published page's title and level in listings and a 403 Restricted page carrying title, level and the sign-in link — never the body (O12). In static mode K2 is vacuous only because the emitted set is the anonymous projection. | server (both runtimes); teaser server only; static | the five-object contract test on each runtime (spike 46b-2's `k2-page-hidden-vs-missing` and `k2-api-hidden-vs-missing` probes become CI); teaser: a level-1 reader lists a level-2 page's title and level and no body canary, gets a 403 page with the canary absent, and in `hidden` mode the same request is the byte-identical 404; static: the emitted file list equals the snapshot's paths and the one 404 exists — B2, N1, F1, ST2 |
 | K3 | Unchanged: nav, search, prev/next and links from the same `store/` queries. The teaser listing is one more `{title, level}` select **over the same visibility query**; the Markdown twin's links reuse `visiblePaths` (`src/store/pages.ts:60`); `llms.txt` is `listPages` for the reader. | server; static (the public set) | seeded top-level terms are never returned; a teaser listing never includes a draft, an archived page or a page above the reader of a project they may not list; a twin's link to a hidden page is plain text — N1, F1 |
 | K4 | Unchanged for stored pages. A site's own `.astro` pages are reviewed code (K4's line). The Bun entry applies `public/_headers` to `/_astro/*` (spike 46b-2 divergence 2); a static host serves the §8 headers from `_headers`, never from middleware. | both; server and static | the hostile corpus; the Bun asset-header probe (CSP, `nosniff`, `no-referrer` on `/_astro/*`); the static artifact's `_headers` carries the §8 block — B2, ST2 |
 | K5 | Unchanged in server mode: `private, no-store` on everything but hashed assets (`src/plugin/middleware.ts:27`). **Static exception, public pages only** (O15): mutable pages cache briefly or `no-store` at the host; hashed `_astro/*` immutable; a purge on publish and on reclassification; old objects gone from origin, aliases and caches before a restriction counts. | server (both); static at the host | the deployed check (raise a level, GET → 404) on each runtime; ST3's read-back: after a reclassification the path is 404 at the origin and at the alias, and a host without a purge API refuses managed publication — B2, ST3 |
 | K6 | Unchanged: refresh-time recompute, single-flight refresh. The facade keeps the refresh-lock case (`sessions-refresh-lock`, spike 46b-1). | server (both) | 5 parallel requests at expiry → 1 token call, run through the Bun facade too — B1 |
-| K7 | Extended. A bearer is verified only under `/_strata/api/` (sites), and on the control plane under `/_strata/mcp` and `/_strata/c/registry/*` (`bearerScope`, `src/auth/index.ts:145`); cookies are never accepted there, and each route takes one bearer kind, checked against its own audience — an IdP agent token with a binding (`/_strata/mcp`), the CLI's control-plane-issued bearer (audience `strata-cli`, minted after the loopback login and carrying the user's permissions, L12) or a site's operator token (L2, the registry API); the single global legacy token is accepted nowhere new (§5); the operator token is never accepted on MCP; an agent's effective permission is the token's ∩ its `mcp_bindings` row's; the clearance cap is unchanged (`src/auth/claims.ts:66-68`). | control plane (both); sites (both) | a cookie on `/_strata/mcp` → 401; a valid token with no binding → 401; a binding without the tool's permission → `denied`, nothing executed; a claim wider than the binding does not widen; an operator token on `/_strata/mcp` → 401; a CLI bearer on `/_strata/mcp` → 401; a cookie beside a valid CLI bearer on the registry API → 401; a CLI bearer on `GET /_strata/c/registry/builds/<id>` → 200 — C3, R2 |
+| K7 | Extended. A bearer is verified only under `/_strata/api/` (sites), and on the control plane under `/_strata/mcp` and `/_strata/c/registry/*` (`bearerScope`, `src/auth/index.ts:145`); cookies are never accepted there, and each route takes one bearer kind, checked against its own audience — an IdP agent token with a binding (`/_strata/mcp`), the CLI's control-plane-issued bearer (audience `strata-cli`, minted after the loopback login and carrying the user's permissions, L12) or a site's operator token (L2, the registry API) or a build credential (audience = site + build id, accepted only while its build is `running` — L1); the single global legacy token is accepted nowhere new (§5); the operator token is never accepted on MCP; an agent's effective permission is the token's ∩ its `mcp_bindings` row's; the clearance cap is unchanged (`src/auth/claims.ts:66-68`). | control plane (both); sites (both) | a cookie on `/_strata/mcp` → 401; a valid token with no binding → 401; a binding without the tool's permission → `denied`, nothing executed; a claim wider than the binding does not widen; an operator token on `/_strata/mcp` → 401; a CLI bearer on `/_strata/mcp` → 401; a cookie beside a valid CLI bearer on the registry API → 401; a CLI bearer on `GET /_strata/c/registry/builds/<id>` → 200; a build credential on any route but its own build's snapshot read and ingest relay → 401, and on those once its build ended → 401 — C3, R2, ST1 |
 | K8 | Unchanged, and extended to every new cookie POST: the dashboard's JSON writes, the approvals page, the code editor, and a static site's editor and panel served by the control plane (`isSameOrigin`, `src/auth/http.ts:3`). | control plane (both); sites (both) | a cross-origin POST → 403 on each new route; a cookie minted at site A's editor is anonymous at site B's editor path — R2, R5, C5, E1, ST1 |
 | K9 | Unchanged: `IS ?` compare-and-swap plus UNIQUE, now `(project_id, path)`; a code commit (site or compiler) is a compare-and-set on the repository's expected commit. | both | concurrent saves → one 200, one 409 through the facade (spike 46b-1 `unique-collision`); a code commit whose expected commit moved → 409 and no commit — B1, C6 |
 | K10 | Unchanged: type sniffed at upload, inline only for png/jpeg/gif/webp, `sandbox` CSP, `nosniff` (`src/plugin/routes/files.ts`). A static build emits no attachment unless it is a verified anonymous level-1 object of a published parent under the reserved public file namespace; otherwise it refuses files. | server (both); static | an html or svg upload never renders inline; a static build whose snapshot carries a level-2 attachment is `requires_server`; a non-C1 file path never appears in the artifact — ST2 |
 | K11 | Unchanged for IdP tokens (`docs/design.md` §7's table), and the same strictness for the workload token (K19). | both | the bearer table (`src/auth/bearer.ts` tests) plus K19's table — N2 |
-| K12 | **Rewritten (O13).** No page is served without its audit row: `auditTopRead` awaits the audit inline on every runtime — `src/plugin/http.ts:32` loses `waitUntil`, the Bun fallback becomes the only path. Writes are audited in the same transaction as the write (unchanged). v0.8 reads: `teaser_view` (every GET), `llms_view` (every GET), each twin read (as its HTML). v0.8 writes: `compile_import`, `code_commit`, `project_*`, `site_settings_change`, `build_queued`, `credential_release`, `secret_rotate`, `site_provision` (in `registry_audit`). Every MCP call is a `mcp_calls` row (L6). The panel's `admin_audit_read` attempt stays best-effort as `docs/design.md` §12.5 states (the owner's rule, not changed by O13). **Static exception**: no read audit on public static pages (O15) — the output has no handler to audit with; a static site's handlers, run by the control plane, audit as this row says. | server (both); control plane (both); static excepted | on each runtime a failing audit trigger refuses the read (spike 46b-2's `k12-audit-awaited-inline`: `audit_insert_failure_status=404 (not 200)`) and the Worker smoke gains the same probe; the K12 guard (`scripts/guards.mjs:39-45`) covers `mcp_calls` and `registry_audit`; one row per top-level view, none per lower view; a teaser GET writes one row and a HEAD none; a static build's output has no audit path — B2, C3, F1, N1 |
+| K12 | **Rewritten (O13).** No page is served without its audit row: `auditTopRead` awaits the audit inline on every runtime — `src/plugin/http.ts:32` loses `waitUntil`, the Bun fallback becomes the only path. Writes are audited in the same transaction as the write (unchanged). v0.8 reads: `teaser_view` (every GET), `llms_view` (every GET), each twin read (as its HTML), `build_snapshot` (one per export, a service read). v0.8 writes: `compile_import`, `code_commit`, `project_*` (create, configure, the projection, trigger), `site_settings_change`, `build_queued`, `build_run`, `source_upload`, `source_pull`, `credential_release`, `secret_rotate`, `site_provision` (in `registry_audit`); an approval's decision is its `mcp_approvals` row (§8.3). Every MCP call is a `mcp_calls` row (L6). The panel's `admin_audit_read` attempt stays best-effort as `docs/design.md` §12.5 states (the owner's rule, not changed by O13). **Static exception**: no read audit on public static pages (O15) — the output has no handler to audit with; a static site's handlers, run by the control plane, audit as this row says. | server (both); control plane (both); static excepted | on each runtime a failing audit trigger refuses the read (spike 46b-2's `k12-audit-awaited-inline`: `audit_insert_failure_status=404 (not 200)`) and the Worker smoke gains the same probe; the K12 guard (`scripts/guards.mjs:39-45`) covers `mcp_calls` and `registry_audit`; one row per top-level view, none per lower view; a teaser GET writes one row and a HEAD none; a static build's output has no audit path — B2, C3, F1, N1 |
 | K13 | Unchanged: the attachment rule of §2 (an attachment outlives neither its page's visibility nor its own level). | server (both); static (none emitted) | a level-2 attachment on a page raised to level 4 or archived → the K2 404 for a level-2 reader — B1 |
 | K14 | Unchanged: a sync never overwrites a `web` page and audits `sync_conflict`; the collision test is within the site — a file of one source colliding with a page another source or the web owns, in any project. | server (both) | the existing K14 test plus a cross-project collision: a push of `x/y.md` to project `a` where project `x` owns `x/y` is `sync_conflict`, nothing written — N1 |
 | K15 | Unchanged: `OPERATOR_TOKEN` compared in constant time, the one 404 when unset or wrong (`src/plugin/routes/sync-sources.ts:21`). Per site in v0.8; it is also the site → control-plane service credential (L2), verified by the registry against `sites.operator_token_sha256` the same way; the single global legacy token is accepted nowhere new (§5); it is never accepted on `/_strata/mcp`. | sites (both); control plane's registry API | unset → 404; wrong → 404; nothing written; the same three on `/_strata/c/registry/*`; an operator token on `/_strata/mcp` → 401 — R2, C3 |
 | **K16** | **Provisioning credential custody.** The Cloudflare operator token and each site's operator token (§3.2 step 4) live only as sealed registry secrets (L4; a site token's SHA-256 sits beside it in `sites` for verification, never its plaintext) and are read only by the steps that use them — provisioning and the Cloudflare hand-off; the control plane's calls to a site — and neither enters a build scratch, a command argument, a log, a receipt, a site's environment or a dashboard payload. The Cloudflare one has the least scope that passes §3.2's calls (exercised once on disposable resources before it is stored). A receipt records resource ids only. | control plane (both) | a canary token (the Cloudflare one, and a minted site one) in CI's provisioning test: the receipt, the log, the registry's non-secret columns, the site's row (hash only) and the scratch contain none of its bytes; a `secrets` read through any dashboard JSON route returns names and dates only; a call outside the rehearsed scope list fails the disposable rehearsal — R4 |
-| **K17** | **The two code surfaces.** Site code and a project's compiler are each written only with their permission, leave an audit row, land as a **commit** (never an uncommitted buffer), and run with no deploy credential, no registry access and no sibling site's data (§8.1). A build reads a commit sha. | control plane (writes); runner (execution) | a write without the permission → denied and no commit (panel 404; MCP `denied`); an MCP write without a consumed, matching approval → no execution; the sandbox's environment carries no deploy credential or registry key (a compiler that reads `process.env.CLOUDFLARE_API_TOKEN` sees `undefined`, and a build whose site code reads it fails K21's check); a build row without `source_commit` is refused — C2, C6, E1 |
+| **K17** | **The two code surfaces.** Site code and a project's compiler are each written only with their permission, leave an audit row, land as a **commit** (never an uncommitted buffer), and run with no deploy credential, no registry credential and no sibling site's data in their environment (§8.1) — the local claim; the hosted runner adds the network claim. A build reads a commit sha. | control plane (writes); runner (execution) | a write without the permission → denied and no commit (panel 404; MCP `denied`); an MCP write without a consumed, matching approval → no execution; the sandbox's environment carries no deploy credential or registry key (a compiler that reads `process.env.CLOUDFLARE_API_TOKEN` sees `undefined`, and a build whose site code reads it fails K21's check); a build row without `source_commit` is refused; a commit writes its `code_commit` row with the sha and the diff hash after the repository answers and before any build reads it; the build step's environment and arguments carry neither the CLI's bearer nor the build credential — C2, C6, E1 |
 | **K18** | **The compile is all-or-nothing and capped.** A failing, throwing, timed-out, capped, duplicate or invalid compile writes nothing; at most `MAX_COMPILE_PAGES = 50` pages per compile, ≤ 8 MB per batch; every page's audit row is in the same transaction. | site (ingest), both runtimes | F3 for compiles: an invalid 51st page, an `x.md`/`x/index.md` pair, a throw, `api: 2`, a runtime import and a timeout each leave zero rows (pages, revisions, attachments, audit); a valid 50-page compile writes its 4 statements per page and the audit rows in one transaction — C1, C2 |
-| **K19** | **Push by workload identity.** A push is accepted only with a GitHub OIDC token verified with `jose` against GitHub's JWKS on both runtimes: `iss`, `aud` = the project's `push_audience`, `sub` = the project's `push_subject` exactly, `exp`/`nbf` ±30 s, `iat` ≤ 15 min, `alg` = the JWK's, `kid` known, strict JSON. Any failure is the unknown route's 404; nothing is parsed or audited with the token. | site (push), both runtimes | the table: bad signature; `iss` not GitHub; `aud` miss; `sub` of another repository; `sub` of another ref; `sub` bound to another project; `iat` 16 minutes old; `exp` passed; a legacy hash token on a workload project — each the one 404, nothing written, no row naming the token; a valid token runs today's handler — N2 |
-| **K20** | **Static eligibility and the generation fence.** Static only when a complete, validated snapshot proves no revision or attachment above level 1 (§2.2); the build is bound to the snapshot's generation and digest; a candidate whose generation moved before activation is `stale` and is not activated; an incomplete or inconsistent snapshot stops the build, never a blank public site. | site (export) and control plane (activate), both | a level-2 revision anywhere → `requires_server`; a level-2 attachment → the same; a dangling published pointer → an error, no output; a reclassification between export and activation → `stale`, the previous deploy keeps serving, a new build is queued; an empty snapshot without a positive attestation is refused — ST1 |
-| **K21** | **The build scratch boundary.** No credential is written to the scratch, a command argument, the output or the log; the scratch's environment is a whitelist; the output is verified before any credential is loaded; reserved `/_strata/*` paths, non-manifest files, symlinks, source maps, SSR artifacts in static output and private fixtures fail the build. | runner (local; hosted when it exists) | a site checkout carrying `.env`, `.dev.vars`, a `/_strata/x` output, a stray file in `dist/client` and a symlink fails at verification; the child's environment equals the whitelist; a canary deploy token in the runner's environment appears in no log, receipt or scratch file, and the build step runs in a process whose environment lacks it — B3, ST2 |
-| **K22** | **The per-site GitHub write credential.** One credential per site, scoped to that site's and its projects' repositories (Contents read/write), sealed in the registry, read only inside `src/store/code-edits.ts`, used only for the commit path, never by a build; every use leaves a `code_commit` row with the commit sha and the diff hash; rotation replaces and audits. | control plane (both) | a guard fixture: any other file referencing the credential's secret name fails `pnpm guards`; a build's environment never carries it; a commit records `code_commit` with the sha and diff hash; a revoked credential → no commit and a `code_commit` row with `status: failed` — C6 |
+| **K19** | **Push by workload identity.** A push is accepted only with a GitHub OIDC token verified with `jose` against GitHub's JWKS on both runtimes: `iss`, `aud` = the project's `push_audience`, `sub` = the project's `push_subject` exactly — for the **site's own repository**, the `sites` row's (`sub` → site, §6.2) — `exp`/`nbf` ±30 s, `iat` ≤ 15 min, `alg` = the JWK's, `kid` known, strict JSON. Any failure is the unknown route's 404; nothing is parsed or audited with the token. | site (push), both runtimes | the table: bad signature; `iss` not GitHub; `aud` miss; `sub` of another repository; `sub` of another ref; `sub` bound to another project; `iat` 16 minutes old; `exp` passed; a legacy hash token on a workload project; the site repository's token with the `sub` of another repository — each the one 404, nothing written, no row naming the token; a valid token runs today's handler; the site repository's valid token writes the `builds` row — N2 |
+| **K20** | **Static eligibility and the generation fence.** Static only when a complete, validated snapshot proves no revision or attachment above level 1 (§2.2); the build is bound to the snapshot's generation and digest; activation is the marker fence of §2.2 — the digest is checked first, the activate transaction reads the generation and sets the `publishing` marker, the artifact is committed only after it, and the confirm transaction records the deploy only if the marker survived (any content write clears it); otherwise the candidate is `stale` and is not recorded active; an incomplete or inconsistent snapshot stops the build, never a blank public site. | the process that holds the site's database (export, the two activation transactions); the control plane (the operation); both | a level-2 revision anywhere → `requires_server`; a level-2 attachment → the same; a dangling published pointer → an error, no output; a generation moved between export and the activate transaction → `stale`, the previous deploy keeps serving; a content write between the activate and confirm transactions clears the marker → `stale`, not recorded active; a tampered artifact digest is refused before the activate transaction; the activation's read-back of §7.3 step 5 (a public page 200 with the §8 headers, the one 404) gates the active mark; an empty snapshot without a positive attestation is refused — ST1 |
+| **K21** | **The build scratch boundary.** No credential — a deploy one, the registry key, the CLI's bearer or the build credential — is written to the scratch, a command argument, the output or the log; the build step's environment is a whitelist; the output is verified before any credential is loaded; reserved `/_strata/*` paths, non-manifest files, symlinks, source maps, SSR artifacts in static output and private fixtures fail the build. | runner (local; hosted when it exists) | a site checkout carrying `.env`, `.dev.vars`, a `/_strata/x` output, a stray file in `dist/client` and a symlink fails at verification; the child's environment equals the whitelist; a canary deploy token in the runner's environment appears in no log, receipt or scratch file, and the build step runs in a process whose environment lacks it; a canary build credential likewise — B3, ST2 |
+| **K22** | **The per-site GitHub write credential.** One credential per site, scoped to that site's and its projects' repositories (Contents read/write), sealed in the registry, unsealed only inside `src/store/registry/code-edits.ts` — its one unseal call into `secrets.ts` (L14) — used only for the commit path, never by a build; every use leaves a `code_commit` row with the commit sha and the diff hash; rotation replaces and audits. | control plane (both) | a guard fixture: any other file referencing the credential's secret name, or a second unseal of it, fails `pnpm guards`; a build's environment never carries it; a commit records `code_commit` with the sha and diff hash; a revoked credential → no commit and a `code_commit` row with `status: failed` — C6 |
 
 ### 9.1 Join map
 
@@ -840,11 +878,11 @@ Every rule above and the one place each surface enforces it. "Both" means both r
 | **K7** bearer scope and bindings | `bearerScope` (`src/auth/index.ts:145`); `src/registry/mcp.ts` binding lookup | `/_strata/api/*` (sites), `/_strata/mcp`, `/_strata/c/registry/*` |
 | **K8** same-origin cookie POSTs | `isSameOrigin` (`src/auth/http.ts:3`) on every cookie POST | editor, panel, dashboard, approvals, code editor, static-site editor |
 | **K12** no read without its row; no write without its row | `auditTopRead` inline (`src/plugin/http.ts`); `audit()` inside every write batch (`src/store/write.ts`, `import.ts`, `sync.ts`, `compiler-ingest.ts`) | every page, twin, `llms.txt`, teaser view; every write; `mcp_calls` per call |
-| **K16** operator token custody | `src/registry/secrets.ts` (seal/unseal), the provisioning step | dashboard (receipts only) |
-| **K17/K22** code writes | the tool/permission table (`src/mcp/tools.ts`), `src/store/code-edits.ts`, the runner's verification | panel code editor, `site.code.write`, `project.write_compiler`, the build |
+| **K16** operator token custody | `src/store/registry/secrets.ts` (seal/unseal), the provisioning step | dashboard (receipts only) |
+| **K17/K22** code writes | the tool/permission table (`src/mcp/tools.ts`), `src/store/registry/code-edits.ts`, the runner's verification | panel code editor, `site.code.write`, `project.write_compiler`, the build |
 | **K18** all-or-nothing compile | `src/store/compiler-ingest.ts` (validate all, one transaction) | `POST /_strata/admin/compile`, the compile receipt |
 | **K19** workload identity | `src/auth/workload.ts` (verify) + the `projects` projection row | `POST /_strata/sync/push` |
-| **K20** eligibility and the fence | `src/store/build-snapshot.ts` (the query, the generation); the control plane's activate | `GET /_strata/build/snapshot` (the site's server; the control plane's own export for a static site, §1), `POST /_strata/c/registry/builds/<id>/activate` |
+| **K20** eligibility and the fence | `src/store/build-snapshot.ts` (the query, the generation, the digest, the activate and confirm transactions, §2.2); the control plane's activate operation | `GET /_strata/build/snapshot` (the site's server; the control plane's own export for a static site, §1), `POST /_strata/c/registry/builds/<id>/activate`; the site's `POST /_strata/admin/activate` and `/confirm` (server mode) |
 | **K21** scratch boundary | the runner (`cli/build.ts`, `cli/artifact.ts`) | every build |
 | OIDC only | `src/auth/routes/*`, the claim mapping (`src/auth/claims.ts`) | every surface; no other login route is injected |
 | Content is data, never executable | `html:false` renderer (`src/render/markdown.ts`); the compile's `body_md` is Markdown; MDX only in site code | wiki, twin, compile output, static output |
@@ -885,22 +923,25 @@ artifact, nothing live — and the old deploy path keeps deploying.
 
 ## 11. Build order
 
-**Order: B1, B2, B3 · N1 · R1, R2, R3, R4, R5 · N2, N3 · F1 · C1, C2, C3, C4, C5, C6, E1 ·
-ST1, ST2, ST3 · D1 · X1.** Each is one pull request to `main`, cross-family reviewed, CI green as
-it stands. **The Bun target first** (proved by spikes 46a/46b), **the registry, provisioning and
+**Order: B1, B2, B3 · N1 · R1, R2, R3, R4, R5 · N2, N3 · F1 · C1, C2, C3, C4, C5, C6, E1 · ST1, ST2,
+ST3 · D1 · X1.** Each is one pull request to `main`, cross-family reviewed, CI green; seven also
+stop at a gate that waits on an owner-supplied resource and name it in their row — N2, R4, C3, C6,
+ST1, ST3, D1. **The Bun target first** (proved by spikes 46a/46b), **the registry, provisioning and
 the panel next**, **the operator MCP and the compilers after**, **the static mode and the cutover
-last**. Sizes are planning ranges in changed lines from RESEARCH-09's and RESEARCH-10's tables,
-with the spikes' measured counts where a file already exists; none is a measured diff of a slice.
+last**. Sizes are planning ranges in changed lines from RESEARCH-09's and RESEARCH-10's tables, with
+the spikes' measured counts where a file already exists; none is a measured diff of a slice.
 
 **The gate every slice passes.** This host runs no builds; CI is the only executor. Each slice's
-test is written first and is red on the base commit and green on the slice (AGENTS.md: every
-control a lane owns ships with a test that fails without it). CI stays as it is — typecheck, the
-K1 lint, the guards, `vitest`, build, smoke (`.github/workflows/ci.yml:63-96`) — and, until P3
-is answered, every Bun slice adds its tests to a **no-Node matrix job beside those gates**, in
-`oven/bun:1.4.5` digest-pinned with the image's `node` shim stripped from PATH (`node: no-node`
-on every step), as the spike workflows did; none of the existing Node jobs changes. The MCP
-client conformance (G-mcp) and the Cloudflare deploy (P1) are the two gates that need something
-outside CI; a slice that depends on one names it and stops there.
+test is written first and is red on the base commit and green on the slice (AGENTS.md: every control
+a lane owns ships with a test that fails without it). CI stays as it is — typecheck, the K1 lint,
+the guards, `vitest`, build, smoke (`.github/workflows/ci.yml:63-96`) — and, until P3 is answered,
+every Bun slice adds its tests to a **no-Node matrix job beside those gates**, in `oven/bun:1.4.5`
+digest-pinned with the image's `node` shim stripped from PATH (`node: no-node` on every step), as
+the spike workflows did; none of the existing Node jobs changes. The gates that need something
+outside CI are G-mcp (the owner's client), G-oidc and G-github (a disposable repository), G-46c,
+G-token-scope and G-static-binding (the owner's disposable Cloudflare resources and token),
+G-withdrawal (a real static host) and P1 (the owner's choice after G-46c); a slice that depends on
+one names it and stops there (§12.3).
 
 | Slice | Scope | Controls owned — the test that fails without each | Depends on | Size |
 |---|---|---|---|---|
@@ -908,25 +949,25 @@ outside CI; a slice that depends on one names it and stops there.
 | **B2** Bun server | `src/bun/adapter.js` (60), `entry.ts` (121), `bindings.ts` (15); `STRATA_ADAPTER` in `astro.config.mjs` (+12/−2); **`src/plugin/http.ts` awaits the audit inline on every runtime** (O13); the entry applies `public/_headers` to `/_astro/*`; the Bun HTTP probes as a CI script; the Worker smoke gains the fail-closed audit probe | K2 (`k2-page-hidden-vs-missing`, `k2-api-hidden-vs-missing`, body and headers identical); K5 (headers on `/`, `/docs/`, assets); K12 (a failing audit trigger → the read is refused on **both** runtimes); K4 (asset headers on Bun); K21's model (a non-manifest file is 404, never served) | B1 | 700–900 |
 | **B3** The CLI and the Docker target | `"bin"` and `files` in `package.json`; `cli/bin.ts`, `cli/login.ts` (loopback OIDC, L12), `cli/build.ts`, `cli/source.ts`, `cli/artifact.ts`, `cli/deploy-docker.ts`; `Dockerfile` (the Bun server image) and `Dockerfile.runner`; a server-mode build from a git checkout with `--target docker`; the packed consumer built under Bun in CI | K21 (the verification refusals: `.env`, `.dev.vars`, `/_strata/*`, a stray file, a symlink, a source map; the environment whitelist; the canary token in no log/receipt/scratch); K17 (a build row without `source_commit` is refused); K12 (the built image's smoke: a read audit row present after a response, and the fail-closed audit probe against the container) | B2 | 500–800 |
 | **N1** Projects as namespaces | `migrations/0009_projects.sql` (the root project, one per existing source, `project_id` everywhere, `(project_id, path)` uniqueness, `generation`); the namespace rule through the 53 prepare sites (RESEARCH-05's 18 rows, applied per project); longest-prefix assignment (L10); `POST /_strata/admin/projects` (the projection); the teaser listing and `Restricted.astro` behind `site.restricted_mode` | K2 (two projects with the same path; a reader of A never sees B's rows in page, search, sidebar, links, history, audit, files — same bytes as a miss; the teaser cases); K3 (the teaser listing's exclusions); K14 (a cross-project collision); K9 (`(project_id, path)`); K8 (the projection route is operator-token only) | B1 | 700–1,100 |
-| **R1** The registry store | `migrations/registry/0001_*.sql` (§4.1); `src/registry/*.ts` — sites, projects, sources, builds, deploys, operators, `registry_audit`; `src/registry/secrets.ts` (AES-256-GCM, L4); `env.REGISTRY` behind the Bun env; the K1 lint/guard extension | K1 (`env.REGISTRY` and `.prepare(` outside `src/registry/` are reported — fixture lines); K12 (`registry_audit` under the append-only guard); L4 (a `secrets` row holds no plaintext: a test reads the column) | B1 | 600–1,000 |
-| **R2** The control plane | `src/control/worker.ts` and `src/control/entry.ts` (the same Bun adapter); operator OIDC (reuse `src/auth/*`), `operators` seeding (L5); the service API `/_strata/c/registry/*` with the site operator token both ways (L2); `bearerScope` extended; the §8 headers; `sites.create` without provisioning (registration only, for site 1) | K15 (unset/wrong on the registry API → the one 404); K7 (cookies never accepted on the registry API; an operator token never on `/mcp` — the negative case lands here, the positive in C3); K8 (the dashboard's POSTs); K16's half (the registry key is read only by `secrets.ts` — a fixture line) | R1 | 800–1,200 |
+| **R1** The registry store | `migrations/registry/0001_*.sql` (§4.1); `src/store/registry/*.ts` — sites, projects, sources, builds, deploys, operators, `registry_audit`; `src/store/registry/secrets.ts` (AES-256-GCM, L4); `env.REGISTRY` behind the Bun env; the K1 lint/guard extension | K1 (`env.REGISTRY` and `.prepare(` outside `src/store/registry/` are reported — fixture lines; `src/store/` keeps AGENTS.md's rule unamended); K12 (`registry_audit` under the append-only guard); L4 (a `secrets` row holds no plaintext: a test reads the column) | B1 | 600–1,000 |
+| **R2** The control plane | `src/control/worker.ts` and `src/control/entry.ts` (the same Bun adapter); operator OIDC (reuse `src/auth/*`), `operators` seeding (L5); the service API `/_strata/c/registry/*` with the site operator token both ways (L2); `bearerScope` extended; the §8 headers; `sites.create` without provisioning (registration only, for site 1) | K15 (unset/wrong on the registry API → the one 404); K7 (cookies never accepted on the registry API; an operator token never on `/mcp` — the negative case lands here, the positive in C3); K8 (the dashboard's POSTs); K16's half (the registry key is read only by `secrets.ts`, the bearer key only by the signing function — fixture lines) | R1 | 800–1,200 |
 | **R3** Provisioning on Bun | §3.2's Bun column as one receipted procedure; the site's `env` file (0600), migrations on first boot, the service unit, the site operator token minted, sealed and its hash stored; the two-site acceptance rehearsal on Bun (RESEARCH-05: site A's cookie, agent JWT and operator token at site B → nothing; a swapped `env` and an unknown host refused) | K16 (the receipt carries ids only; the canary operator token appears nowhere); K2 across sites (A's session at B is anonymous — the token is looked up in B's registry row and is a miss); the procedure's failed-step case leaves no `sites` row | R2, B3 | 450–700 |
-| **R4** Provisioning on Cloudflare | §3.2's Cloudflare column through the REST API with the operator token (D1, R2, secrets, domain); the OIDC client step; the least-scope rehearsal on disposable resources; the `SITE_<ID>_DB` binding step for static sites (L11) | K16 (the canary token; the scope list: a call outside it fails the rehearsal); K15 (the minted site token verified both ways); K12 (`site_provision` per step in `registry_audit`) | R2, R3; **P1 not needed** (resource creation is REST today) | 550–900 |
+| **R4** Provisioning on Cloudflare | §3.2's Cloudflare column through the REST API with the operator token (D1, R2, secrets, domain); the OIDC client step; the least-scope rehearsal on disposable resources; the `SITE_<ID>_DB` binding step for static sites (L11) | K16 (the canary token; the scope list: a call outside it fails the rehearsal); K15 (the minted site token verified both ways); K12 (`site_provision` per step in `registry_audit`) | R2, R3; **P1 not needed** (resource creation is REST today); **waits on G-token-scope** (disposable Cloudflare resources and a scoped token — the owner's) | 550–900 |
 | **R5** The dashboard | P2's provisional scope: sites (list, create → receipts, domain, sign-in, runtime, target, restricted mode), projects (source, prefix, compile step, trigger, last ingest), builds (runs, log tail, receipts, activate), settings (operators, permissions, tokens and rotation) — `src/plugin/routes/control-*.astro`, `src/components/Control*.astro`, the JSON routes | K8 (every POST same-origin); K2's panel rules carried (`docs/design.md` §12.1's gate: a reader without `site:admin` gets the one 404 bytes); K16 (no secret value in any JSON payload — a sweep like A7's); K12 (`admin_audit_read` is **not** attempted here: the dashboard reads the registry, not the site's audit) | R3, R4 | 1,000–1,800 |
-| **N2** Push by workload identity | `src/auth/workload.ts` (`jose`, GitHub JWKS cached 10 min, the claim table, L8); the push route's second authenticator (K19); `sync.yml`'s new major (`id-token: write`, the audience, the bearer header); the projection rewritten and deleted by the control plane (L3); the legacy hash path left intact (P5) | K19 (the table); K14/K2 unchanged through the handler; the CI probe against a **real** token from a disposable repository's Action (G-oidc: the claim names and the 24 h `exp` are confirmed there, not assumed) | N1, R2 | 450–700 |
+| **N2** Push by workload identity | `src/auth/workload.ts` (`jose`, GitHub JWKS cached 10 min, the claim table, L8); the push route's second authenticator (K19); `sync.yml`'s new major (`id-token: write`, the audience, the bearer header); the projection rewritten and deleted by the control plane (L3); the legacy hash path left intact (P5); the site repository's caller (the same reusable major) and the `site-builds` route | K19 (the table); K14/K2 unchanged through the handler; the CI probe against a **real** token from a disposable repository's Action (G-oidc: the claim names and the 24 h `exp` are confirmed there, not assumed) | N1, R2; **waits on G-oidc** (a disposable repository's real token — the owner's) | 450–700 |
 | **N3** Pull, upload, triggers, build rows | `installation_id` on `sync_sources`; the tick's credential fetch from the registry (§3.3) and `syncConfig` from it; the Bun timer; `POST /_strata/admin/upload`; the manual trigger (panel JSON + the ingest it runs); `build_queued` + the event to the control plane → a `builds` row; one queued build per project and kind | K15 (the credential release is operator-token only); K12 (`credential_release`, `build_queued`, the upload's audit); K14 (the pull's cases, run through the facade too); K18's upload twin (an invalid second file writes nothing) | N1, R2 | 700–1,100 |
 | **F1** Formats | The Markdown twin (P4's default route), `Link: rel="alternate"` on the HTML, the request-time `llms.txt`, their audit rows | K2 (hidden and missing twins byte-identical; a twin of a level-2 page for a level-1 reader is the one 404); K3 (`llms.txt` lists only the reader's pages; a twin's hidden link is plain text); K5 (`private, no-store` on both); K12 (`llms_view`, the twin's read row); K7 (a bearer on the twin route is anonymous — P4's default) | B2, N1 | 200–400 |
 | **C1** The compiler ingest | `src/sync/content.ts` (the pure helpers moved from `reconcile.ts`); `src/store/compiler-ingest.ts`; `POST /_strata/admin/compile`; the control plane's relay (`/_strata/c/registry/builds/<id>/ingest`); `@nevrlabs/strata/compiler` types | K18 (F3 for compiles: the 51st page, the duplicate pair, the throw, the cap, the invalid level — zero rows; a valid 50 writes one transaction); K1 (the compile route touches the store only); K12 (`compile_import` per page, in the batch); K15 (the route's 404s) | N1, R2 | 500–850 |
-| **C2** The local compiler runner | `cli/compiler.ts` (load at commit, `api: 1`, no runtime import, the sandbox child, 300 s, the log scrub) and `cli/fetch-broker.ts` (allow-list, injection, relay); the receipt's commit + hash + runner version | K17 (the sandbox environment: `CLOUDFLARE_API_TOKEN`, the registry key and the source credential are `undefined` to the compiler; a runtime import fails closed; a build reads a commit, never a buffer); K18 (a throw or timeout relays nothing); K21 (no secret in the scratch — the broker holds it) | C1, B3 | 400–700 |
-| **C3** MCP transport and read tools | `src/mcp/server.ts`, `src/mcp/tools.ts` (the read half: `site.list/get`, `site.code.read`, `project.get`, `build.status/log/receipt`, `approval.get`), `src/registry/mcp.ts` (bindings, `mcp_calls`), `migrations/registry/0002_mcp.sql`, the 401 challenge | K7 (the four cases); K15 (an operator token → 401); K12 (`mcp_calls` per call, no arguments; the append-only guard); a site-scoped manager sees only their sites' calls | R2, R5 | 800–1,200 |
+| **C2** The local compiler runner | `cli/compiler.ts` (load at commit, `api: 1`, no runtime import, the sandbox child, 300 s, the log scrub) and `cli/fetch-broker.ts` (allow-list, injection, relay); the receipt's commit + hash + runner version | K17 (the sandbox environment: `CLOUDFLARE_API_TOKEN`, the registry key, the source credential, the CLI's bearer and the build credential are `undefined` to the compiler; a runtime import fails closed; a build reads a commit, never a buffer); K18 (a throw or timeout relays nothing); K21 (no secret in the scratch — the broker holds it) | C1, B3 | 400–700 |
+| **C3** MCP transport and read tools | `src/mcp/server.ts`, `src/mcp/tools.ts` (the read half: `site.list/get`, `site.code.read`, `project.get`, `build.status/log/receipt`, `approval.get`), `src/store/registry/mcp.ts` (bindings, `mcp_calls`), `migrations/registry/0002_mcp.sql`, the 401 challenge | K7 (the four cases); K15 (an operator token → 401); K12 (`mcp_calls` per call, no arguments; the append-only guard); a site-scoped manager sees only their sites' calls | R2, R5; **waits on G-mcp** (the owner's client) | 800–1,200 |
 | **C4** MCP write tools without code | `project.create/configure` (and the projection), `project.trigger`, `build.run`, `source.upload`, `source.pull_now`; the rate limit | K17's permission half (a write without the permission → `denied`, nothing written, a `mcp_calls` row); K12 (`project_*`, `source_*` audit rows in the change's transaction); K18 (the upload twin); a `write` tool never asks for approval | C3, N3 | 300–450 |
 | **C5** Approvals and the panel page | `src/mcp/approvals.ts` (freeze, digest, expiry, the conditional claim, the context re-check); `mcp_approvals`; `approval.resume`; the panel page `/_strata/c/sites/<id>/approvals` | K17's approval half (single use; `context-changed` executes nothing; expiry; approval never substitutes for permission; a `write` tool cannot be made `approval`); K8 (the page's POSTs); K12 (the approval rows and the call rows); a content writer sees no requests | C4, R5 | 350–500 |
-| **C6** Code writes over MCP | `src/store/code-edits.ts` (the per-site `github_write` credential, compare-and-set, the diff hash); `site.code.write`, `project.write_compiler`, the read tools' content; the guard fixture for K22 | K22 (the fixture; a revoked credential → no commit); K17 (no approval → no execution; the commit sha recorded); K9 (a moved expected commit → 409); K12 (`code_commit` after the repository answers) | C5 | 300–450 |
+| **C6** Code writes over MCP | `src/store/registry/code-edits.ts` (the per-site `github_write` credential, its one unseal, compare-and-set, the diff hash); `site.code.write`, `project.write_compiler`, the read tools' content; the guard fixture for K22 | K22 (the fixture; a revoked credential → no commit); K17 (no approval → no execution; the commit sha recorded); K9 (a moved expected commit → 409); K12 (`code_commit` after the repository answers) | C5; **waits on G-github** (a disposable repository — the owner's) | 300–450 |
 | **E1** The code editor in the panel | The site-code and compiler editor (`site:code`/`project:code`): file list at the revision, edit, diff, commit through `code-edits.ts`; read-only for everyone else; the compiler editor linked from the project's page (O11's own slice) | K17 (a writer without the permission sees the theme read-only and a POST is the one 404; an edit is a commit — no buffer is ever built); K8; K4 (the editor's own page under the §8 CSP: no new inline script, or its hash added to `src/csp.ts`); K12 (`code_commit`) | C6, R5 | 500–900 |
-| **ST1** Static eligibility and the snapshot | `src/store/build-snapshot.ts` (the validation, the query, the generation, the digest); `GET /_strata/build/snapshot` — the site's route in server mode, the control plane's own export in static mode (§1); `generation` bumped in every write batch; the control plane's activate under the fence (`POST /_strata/c/registry/builds/<id>/activate`) | K20 (every case); K12 (the snapshot read is a service read, not audited per page; the export writes one `build_snapshot` row with the generation and digest); K1 (the export lives in the store) | N1, N3, R5 | 550–900 |
+| **ST1** Static eligibility and the snapshot | `src/store/build-snapshot.ts` (the validation, the query, the generation, the digest); `GET /_strata/build/snapshot` — the site's route in server mode, the control plane's own export in static mode (§1); `generation` bumped in every write batch; the control plane's activate under the fence (`POST /_strata/c/registry/builds/<id>/activate`) | K20 (every case: the activate and confirm transactions, a write between them, a tampered digest); K12 (the snapshot read is a service read, not audited per page; the export writes one `build_snapshot` row with the generation and digest); K1 (the export lives in the store) | N1, N3, R5; **waits on G-static-binding** (a disposable database — the owner's) | 550–900 |
 | **ST2** The static build | The plugin's static branch (`STRATA_ADAPTER=static` chosen by the runner from the mode): `StaticPage.astro`, `Static404.astro`, `StaticHome.astro`, `getStaticPaths` from the snapshot, twins and the fixed anonymous `llms.txt`, `_headers`; no `/_strata/*` handler in the output (a static site's run in the control plane, §1); `cli/artifact.ts`'s static verification | K2 (the emitted list equals the snapshot; one 404; no `/_strata/*`); K12 (no audit path exists in the output — its route table is asserted); K5 (the `_headers` block: mutable `no-store`/short, `_astro/*` immutable); K4 (the §8 block); K10 (no non-C1 file); K21 (the refusals) | ST1, B3 | 450–700 |
-| **ST3** The `s3` and static `docker` targets | `cli/deploy-s3.ts` (upload, routing, MIME, headers, invalidation), the static `docker` image; the withdrawal procedure and its read-back (origin, aliases, caches) on each host; a host without a purge API refuses | K5 (the read-back after a reclassification); K2 (a reclassified page is gone before the restriction counts); K20 (a stale candidate is not uploaded; a generation that moved during the upload is purged, not activated); K21 (the bucket credential loaded only after verification) | ST2 | 350–550 |
-| **D1** The `cloudflare` target | `cli/deploy-cloudflare.ts`: the assets-only Worker (static) and the SSR Worker with `dist/server/wrangler.json` (server); the executor per **P1** — the REST three-phase upload + `versions`/`deployments` from Bun, or CI, or the hosted runner; migrations before activation (§7.5) | K16 (the operator token, if the control plane performs the hand-off, is loaded only in that process and appears in no receipt); K21 (the credential loaded after verification); the read-back (a public page 200 with the §8 headers, the one 404) on a disposable Worker name (G-46c) | ST2; **blocked on P1** | 150–600 |
+| **ST3** The `s3` and static `docker` targets | `cli/deploy-s3.ts` (upload, routing, MIME, headers, invalidation), the static `docker` image; the withdrawal procedure and its read-back (origin, aliases, caches) on each host; a host without a purge API refuses | K5 (the read-back after a reclassification); K2 (a reclassified page is gone before the restriction counts); K20 (a stale candidate is not uploaded; a generation that moved during the upload is purged, not activated); K21 (the bucket credential loaded only after verification) | ST2; **waits on G-withdrawal** (a real static host — the owner's) | 350–550 |
+| **D1** The `cloudflare` target | `cli/deploy-cloudflare.ts`: the assets-only Worker (static) and the SSR Worker with `dist/server/wrangler.json` (server); the executor per **P1** — the REST three-phase upload + `versions`/`deployments` from Bun, or CI, or the hosted runner; migrations before activation (§7.5) | K16 (the operator token, if the control plane performs the hand-off, is loaded only in that process and appears in no receipt); K21 (the credential loaded after verification); the read-back (a public page 200 with the §8 headers, the one 404) on a disposable Worker name (G-46c) | ST2; **blocked on P1** and **waits on G-46c** (a disposable Worker name and a scoped token — the owner's) | 150–600 |
 | **X1** The cutover | §10: the site repository holds the wiki's code (prepared in the example-site lane, reviewed); steps 1–9 with the owner's go before step 5; `.github/workflows/deploy.yml` disabled after a day; the legacy callers recorded (P5) | K12 (the live read-back: a read audit row after a response); K2 (the live hidden-vs-missing probe); K14 (the next push lands in its project); K16 (the registry's `sites` row holds only the hash; the plaintext is sealed in `secrets` and appears in no receipt); the rollback rehearsal's receipt | D1, N2, N3, P5 | 200–400 (code) + the rehearsal |
 
 **What lands when.** After B3 the Bun target is a self-host install that builds with one line.
@@ -961,8 +1002,8 @@ Cloudflare too. After X1 the wiki is site 1 on the new path and the old deploy p
   the pure path helpers (`src/sync/reconcile.ts:67-81,173`), the push route's caps
   (`src/plugin/routes/push.ts:32,94`), the pull's cap and budget (`src/store/sync.ts:25`,
   `src/sync/github.ts:22`) — all at `3093d1e`.
-- executor.sh's approval and commit/deploy shapes, at `39fbe4c` (RESEARCH-10 §1): what transfers
-  and what is rejected (O17).
+- executor.sh's approval and commit/deploy shapes, at `39fbe4c` (RESEARCH-10 §1): what transfers and
+  what is rejected (O17's resolution, L15–L16).
 
 ### 12.3 Named gates
 
@@ -977,12 +1018,17 @@ Cloudflare too. After X1 the wiki is site 1 on the new path and the old deploy p
 | G-github | The per-site GitHub write credential's mechanics (a fine-grained PAT or an App installation token) and the compare-and-set commit call. | C6's probe against a disposable repository. | The commit path is the GitHub Contents API with `sha` as the CAS; a credential class that cannot express it is not used. |
 | G-two-sites | RESEARCH-05's two-site acceptance (A's cookie, agent JWT, operator and push tokens at B; a swapped binding and an unknown host refused) on both runtimes. | R3 (Bun) and R4 (Cloudflare) rehearsals. | No site 2 is provisioned until it passes. |
 | G-suffix | Whether Astro 7's rest parameters take a `.md` suffix (P4). | F1's CI probe. | The twin moves to `/_strata/docs/<slug>.md`. |
-| G-race | A classification change racing a static build never activates a stale candidate (spike #46's item 5). | ST1's test (`test/static.test.ts`), both runtimes. | Static mode does not ship. |
+| G-race | A classification change racing a static build never activates a stale candidate (spike #46's item 5). | ST1's test of the marker fence (§2.2: a generation moved before the activate transaction; a write between activate and confirm; a tampered digest; `test/static.test.ts`), both runtimes. | Static mode does not ship. |
 | G-withdrawal | On each proposed static host, reclassified and withdrawn pages are gone from the origin, aliases and caches. | ST3's read-back per host. | That host does not host reclassifiable content (O15). |
 | G-token-scope | The Cloudflare operator token's least scope (v0.7's U6, carried). | R4's rehearsal on disposable resources. | The broader credential stays operator-only and is never a fallback. |
 | G-static-binding | The control-plane Worker's `SITE_<ID>_DB` binding per static site (L11) redeploys cleanly and reads the site's D1. | ST1's probe on a disposable database. | Static sites wait — editor, handlers and snapshot export alike (§1); a server site's export runs on its own server meanwhile. |
 | G-types | The new Bun files typecheck and lint under the repository's `astro check`/ESLint (`@types/bun` is not in the tree; adding a dev dependency is P3's question). | B1's CI; P3's answer decides the toolchain. | Bun's test runner transpiles without typechecking (spike 46b-1); the files carry `@ts-expect-error` until then — not a permanent state. |
 | G-ledger | Cross-runtime ledger reuse (a Wrangler-migrated database read by the Bun runner) — **not in v0.8**; a site's database has one runtime (§2.1). | A later lane, if a site moves. | None needed in v0.8. |
+
+**Owner-supplied.** G-46c, G-token-scope and G-static-binding need the owner's disposable Cloudflare
+resources and token; G-oidc and G-github a disposable repository; G-withdrawal a real static host;
+G-mcp the owner's client. The slices that wait on them are named in §11; every other slice's gate is
+CI, apart from the owner's own decisions (P1 before D1, the go before §10 step 5).
 
 ## 13. Later
 
@@ -1019,6 +1065,8 @@ One glossary for the document; the vocabulary of §0.5 is binding.
 | Binding (`mcp_bindings`) | The row that scopes an agent token to sites and permissions; effective permission = token ∩ binding. |
 | Approval | The owner's answer to an `approval`-policy MCP call, given in the panel within 15 minutes; single-use; re-verified on resume. |
 | Site operator token | A site's `OPERATOR_TOKEN` (K15): authenticates the control plane to the site's admin routes and the site to the registry API. |
+| Build credential | A control-plane-minted bearer for one build (audience = site + build id, one hour, accepted only while the build runs): its snapshot read and ingest relay only (L1). |
+| CLI bearer | The CLI's credential after its loopback login: a control-plane-issued bearer (audience `strata-cli`, one hour) carrying the user's permissions; never a cookie (L12, K7). |
 | Workload identity | GitHub's OIDC token from a repository's Action, verified by the site (`jose`, GitHub's JWKS) and bound to a project by its `sub`. |
 | Teaser | A site's restricted-page mode that lists title and level and answers a direct visit with a 403 Restricted page; the scoped exception to K2. |
 | Twin | A page's Markdown representation at `<page>.md`, exactly as hidden as its HTML. |
@@ -1027,8 +1075,9 @@ One glossary for the document; the vocabulary of §0.5 is binding.
 ## Sources
 
 **Issues (NevrLabs/strata), read 2026-12-15:** the map #32 and its five comments; #39 (five
-amendments), #53 (corrected), #54, #55, #41, #43 (reversed), #40, #44, #48 (widened), #56, #57,
-#42, #46 (spike, with the three spike comments), #45, #47, #51, #58.
+amendments), #53 (corrected), #54, #55, #41, #43 (reversed), #40, #44, #48 (widened), #56, #57, #42,
+#46 (spike, with the three spike comments), #45, #47, #51, #58 (its resolution comment, cited in
+O17).
 
 **Research** (`/home/rpw/.cache/strata-lanes/research/`, read 2026-12-15): `RESEARCH-03-build-runtime.md`,
 `RESEARCH-04-project-artifact-deploy.md`, `RESEARCH-05-project-data-identity.md`,
