@@ -7,20 +7,10 @@
  *   STRATA_PRELOAD=1 bun test --preload ./test/bun/db.test.ts test/store/pages.test.ts
  */
 // @ts-expect-error Bun-only module; this tree has no @types/bun (spike #46b).
-import { plugin } from 'bun';
-// @ts-expect-error Bun-only module; this tree has no @types/bun (spike #46b).
 import { describe, expect, it, mock } from 'bun:test';
 
 import { openBunDb, type BunDb } from '../../src/store/bun-db';
 import { applyMigrations, loadMigrations, migrate } from '../../src/store/bun-migrate';
-
-interface BunBuild {
-  onResolve(options: { filter: RegExp }, callback: () => { path: string; namespace: string }): void;
-  onLoad(
-    options: { filter: RegExp; namespace: string },
-    callback: () => { contents: string; loader: 'js' },
-  ): void;
-}
 
 const files = new Map<string, Uint8Array>();
 const FILES = {
@@ -40,28 +30,12 @@ const runtime: { DB: unknown; FILES: unknown; OPERATOR_TOKEN: string } = {
 };
 (globalThis as unknown as { __STRATA_ENV__: typeof runtime }).__STRATA_ENV__ = runtime;
 
-plugin({
-  name: 'strata-bun-spike-shims',
-  setup(build: BunBuild) {
-    build.onResolve({ filter: /^cloudflare:workers$/ }, () => ({
-      path: 'cloudflare:workers',
-      namespace: 'strata-workers',
-    }));
-    build.onLoad({ filter: /.*/, namespace: 'strata-workers' }, () => ({
-      contents: 'export const env = globalThis.__STRATA_ENV__;',
-      loader: 'js',
-    }));
-    build.onResolve({ filter: /^virtual:strata\/config$/ }, () => ({
-      path: 'virtual:strata/config',
-      namespace: 'strata-config',
-    }));
-    build.onLoad({ filter: /.*/, namespace: 'strata-config' }, () => ({
-      contents:
-        'export const LEVELS = ["Public", "Internal", "Confidential", "Restricted"];\nexport const TOP_LEVEL = 4;\n',
-      loader: 'js',
-    }));
-  },
-});
+// Substitute the two virtual modules the store modules import.
+mock.module('cloudflare:workers', () => ({ env: runtime }));
+mock.module('virtual:strata/config', () => ({
+  LEVELS: ['Public', 'Internal', 'Confidential', 'Restricted'],
+  TOP_LEVEL: 4,
+}));
 
 const allMigrations = loadMigrations('migrations');
 
