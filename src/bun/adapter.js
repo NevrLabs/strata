@@ -50,7 +50,9 @@ export default function bunAdapter() {
           entrypointResolution: 'auto',
           serverEntrypoint: entry,
           adapterFeatures: { buildOutput: 'server' },
-          supportedAstroFeatures: { serverOutput: 'stable' },
+          // Astro's config check reads the default image service as sharp even
+          // when no page uses images; the build never loads it.
+          supportedAstroFeatures: { serverOutput: 'stable', sharpImageService: 'stable' },
         });
       },
     },
