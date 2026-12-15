@@ -1,0 +1,124 @@
+# Spike #46b-1 — the D1-shaped facade over bun:sqlite and the migration runner.
+#
+# Evidence only: no deploy, no secrets, no GitHub comments. Runs the parity
+# harness and the unchanged D1 store test files against the facade inside the
+# pinned oven/bun image with Node shims stripped from PATH.
+name: Spike 46b — Bun SQLite D1 facade
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [lane/spike-46b-bun-db]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike-46b-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bun-db-parity:
+    name: D1 facade parity over bun:sqlite in oven/bun
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      # Same pinned image as spike-46a.yml (Debian trixie, Bun 1.4.5).
+      image: oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
+      options: --user 0
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Image facts
+        run: |
+          set -u
+          uname -a
+          cat /etc/os-release | head -3
+          echo "bun: $(command -v bun) ($(bun --version 2>&1))"
+          echo "node: $(command -v node || echo no-node)"
+          echo "bun:$PATH" >/dev/null
+          bun -e 'console.log(JSON.stringify(process.versions, null, 2))'
+
+      - name: Image tools the spike needs (git)
+        run: |
+          set -euo pipefail
+          if ! command -v git >/dev/null 2>&1; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git ca-certificates
+          fi
+          git --version
+
+      - uses: actions/checkout@v4
+
+      - name: Strip Node shims from PATH (Bun-only run)
+        run: |
+          set -eu
+          echo "node before strip: $(command -v node || echo no-node)"
+          NEWPATH=$(printf '%s' "$PATH" | tr ':' '\n' \
+            | grep -v -e '^/usr/local/bun-node-fallback-bin$' -e '^/__e/node' \
+            | paste -sd:)
+          { printf 'export PATH='; printf '%q' "$NEWPATH"; printf '\n'; } > /tmp/nonode.env
+          . /tmp/nonode.env
+          echo "node after strip: $(command -v node || echo no-node)"
+          echo "bun: $(command -v bun) ($(bun --version))"
+
+      - name: Frozen install with the spike bun.lock
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env
+          bun install --frozen-lockfile
+          ls -l bun.lock
+
+      - name: Parity harness — SPIKE_RESULT per case
+        continue-on-error: true
+        run: |
+          set +e
+          . /tmp/nonode.env
+          echo "=== facade size ==="
+          wc -l src/store/bun-db.ts src/store/bun-migrate.ts test/bun/db.test.ts
+          SPIKE_LABEL=parity timeout -k 5 180 bun test ./test/bun/db.test.ts > /tmp/parity.log 2>&1
+          rc=$?
+          cat /tmp/parity.log
+          echo "SPIKE_RESULT label=parity-suite rc=$rc" | tee -a /tmp/spike-results.txt
+
+      - name: Existing D1 test files unchanged against the facade
+        continue-on-error: true
+        run: |
+          set +e
+          . /tmp/nonode.env
+          for file in \
+            test/store/pages.test.ts \
+            test/store/revisions.test.ts \
+            test/store/search.test.ts \
+            test/store/audit.test.ts \
+            test/store/levels.test.ts \
+            test/store/attachments.test.ts \
+            test/write/save.test.ts; do
+            label=$(printf '%s' "$file" | tr '/.' '__')
+            log="/tmp/$label.log"
+            STRATA_PRELOAD=1 timeout -k 5 180 \
+              bun test --preload ./test/bun/db.test.ts "$file" > "$log" 2>&1
+            rc=$?
+            cat "$log"
+            echo "SPIKE_RESULT label=existing:$file rc=$rc" | tee -a /tmp/spike-results.txt
+          done
+
+      - name: Verdict
+        if: always()
+        run: |
+          echo "=== all SPIKE_RESULT lines ==="
+          cat /tmp/spike-results.txt 2>/dev/null || echo "no results"
+          echo
+          echo "=== per-case lines from the parity harness ==="
+          grep -h '^SPIKE_RESULT label=' /tmp/parity.log 2>/dev/null || true
+          echo
+          echo "=== bun / node final ==="
+          bun --version
+          . /tmp/nonode.env
+          command -v node || echo no-node
+          if grep -q 'rc=[1-9]' /tmp/spike-results.txt 2>/dev/null; then
+            echo "::warning::at least one case failed; see SPIKE_RESULT lines"
+            exit 1
+          fi
