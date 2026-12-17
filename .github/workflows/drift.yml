@@ -1,0 +1,192 @@
+# The consumer fixture's registry dependencies are pinned by its committed
+# pnpm-lock.yaml, so a release elsewhere no longer reds every pull request.
+# This is the check that pin took out of the pull request: the build a new
+# site gets today — the fixture without its lockfile — against the CSP list a
+# person reviewed (design §8, K4). Daily and on demand; a red opens or updates
+# one issue (label `drift`) carrying the script and the dependency diff, and
+# the next green closes it. A push to a `scratch/drift-*` branch runs the same
+# check on that commit (a what-if, and the way to prove the refusal).
+name: Drift — the unpinned consumer fixture
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      regenerate:
+        description: Upload a fresh consumer lockfile as an artifact instead of running the drift check
+        type: boolean
+        default: false
+  push:
+    branches: ['scratch/drift-*']
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: drift
+  cancel-in-progress: false
+
+jobs:
+  drift:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.regenerate) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.5
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Pack the package
+        run: |
+          set -euo pipefail
+          pnpm pack
+          test -f nevrlabs-strata-0.0.0.tgz
+
+      # A new site's install: the fixture as a site copies it, without the pin.
+      - name: Copy the fixture outside the repository, without the lockfile
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/drift.XXXXXX")
+          cp -R test/fixtures/consumer/. "$scratch/"
+          rm "$scratch/pnpm-lock.yaml"
+          mv nevrlabs-strata-0.0.0.tgz "$scratch/"
+          echo "SCRATCH=$scratch" >> "$GITHUB_ENV"
+
+      - name: Install what the registry resolves today
+        working-directory: ${{ env.SCRATCH }}
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Which dependencies moved since the pin
+        working-directory: ${{ env.SCRATCH }}
+        run: |
+          set -euo pipefail
+          diff "$GITHUB_WORKSPACE/test/fixtures/consumer/pnpm-lock.yaml" pnpm-lock.yaml --unified=0 > moved.diff || true
+          {
+            echo "## Dependencies the pin does not have (committed \`<\`, registry today \`>\`)"
+            echo
+            grep -E "^[<>] +[^ ]+@[0-9][^:(]*:?$|^[<>] +version:" moved.diff | sort -u | head -60 || true
+          } > moved.md
+          cat moved.md
+
+      - name: Generate the site's Worker types
+        working-directory: ${{ env.SCRATCH }}
+        run: pnpm exec wrangler types
+
+      - name: Build the site
+        working-directory: ${{ env.SCRATCH }}
+        run: pnpm exec astro build
+
+      - name: Apply the package's migrations to the site's own local D1
+        working-directory: ${{ env.SCRATCH }}
+        run: pnpm exec wrangler d1 migrations apply DB --local --config wrangler.jsonc --persist-to .wrangler/drift
+
+      # K4: the reviewed list against the script today's dependency set builds.
+      - name: The unpinned build against the reviewed CSP list
+        id: check
+        working-directory: ${{ env.SCRATCH }}
+        run: |
+          set -euo pipefail
+          pnpm exec astro preview --port 4400 > preview.log 2>&1 &
+          preview=$!
+          trap 'kill "$preview" 2>/dev/null || true' EXIT
+          url=http://localhost:4400/docs/
+          code=000
+          for _ in $(seq 1 60); do
+            code=$(curl -s -o page.html -D page.hdr -w '%{http_code}' "$url" || true)
+            [ "$code" = 200 ] && break
+            sleep 1
+          done
+          if [ "$code" != 200 ]; then
+            tail -40 preview.log
+            echo "::error::$url answered $code"
+            exit 1
+          fi
+          header=$(tr -d '\r' < page.hdr | grep -i '^content-security-policy:' | sed 's/^[^:]*: //')
+          {
+            echo "The page is $(wc -c < page.html) bytes; the reviewed list is src/csp.ts at this commit."
+            node node_modules/@nevrlabs/strata/scripts/csp-hashes.mjs "$header" page.html
+            echo "- ✅ every inline script a new site's install builds today is named in the reviewed list"
+          } 2>&1 | tee drift.txt
+
+      - name: Report
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ steps.check.outcome }}
+        run: |
+          set -euo pipefail
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          open=$(gh issue list --label drift --state open --json number --jq '.[0].number // empty')
+          if [ "$OUTCOME" = success ]; then
+            if [ -n "$open" ]; then
+              gh issue close "$open" --comment "Green again: $run_url — the unpinned install builds only scripts the reviewed list names."
+              echo "- closed #$open"
+            else
+              echo "- no open drift issue"
+            fi
+            exit 0
+          fi
+          {
+            echo "The unpinned consumer fixture — the build a new site gets today — builds a script the reviewed CSP list does not name, or did not build. This is what the pin (\`test/fixtures/consumer/pnpm-lock.yaml\`) holds back from every pull request; K4 stays a list a person reviews."
+            echo
+            echo "Run: $run_url (ref \`$GITHUB_REF_NAME\`, outcome \`$OUTCOME\`)"
+            echo
+            echo '```'
+            if [ -f "$SCRATCH/drift.txt" ]; then cat "$SCRATCH/drift.txt"; else echo "(the check step left no transcript)"; fi
+            echo '```'
+            echo
+            if [ -f "$SCRATCH/moved.md" ]; then cat "$SCRATCH/moved.md"; fi
+            echo
+            echo "To resolve: review the printed script and add its hash to \`src/csp.ts\`; regenerate and commit the lockfile (\`gh workflow run drift.yml -f regenerate=true\`); the next green run closes this issue."
+          } > report.md
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body-file report.md
+            echo "- updated #$open"
+          else
+            gh issue create --title "Drift: the unpinned consumer fixture builds a script the CSP does not name" --label drift --body-file report.md
+          fi
+          exit 1
+
+  # After a change to the fixture's package.json: the lockfile must be
+  # regenerated in CI (this repository's hosts cannot run pnpm) and committed.
+  regenerate:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.regenerate }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.5
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Generate the lockfile beside the packed tarball
+        run: |
+          set -euo pipefail
+          pnpm pack
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/regen.XXXXXX")
+          cp -R test/fixtures/consumer/. "$scratch/"
+          mv nevrlabs-strata-0.0.0.tgz "$scratch/"
+          cd "$scratch"
+          pnpm install --lockfile-only
+          [ "$(grep -c '^overrides:' pnpm-lock.yaml)" = 0 ]
+          grep -E "^  wrangler@" pnpm-lock.yaml | head -1
+          echo "LOCK=$scratch/pnpm-lock.yaml" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: consumer-lock
+          path: ${{ env.LOCK }}
+          if-no-files-found: error
