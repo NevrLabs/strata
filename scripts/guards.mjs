@@ -12,6 +12,9 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
+import ts from 'typescript';
+
+import { BUN_SQLITE_ALLOWED } from '../eslint.k1.mjs';
 import { declarationDrift, generateDeclaration } from './declaration.mjs';
 
 const failures = [];
@@ -25,22 +28,63 @@ const walk = (dir) =>
 
 const sources = [...walk('src'), 'scripts/guards.mjs', 'astro.config.mjs', 'vitest.config.ts'];
 
-/* 1. K1 in .astro frontmatter. */
+/* 1. K1 in .astro scripts. */
 const K1 = /env\s*(\.\s*DB\b|\[\s*['"]DB['"]\s*\])|(\.\s*|\[\s*['"])(prepare|batch|exec|withSession)(['"]\s*\])?\s*\(/;
-/** K1 (design v0.8 L14): the Bun store's database module, store-only like `env.DB`. Import-shaped,
- * so the ambient declaration in `src/bun/types.d.ts` is not a use. */
-const K1_BUN = /\b(import|require)\b[^\n]*['"]bun:sqlite['"]/;
-/** Rule 4's predicate: a line either K1 pattern reports. */
-const k1Line = (line) => K1.test(line) || K1_BUN.test(line);
-/** K1's exceptions (design §7): the store, and the pre-Reader session lookup. */
+
+/** K1's Workers exceptions (design §7): the store, and the pre-Reader session lookup. */
 const EXCEPT = /^src\/(store\/|auth\/sessions\.ts$)/;
+
+/** The Bun allowlist is the same list `eslint.config.mjs` reads (design v0.8 L14). */
+const escapeGlob = (text) => text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+const BUN_ALLOWED = BUN_SQLITE_ALLOWED.map(
+  (glob) => new RegExp(`^${glob.split('**').map((part) => escapeGlob(part).replace(/\*/g, '[^/]*')).join('.*')}$`),
+);
+const bunAllowed = (file) => BUN_ALLOWED.some((pattern) => pattern.test(file));
+
+const ASTRO_FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+const ASTRO_SCRIPT = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+const BUN_CALL = /\b(?:import|require)\s*\(\s*(['"`])bun:sqlite\1/g;
+const SCRIPT_EXT = /\.(?:[cm]?ts|[cm]?js)x?$/;
+
+/** The script text of an .astro file, each part with its offset in the file. */
+function scriptsOf(file, text) {
+  if (!file.endsWith('.astro')) return [{ code: text, offset: 0 }];
+  const parts = [];
+  const front = text.match(ASTRO_FRONTMATTER);
+  if (front) parts.push({ code: front[1], offset: front.index + front[0].indexOf(front[1]) });
+  for (const match of text.matchAll(ASTRO_SCRIPT)) {
+    const code = match[1];
+    parts.push({ code, offset: match.index + match[0].indexOf(code) });
+  }
+  return parts;
+}
+
+/** K1 (design v0.8 L14): lines of `file` that import or re-export `bun:sqlite`. */
+function bunFindings(file, text) {
+  if (bunAllowed(file)) return [];
+  if (!file.endsWith('.astro') && !SCRIPT_EXT.test(file)) return [];
+  const lineOf = (offset) => text.slice(0, offset).split('\n').length;
+  const lines = new Set();
+  for (const { code, offset } of scriptsOf(file, text)) {
+    for (const imported of ts.preProcessFile(code, true, true).importedFiles) {
+      if (imported.fileName === 'bun:sqlite') lines.add(lineOf(offset + imported.pos));
+    }
+    for (const match of code.matchAll(BUN_CALL)) {
+      lines.add(lineOf(offset + match.index + match[0].search(/['"`]bun:sqlite['"`]/)));
+    }
+  }
+  return [...lines].sort((left, right) => left - right);
+}
+
 for (const file of sources.filter((path) => path.endsWith('.astro'))) {
-  readFileSync(file, 'utf8')
-    .split('\n')
-    .forEach((line, index) => {
-      if (line.trimStart().startsWith('//')) return;
-      if (k1Line(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
-    });
+  const text = readFileSync(file, 'utf8');
+  text.split('\n').forEach((line, index) => {
+    if (line.trimStart().startsWith('//')) return;
+    if (K1.test(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
+  });
+  for (const line of bunFindings(file, text)) {
+    fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
+  }
 }
 
 /* 2. K12: audit is append-only in code, not only in the schema. */
@@ -54,52 +98,74 @@ for (const file of sources.filter((path) => /\.(ts|mjs|astro|js)$/.test(path))) 
 }
 
 /* 3. K1's proof: every `// expect: <rule>` line in the fixtures is reported with that rule
- * by the real ESLint config, and every `// expect: K1` line is reported by rule 4 below.
- * The `bun:sqlite` fixture sits under a `src/plugin/`-shaped path so rule 4 reads it
- * where it applies (rule 4 scans `src/` alone; a fixture there would ship). */
+ * by the real ESLint config, and every `// expect: K1` line is reported by the guard's
+ * rule 4 with the same path decision. `// expect: none` asserts both allow it. */
 const fixtures = [
   'test/fixtures/k1-violation.ts',
   'test/fixtures/k1-violation.mjs',
   'test/fixtures/src/plugin/k1-bun-violation.mjs',
+  'test/fixtures/src/plugin/k1-bun-double.js',
+  'test/fixtures/src/plugin/k1-astro-violation.astro',
+  'test/fixtures/src/store/bun-adapter.ts',
+  'test/fixtures/src/bun/types.d.ts',
 ];
 for (const fixture of fixtures) {
-  const eslint = spawnSync(
-    process.execPath,
-    ['node_modules/eslint/bin/eslint.js', '--no-ignore', '--format', 'json', fixture],
-    { encoding: 'utf8' },
-  );
-  let reported;
-  try {
-    reported = JSON.parse(eslint.stdout)[0].messages;
-  } catch {
-    fail(`K1: ESLint did not report on ${fixture}: ${eslint.stderr.slice(0, 300)}`);
-    continue;
+  const text = readFileSync(fixture, 'utf8');
+  let reported = [];
+  if (!fixture.endsWith('.astro')) {
+    const eslint = spawnSync(
+      process.execPath,
+      ['node_modules/eslint/bin/eslint.js', '--no-ignore', '--format', 'json', fixture],
+      { encoding: 'utf8' },
+    );
+    try {
+      reported = JSON.parse(eslint.stdout)[0].messages;
+    } catch {
+      fail(`K1: ESLint did not report on ${fixture}: ${eslint.stderr.slice(0, 300)}`);
+      continue;
+    }
   }
-  readFileSync(fixture, 'utf8')
-    .split('\n')
-    .forEach((line, index) => {
-      const want = line.match(/\/\/ expect: (\S+)/)?.[1];
-      if (!want) return;
-      if (want === 'K1') {
-        const source = fixture.replace(/^test\/fixtures\//, '');
-        if (EXCEPT.test(source) || !k1Line(line)) {
-          fail(`K1: ${fixture}:${index + 1} is no longer reported by the guard's rule 4: ${line.trim()}`);
-        }
-        return;
+  const source = fixture.replace(/^test\/fixtures\//, '');
+  const guardLines = new Set(bunFindings(source, text));
+  text.split('\n').forEach((line, index) => {
+    const tag = line.match(/\/\/ expect:\s*(.+)$/)?.[1]?.trim();
+    if (!tag) return;
+    const lineNo = index + 1;
+    if (tag === 'none') {
+      const lint = reported.some(
+        (message) =>
+          message.line === lineNo &&
+          (message.ruleId === 'no-restricted-imports' || message.ruleId === 'no-restricted-syntax'),
+      );
+      if (lint || guardLines.has(lineNo)) {
+        fail(`K1: ${fixture}:${lineNo} is reported where the fixture requires none: ${line.trim()}`);
       }
-      const hit = reported.some((message) => message.line === index + 1 && message.ruleId === want);
-      if (!hit) fail(`K1: ${fixture}:${index + 1} is no longer reported as ${want}: ${line.trim()}`);
-    });
+      return;
+    }
+    for (const want of tag.split(/[\s,]+/).filter(Boolean)) {
+      if (want === 'K1') {
+        const guardHit = guardLines.has(lineNo) || (!EXCEPT.test(source) && K1.test(line));
+        if (!guardHit) fail(`K1: ${fixture}:${lineNo} is no longer reported by the guard's rule 4: ${line.trim()}`);
+      } else {
+        const hit = reported.some((message) => message.line === lineNo && message.ruleId === want);
+        if (!hit) fail(`K1: ${fixture}:${lineNo} is no longer reported as ${want}: ${line.trim()}`);
+      }
+    }
+  });
 }
 
 /* 4. K1 belt and braces: no D1 call, and no `bun:sqlite` import, in any source file outside the exceptions. */
-for (const file of sources.filter((path) => path.startsWith('src/') && !EXCEPT.test(path))) {
-  readFileSync(file, 'utf8')
-    .split('\n')
-    .forEach((line, index) => {
-      if (line.trimStart().startsWith('//') || line.trimStart().startsWith('*')) return;
-      if (k1Line(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
-    });
+for (const file of sources.filter((path) => path.startsWith('src/'))) {
+  const text = readFileSync(file, 'utf8');
+  if (file.endsWith('.astro')) continue;
+  for (const line of bunFindings(file, text)) {
+    fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
+  }
+  if (EXCEPT.test(file)) continue;
+  text.split('\n').forEach((line, index) => {
+    if (line.trimStart().startsWith('//') || line.trimStart().startsWith('*')) return;
+    if (K1.test(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
+  });
 }
 
 /* 5. Deploy secrets: GitHub refuses secret names that start with `GITHUB_`, so

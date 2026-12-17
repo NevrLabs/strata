@@ -82,6 +82,9 @@ if (process.env.STRATA_PRELOAD === '1') {
   const fixtures = await import('../store/fixtures');
   const archiveHelpers = await import('../archive');
   const syncDb = await import('../sync/db');
+  const attachments = await import('../../src/store/attachments');
+  const auth = await import('../../src/auth/index');
+  const fileRoute = await import('../../src/plugin/routes/files');
 
   const anon = types.anonymousReader;
 
@@ -90,6 +93,20 @@ if (process.env.STRATA_PRELOAD === '1') {
     applyMigrations(db.raw, allMigrations);
     runtime.DB = db;
     return db;
+  };
+
+  const fetchAttachment = async (reader: ReturnType<typeof fixtures.readerAt>, id: number) => {
+    const rewrites: string[] = [];
+    const context = {
+      params: { id: String(id) },
+      locals: { reader },
+      request: new Request(`https://strata.test/files/${id}`),
+      rewrite: async (to: string) => {
+        rewrites.push(to);
+        return new Response(`rewritten to ${to}`, { status: 404 });
+      },
+    } as unknown as Parameters<typeof fileRoute.GET>[0];
+    return { response: await fileRoute.GET(context), rewrites };
   };
 
   describe('spike 46b-1 parity over bun:sqlite', () => {
@@ -358,6 +375,104 @@ if (process.env.STRATA_PRELOAD === '1') {
         );
         expect(trigger.message).toMatch(/append-only/i);
         expect(await prep("SELECT path FROM pages WHERE path = '/trig'").first()).toBeNull();
+      }));
+
+    it('batch refuses a statement from another connection', () =>
+      caseRun('batch-foreign-connection', async () => {
+        const a = await fresh();
+        const b = openBunDb(':memory:');
+        applyMigrations(b.raw, allMigrations);
+        const prepA = prepare(a);
+        const prepB = prepare(b);
+        const runA = batch(a);
+
+        const foreignFirst = await rejection(
+          runA([
+            prepB("INSERT INTO pages (path, title) VALUES ('/foreign-first', 'Foreign')"),
+            prepA("INSERT INTO pages (path, title) VALUES ('/local-first', 'Local')"),
+          ]),
+        );
+        expect(foreignFirst.message).toMatch(/another connection/i);
+
+        const foreignLast = await rejection(
+          runA([
+            prepA("INSERT INTO pages (path, title) VALUES ('/local-last', 'Local')"),
+            prepB("INSERT INTO pages (path, title) VALUES ('/foreign-last', 'Foreign')"),
+          ]),
+        );
+        expect(foreignLast.message).toMatch(/another connection/i);
+
+        for (const db of [a, b]) {
+          const prep = prepare(db);
+          for (const path of ['/foreign-first', '/local-first', '/local-last', '/foreign-last']) {
+            expect(await prep('SELECT path FROM pages WHERE path = ?').bind(path).first()).toBeNull();
+          }
+        }
+      }));
+
+    it('K13: an attachment level is enforced on the files route', () =>
+      caseRun('k13-attachment-level', async () => {
+        const db = await fresh();
+        await fixtures.seed();
+        const prep = prepare(db);
+        const internal = (await pages.getPage(fixtures.readerAt(2), '/internal'))!;
+        await FILES.put('files/k13-own.png', 'body');
+        const id = await attachments.createAttachment(fixtures.operator(), internal.id, {
+          r2Key: 'files/k13-own.png',
+          sniffedType: 'image/png',
+          bytes: 4,
+          sha256: 'k13-own',
+        });
+        expect((await fetchAttachment(fixtures.readerAt(2), id)).response.status).toBe(200);
+
+        await prep('UPDATE attachments SET level = 4 WHERE id = ?').bind(id).run();
+
+        const miss = await fetchAttachment(fixtures.readerAt(2), 999999);
+        const hidden = await fetchAttachment(fixtures.readerAt(2), id);
+        expect(hidden.response.status).toBe(404);
+        expect(hidden.response.status).toBe(miss.response.status);
+        expect(await hidden.response.text()).toBe(await miss.response.text());
+        expect(hidden.rewrites).toEqual(miss.rewrites);
+        expect(hidden.rewrites).toEqual(['/404']);
+
+        const visible = await fetchAttachment(fixtures.readerAt(4), id);
+        expect(visible.response.status).toBe(200);
+        expect(await visible.response.text()).toBe('body');
+        expect(visible.rewrites).toEqual([]);
+      }));
+
+    it('K13: a page raise and archive are refused on the files route', () =>
+      caseRun('k13-page-raise-archive', async () => {
+        await fresh();
+        await fixtures.seed();
+        const internal = (await pages.getPage(fixtures.readerAt(2), '/internal'))!;
+        await FILES.put('files/k13-page.png', 'body');
+        const id = await attachments.createAttachment(fixtures.operator(), internal.id, {
+          r2Key: 'files/k13-page.png',
+          sniffedType: 'image/png',
+          bytes: 4,
+          sha256: 'k13-page',
+        });
+        expect((await fetchAttachment(fixtures.readerAt(2), id)).response.status).toBe(200);
+
+        await importer.importPages(fixtures.operator(), [
+          { path: '/internal', title: 'Internal', level: 4, body_md: 'raised' },
+        ]);
+        const miss = await fetchAttachment(fixtures.readerAt(2), 999999);
+        const missText = await miss.response.text();
+        const raised = await fetchAttachment(fixtures.readerAt(2), id);
+        expect(raised.response.status).toBe(404);
+        expect(raised.response.status).toBe(miss.response.status);
+        expect(await raised.response.text()).toBe(missText);
+        expect(raised.rewrites).toEqual(miss.rewrites);
+        expect((await fetchAttachment(fixtures.readerAt(4), id)).response.status).toBe(200);
+
+        await archiveHelpers.archive('/internal');
+        const archived = await fetchAttachment(fixtures.readerAt(4), id);
+        expect(archived.response.status).toBe(404);
+        expect(archived.response.status).toBe(miss.response.status);
+        expect(await archived.response.text()).toBe(missText);
+        expect(archived.rewrites).toEqual(miss.rewrites);
       }));
 
     it('changes() and last_row_id per statement', () =>
@@ -653,6 +768,104 @@ if (process.env.STRATA_PRELOAD === '1') {
         await sessions.deleteSession(sessionDb, idHash);
         expect(await sessions.readSession(sessionDb, idHash)).toBeNull();
         expect(await sessions.claimRefreshLock(sessionDb, 'missing', now, now + 30)).toBe(false);
+      }));
+
+    it('K6: five parallel requests at expiry make one token call', () =>
+      caseRun('k6-refresh-single-flight', async () => {
+        const db = await fresh();
+        const jose = await import('jose');
+        const issuer = 'https://idp-bun.test';
+        const secret = 'session-secret-that-is-at-least-32-chars';
+        const roles = {
+          'strata:clearance:confidential': { 'org-1': 'example.com' },
+          'strata:page:write': { 'org-1': 'example.com' },
+        };
+        const { privateKey, publicKey } = await jose.generateKeyPair('RS256');
+        const jwk = { ...(await jose.exportJWK(publicKey)), kid: 'key-1', alg: 'RS256', use: 'sig' };
+        const json = (body: unknown): Response =>
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        const mint = async (): Promise<string> => {
+          const at = Math.floor(Date.now() / 1000);
+          return new jose.SignJWT({
+            iss: issuer,
+            sub: 'user-1',
+            aud: 'client-1',
+            exp: at + 300,
+            iat: at,
+            'urn:zitadel:iam:org:project:roles': roles,
+          })
+            .setProtectedHeader({ alg: 'RS256', kid: 'key-1', typ: 'JWT' })
+            .sign(privateKey);
+        };
+        let tokenCalls = 0;
+        const now = Math.floor(Date.now() / 1000);
+        const sessionDb = { DB: db as unknown as import('../../src/auth/sessions').SessionDb['DB'] };
+        const id = await sessions.createSession(sessionDb, {
+          sub: 'user-1',
+          clearance: 1,
+          perms: [],
+          refreshEnc: await cookies.seal(secret, { refresh_token: 'refresh-1', deadline: now + 90 * sessions.DAY }),
+          idTokenEnc: null,
+          accessExp: now - 1,
+          expiresAt: now + 10 * sessions.DAY,
+        });
+        const authEnv: Parameters<typeof auth.resolveReader>[1] = {
+          DB: db,
+          OIDC_ISSUER: issuer,
+          OIDC_CLIENT_ID: 'client-1',
+          OIDC_CLIENT_SECRET: 'client-secret',
+          SESSION_SECRET: secret,
+        };
+        const originalFetch = globalThis.fetch;
+        const handler = async (input: string | URL | Request): Promise<Response> => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (url === `${issuer}/.well-known/openid-configuration`) {
+            return json({
+              authorization_endpoint: `${issuer}/authorize`,
+              token_endpoint: `${issuer}/token`,
+              jwks_uri: `${issuer}/jwks`,
+              revocation_endpoint: `${issuer}/revoke`,
+              end_session_endpoint: `${issuer}/logout`,
+            });
+          }
+          if (url === `${issuer}/jwks`) return json({ keys: [jwk] });
+          if (url === `${issuer}/token`) {
+            tokenCalls += 1;
+            return json({
+              access_token: 'access-1',
+              refresh_token: 'refresh-2',
+              expires_in: 300,
+              id_token: await mint(),
+            });
+          }
+          return new Response('not found', { status: 404 });
+        };
+        globalThis.fetch = handler as unknown as typeof fetch;
+        try {
+          const cookie = `${cookies.SESSION_COOKIE}=${id}`;
+          const readers = await Promise.all(
+            Array.from({ length: 5 }, () =>
+              auth.resolveReader(
+                new Request('https://wiki.test/docs/x', { headers: { cookie } }),
+                authEnv,
+                {} as unknown as ExecutionContext,
+              ),
+            ),
+          );
+          expect(tokenCalls).toBe(1);
+          for (const reader of readers) {
+            expect(reader).toMatchObject({ kind: 'user', sub: 'user-1', clearance: 3 });
+            expect(reader.perms).toContain('page:write');
+          }
+          const row = await sessions.readSession(sessionDb, await cookies.sha256Hex(id));
+          expect(row?.accessExp).toBeGreaterThan(now);
+          expect(row?.refreshEnc).not.toBeNull();
+        } finally {
+          globalThis.fetch = originalFetch;
+        }
       }));
 
     it('sync ownership and push sources', () =>

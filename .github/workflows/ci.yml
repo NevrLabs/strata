@@ -324,6 +324,7 @@ jobs:
         run: |
           set -euo pipefail
           . /tmp/nonode.env; no_node
+          test -f bun.lock
           bun install --frozen-lockfile
 
       # The Bun store is checked on its own: the shapes in src/bun/types.d.ts
@@ -334,16 +335,56 @@ jobs:
           . /tmp/nonode.env; no_node
           bun node_modules/typescript/bin/tsc -p tsconfig.bun.json
 
-      - name: The 15 parity cases (src/store/ unchanged, through the facade)
+      - name: The parity cases (the original 15, K13, K6; src/store/ unchanged)
         run: |
           set -euo pipefail
           . /tmp/nonode.env; no_node
-          bun test ./test/bun/db.test.ts
+          check_summary() {
+            local log="$1" min="$2"
+            local pass fail skip ran summaries
+            pass=$(awk '$2 == "pass" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            fail=$(awk '$2 == "fail" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            skip=$(awk '$2 == "skip" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            ran=$(awk '/^Ran [0-9]+ tests across 1 file\./ { n = $2 } END { print n }' "$log")
+            summaries=$(awk '/^Ran [0-9]+ tests across 1 file\./ { n += 1 } END { print n + 0 }' "$log")
+            skip=${skip:-0}
+            case "$pass" in ''|*[!0-9]*) pass=0 ;; esac
+            case "$fail" in ''|*[!0-9]*) fail=-1 ;; esac
+            case "$skip" in ''|*[!0-9]*) skip=-1 ;; esac
+            case "$ran" in ''|*[!0-9]*) ran=0 ;; esac
+            if [ "$summaries" -ne 1 ] || [ "$pass" -lt "$min" ] || [ "$fail" -ne 0 ] || [ "$skip" -ne 0 ] || [ "$ran" -lt "$min" ] || [ "$ran" -ne "$pass" ]; then
+              echo "::error::short Bun summary for $(basename "$log"): pass=$pass fail=$fail skip=$skip ran=$ran summaries=$summaries, need >= $min"
+              return 1
+            fi
+            echo "- $(basename "$log"): $pass pass, $fail fail, $ran tests"
+          }
+          log=/tmp/bun-db-test.log
+          bun test ./test/bun/db.test.ts | tee "$log"
+          check_summary "$log" 19
 
       - name: The seven existing D1 test files, unchanged, through the preload
         run: |
           set -euo pipefail
           . /tmp/nonode.env; no_node
+          check_summary() {
+            local log="$1" min="$2"
+            local pass fail skip ran summaries
+            pass=$(awk '$2 == "pass" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            fail=$(awk '$2 == "fail" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            skip=$(awk '$2 == "skip" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            ran=$(awk '/^Ran [0-9]+ tests across 1 file\./ { n = $2 } END { print n }' "$log")
+            summaries=$(awk '/^Ran [0-9]+ tests across 1 file\./ { n += 1 } END { print n + 0 }' "$log")
+            skip=${skip:-0}
+            case "$pass" in ''|*[!0-9]*) pass=0 ;; esac
+            case "$fail" in ''|*[!0-9]*) fail=-1 ;; esac
+            case "$skip" in ''|*[!0-9]*) skip=-1 ;; esac
+            case "$ran" in ''|*[!0-9]*) ran=0 ;; esac
+            if [ "$summaries" -ne 1 ] || [ "$pass" -lt "$min" ] || [ "$fail" -ne 0 ] || [ "$skip" -ne 0 ] || [ "$ran" -lt "$min" ] || [ "$ran" -ne "$pass" ]; then
+              echo "::error::short Bun summary for $(basename "$log"): pass=$pass fail=$fail skip=$skip ran=$ran summaries=$summaries, need >= $min"
+              return 1
+            fi
+            echo "- $(basename "$log"): $pass pass, $fail fail, $ran tests"
+          }
           for file in \
             test/store/pages.test.ts \
             test/store/revisions.test.ts \
@@ -353,6 +394,8 @@ jobs:
             test/store/attachments.test.ts \
             test/write/save.test.ts; do
             echo "=== $file"
-            STRATA_PRELOAD=1 bun test --preload ./test/bun/db.test.ts "$file"
+            log="/tmp/bun-$(basename "$file").log"
+            STRATA_PRELOAD=1 bun test --preload ./test/bun/db.test.ts "./$file" | tee "$log"
+            check_summary "$log" 1
             echo "- existing:$file passed"
           done

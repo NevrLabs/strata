@@ -63,3 +63,18 @@ declare type D1Database = import('../store/bun-db').BunDb;
 declare type D1PreparedStatement = import('../store/bun-db').BunPreparedStatement;
 declare type D1Result<T = unknown> = import('../store/bun-db').BunResult<T>;
 declare type R2ObjectBody = import('../store/bun-files').BunR2ObjectBody;
+/** The one Workers type the Bun harness passes to `resolveReader`; it ignores it. */
+declare type ExecutionContext = {
+  waitUntil(promise: Promise<unknown>): void;
+  passThroughOnException(): void;
+};
+
+/** The subset of `App.Locals` the route modules read (`src/env.d.ts` declares the full one). */
+declare namespace App {
+  interface Locals {
+    reader: import('../store/types').Reader;
+    notFound?: boolean;
+    refreshNow?: () => Promise<import('../store/types').Reader>;
+    cfContext?: ExecutionContext;
+  }
+}

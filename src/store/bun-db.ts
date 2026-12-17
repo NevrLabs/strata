@@ -95,6 +95,11 @@ class BunStatement implements BunPreparedStatement {
     private readonly params: readonly unknown[] = [],
   ) {}
 
+  /** Batch identity: only the connection that prepared the statement may run it. */
+  preparedOn(raw: SqliteDatabase): boolean {
+    return this.sqlite === raw;
+  }
+
   bind(...values: unknown[]): BunPreparedStatement {
     return new BunStatement(this.sqlite, this.sql, values);
   }
@@ -163,15 +168,23 @@ export function openBunDb(location = ':memory:'): BunDb {
   const raw = new Database(location) as SqliteDatabase;
   ensureForeignKeys(raw);
   // One batch is one transaction (D1 parity): a statement that throws rolls
-  // back the ones before it, so a refused write leaves nothing behind.
-  const batch = async <T>(statements: readonly BunPreparedStatement[]): Promise<BunResult<T>[]> =>
-    raw.transaction(() =>
-      statements.map((statement): BunResult<T> => {
-        if (!(statement instanceof BunStatement)) throw new Error('batch expects statements from this database');
+  // back the ones before it, so a refused write leaves nothing behind. Every
+  // statement is checked against this connection before any runs: a foreign
+  // statement would otherwise run on its own connection outside this
+  // transaction, committing a write this batch then rolls back here.
+  const batch = async <T>(statements: readonly BunPreparedStatement[]): Promise<BunResult<T>[]> => {
+    const checked = statements.map((statement) => {
+      if (!(statement instanceof BunStatement)) throw new Error('batch expects statements from this database');
+      if (!statement.preparedOn(raw)) throw new Error('batch refuses a statement from another connection');
+      return statement;
+    });
+    return raw.transaction(() =>
+      checked.map((statement): BunResult<T> => {
         const { rows, changes, lastRowId } = statement.executeSync();
         return { success: true, results: rows as T[], meta: { changes, last_row_id: lastRowId } };
       }),
     )();
+  };
   const database: BunD1Database = { prepare: (sql) => new BunStatement(raw, sql), batch };
   return { ...database, raw, close: () => void raw.close?.() };
 }
