@@ -43,7 +43,9 @@ const bunAllowed = (file) => BUN_ALLOWED.some((pattern) => pattern.test(file));
 
 const ASTRO_FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 const ASTRO_SCRIPT = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
-const BUN_CALL = /\b(?:import|require)\s*\(\s*(['"`])bun:sqlite\1/g;
+// Whitespace and JS comments may sit between the call's parts; the specifier is still literal.
+const GAP = `(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*)*`;
+const BUN_CALL = new RegExp(`\\b(?:import|require)${GAP}\\(${GAP}(['"\`])bun:sqlite\\1`, 'g');
 const SCRIPT_EXT = /\.(?:[cm]?ts|[cm]?js)x?$/;
 
 /** The script text of an .astro file, each part with its offset in the file. */
