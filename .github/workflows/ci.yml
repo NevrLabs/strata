@@ -274,3 +274,85 @@ jobs:
       # under .wrangler/home/. Full-repository checks only, as everywhere here.
       - name: The fixture builds refuse what §6 refuses
         run: bash test/fixtures/home/run.sh root
+
+  # Design v0.8 §11's gate: every Bun slice's tests run with no Node on PATH,
+  # beside the Node gates above, which stay as they are. The image is the one
+  # the spikes ran in (Bun 1.4.5); `bun.lock` is committed for this job alone.
+  bun-store:
+    name: Bun store parity (no Node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
+      options: --user 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Image tools the job needs (git)
+        run: |
+          set -euo pipefail
+          if ! command -v git >/dev/null 2>&1; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git ca-certificates
+          fi
+          git --version
+
+      # checkout is a Node action, so it runs before the strip. Every step after
+      # it sources the file and calls `no_node`, which fails the step if `node` is back.
+      - uses: actions/checkout@v4
+
+      - name: Strip Node shims from PATH
+        run: |
+          set -eu
+          echo "node before strip: $(command -v node || echo no-node)"
+          NEWPATH=$(printf '%s' "$PATH" | tr ':' '\n' \
+            | grep -v -e '^/usr/local/bun-node-fallback-bin$' -e '^/__e/node' \
+            | paste -sd:)
+          { printf 'export PATH='; printf '%q' "$NEWPATH"; printf '\n'; } > /tmp/nonode.env
+          cat >> /tmp/nonode.env <<'EOF'
+          no_node() {
+            [ "$(command -v node || echo no-node)" = no-node ] || { echo "::error::node is on PATH: $(command -v node)"; exit 1; }
+          }
+          EOF
+          . /tmp/nonode.env
+          no_node
+          echo "node after strip: no-node"
+          echo "bun: $(command -v bun) ($(bun --version))"
+
+      - name: Install, frozen (bun.lock; no Node)
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          bun install --frozen-lockfile
+
+      # The Bun store is checked on its own: the shapes in src/bun/types.d.ts
+      # stand in for @types/bun, and the root tsconfig excludes these files.
+      - name: Type-check the Bun store (tsconfig.bun.json)
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          bun node_modules/typescript/bin/tsc -p tsconfig.bun.json
+
+      - name: The 15 parity cases (src/store/ unchanged, through the facade)
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          bun test ./test/bun/db.test.ts
+
+      - name: The seven existing D1 test files, unchanged, through the preload
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          for file in \
+            test/store/pages.test.ts \
+            test/store/revisions.test.ts \
+            test/store/search.test.ts \
+            test/store/audit.test.ts \
+            test/store/levels.test.ts \
+            test/store/attachments.test.ts \
+            test/write/save.test.ts; do
+            echo "=== $file"
+            STRATA_PRELOAD=1 bun test --preload ./test/bun/db.test.ts "$file"
+            echo "- existing:$file passed"
+          done

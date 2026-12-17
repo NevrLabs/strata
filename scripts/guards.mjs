@@ -27,12 +27,16 @@ const sources = [...walk('src'), 'scripts/guards.mjs', 'astro.config.mjs', 'vite
 
 /* 1. K1 in .astro frontmatter. */
 const K1 = /env\s*(\.\s*DB\b|\[\s*['"]DB['"]\s*\])|(\.\s*|\[\s*['"])(prepare|batch|exec|withSession)(['"]\s*\])?\s*\(/;
+/** Rule 4's predicate: a line either K1 pattern reports. */
+const k1Line = (line) => K1.test(line);
+/** K1's exceptions (design §7): the store, and the pre-Reader session lookup. */
+const EXCEPT = /^src\/(store\/|auth\/sessions\.ts$)/;
 for (const file of sources.filter((path) => path.endsWith('.astro'))) {
   readFileSync(file, 'utf8')
     .split('\n')
     .forEach((line, index) => {
       if (line.trimStart().startsWith('//')) return;
-      if (K1.test(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
+      if (k1Line(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
     });
 }
 
@@ -46,8 +50,16 @@ for (const file of sources.filter((path) => /\.(ts|mjs|astro|js)$/.test(path))) 
     });
 }
 
-/* 3. K1's proof: every `// expect: <rule>` line in the fixtures is reported with that rule. */
-for (const fixture of ['test/fixtures/k1-violation.ts', 'test/fixtures/k1-violation.mjs']) {
+/* 3. K1's proof: every `// expect: <rule>` line in the fixtures is reported with that rule
+ * by the real ESLint config, and every `// expect: K1` line is reported by rule 4 below.
+ * The `bun:sqlite` fixture sits under a `src/plugin/`-shaped path so rule 4 reads it
+ * where it applies (rule 4 scans `src/` alone; a fixture there would ship). */
+const fixtures = [
+  'test/fixtures/k1-violation.ts',
+  'test/fixtures/k1-violation.mjs',
+  'test/fixtures/src/plugin/k1-bun-violation.mjs',
+];
+for (const fixture of fixtures) {
   const eslint = spawnSync(
     process.execPath,
     ['node_modules/eslint/bin/eslint.js', '--no-ignore', '--format', 'json', fixture],
@@ -65,19 +77,25 @@ for (const fixture of ['test/fixtures/k1-violation.ts', 'test/fixtures/k1-violat
     .forEach((line, index) => {
       const want = line.match(/\/\/ expect: (\S+)/)?.[1];
       if (!want) return;
+      if (want === 'K1') {
+        const source = fixture.replace(/^test\/fixtures\//, '');
+        if (EXCEPT.test(source) || !k1Line(line)) {
+          fail(`K1: ${fixture}:${index + 1} is no longer reported by the guard's rule 4: ${line.trim()}`);
+        }
+        return;
+      }
       const hit = reported.some((message) => message.line === index + 1 && message.ruleId === want);
       if (!hit) fail(`K1: ${fixture}:${index + 1} is no longer reported as ${want}: ${line.trim()}`);
     });
 }
 
-/* 4. K1 belt and braces: no D1 call in any source file outside the exceptions. */
-const EXCEPT = /^src\/(store\/|auth\/sessions\.ts$)/;
+/* 4. K1 belt and braces: no D1 call, and no `bun:sqlite` import, in any source file outside the exceptions. */
 for (const file of sources.filter((path) => path.startsWith('src/') && !EXCEPT.test(path))) {
   readFileSync(file, 'utf8')
     .split('\n')
     .forEach((line, index) => {
       if (line.trimStart().startsWith('//') || line.trimStart().startsWith('*')) return;
-      if (K1.test(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
+      if (k1Line(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
     });
 }
 
