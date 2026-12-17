@@ -153,18 +153,30 @@ jobs:
           set -euo pipefail
           committed="$GITHUB_WORKSPACE/test/fixtures/consumer/pnpm-lock.yaml"
           [ -f "$committed" ] || { echo "::error::test/fixtures/consumer/pnpm-lock.yaml is absent: the fixture's resolution is not pinned"; exit 1; }
-          locked=$(grep -E "^  wrangler@[^'(:]+" "$committed" | head -1 | sed -E "s/^  wrangler@([^'(:]+).*/\1/")
+          # The direct importer's version, not the first package key that matches.
+          locked=$(awk '/^      wrangler:$/ { f = 1 } f && /version: / { sub(/^ *version: /, ""); sub(/\(.*/, ""); print; exit }' "$committed")
           resolved=$(node -p "JSON.parse(require('fs').readFileSync('node_modules/wrangler/package.json', 'utf8')).version")
           latest=$(pnpm view wrangler version || echo unknown)
           echo "- wrangler: locked ${locked:-none}, resolved $resolved, registry latest $latest"
           [ -n "$locked" ] && [ "$resolved" = "$locked" ]
-          other=$(diff "$committed" pnpm-lock.yaml | grep -E '^[<>]' | grep -v -E 'integrity:|nevrlabs-strata' || true)
-          if [ -n "$other" ]; then
-            printf '%s\n' "$other" | head -40
-            echo "::error::test/fixtures/consumer/pnpm-lock.yaml is stale for a registry dependency — regenerate it"
+          # Only the digest of the local tarball may differ: normalise exactly that line in
+          # both files, then compare whole files. A changed registry digest, a changed
+          # specifier or peer, or a read error all fail here.
+          norm() { sed -E '/tarball: file:nevrlabs-strata-0\.0\.0\.tgz/ s/integrity: sha512-[A-Za-z0-9+\/=]+/integrity: sha512-local/' "$1"; }
+          norm "$committed" > committed.norm
+          norm pnpm-lock.yaml > installed.norm
+          status=0
+          diff committed.norm installed.norm > pin.diff || status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "::error::could not compare test/fixtures/consumer/pnpm-lock.yaml with the lockfile pnpm wrote (diff exit $status)"
             exit 1
           fi
-          echo "- ✅ the lockfile pnpm wrote differs from the committed one in the tarball's integrity line only"
+          if [ "$status" = 1 ]; then
+            head -40 pin.diff
+            echo "::error::test/fixtures/consumer/pnpm-lock.yaml is stale for a registry dependency or the package's metadata — regenerate it"
+            exit 1
+          fi
+          echo "- ✅ the lockfile pnpm wrote equals the committed one but for the local tarball's digest"
 
       - name: The package loads natively, through the exports map
         working-directory: ${{ env.SCRATCH }}

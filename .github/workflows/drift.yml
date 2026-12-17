@@ -25,13 +25,12 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: drift
-  cancel-in-progress: false
-
 jobs:
   drift:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.regenerate) }}
+    concurrency:
+      group: drift-check
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -72,7 +71,12 @@ jobs:
         working-directory: ${{ env.SCRATCH }}
         run: |
           set -euo pipefail
-          diff "$GITHUB_WORKSPACE/test/fixtures/consumer/pnpm-lock.yaml" pnpm-lock.yaml > moved.diff || true
+          status=0
+          diff "$GITHUB_WORKSPACE/test/fixtures/consumer/pnpm-lock.yaml" pnpm-lock.yaml > moved.diff || status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "::error::could not compare the committed lockfile with the one the registry resolved (diff exit $status)"
+            exit 1
+          fi
           {
             echo "## Dependencies the pin does not have (committed \`<\`, registry today \`>\`)"
             echo
@@ -125,6 +129,9 @@ jobs:
             code=$(curl --silent --show-error --fail --output page.html --dump-header page.hdr -w '%{http_code}' "$url")
             echo "- one complete transfer: $url answered $code ($(wc -c < page.html) bytes); the reviewed list is src/csp.ts at this commit."
             [ "$code" = 200 ]
+            # The page is the seeded one, so the bytes hashed are the whole page and not an error or a shell.
+            grep -q 'by Strata and rendered through Starlight' page.html
+            echo "- the seeded sentence is in the page"
             header=$(tr -d '\r' < page.hdr | grep -i '^content-security-policy:' | sed 's/^[^:]*: //')
             node "$GITHUB_WORKSPACE/scripts/csp-policy.mjs" --selftest
             node "$GITHUB_WORKSPACE/scripts/csp-policy.mjs" "$header"
@@ -150,6 +157,9 @@ jobs:
   report:
     needs: drift
     if: ${{ always() && needs.drift.result != 'skipped' }}
+    concurrency:
+      group: drift-report
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -191,6 +201,13 @@ jobs:
             echo "- cancelled: nothing to report"
             exit 0
           fi
+          # A newer run on the default branch owns the tracker from here: its result is the current one.
+          newer=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow drift.yml --branch "$DEFAULT_BRANCH" --limit 10 --json databaseId --jq '[.[] | select(.databaseId > '"$GITHUB_RUN_ID"')] | length')
+          if [ "$newer" -gt 0 ]; then
+            echo "- superseded by a newer run on $DEFAULT_BRANCH: nothing written"
+            [ "$OUTCOME" = success ] || exit 1
+            exit 0
+          fi
           open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label drift --state open --json number --jq '.[0].number // empty')
           if [ "$OUTCOME" = success ]; then
             if [ -n "$open" ]; then
@@ -215,6 +232,9 @@ jobs:
   # lockfile is removed first, so no old pin survives.
   regenerate:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.regenerate }}
+    concurrency:
+      group: drift-regenerate
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
