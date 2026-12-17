@@ -3,3 +3,4 @@ const label = 'open';
 ---
 <!-- an example: import("bun:sqlite") is refused outside the adapter --><!-- expect: none -->
 <p>{label === 'open' ? 'open' : 'closed'}</p> <!-- expect: none -->
+<pre>import("bun:sqlite")</pre> <!-- expect: K1: text that spells the call is refused too; put examples in an HTML comment -->

@@ -2,3 +2,5 @@
 // @ts-nocheck
 ---
 <p>{typeof (await import("bun:sqlite")).Database}</p> <!-- expect: K1 -->
+<p>{typeof (await import(/* @vite-ignore */ "bun:sqlite")).Database}</p> <!-- expect: K1 -->
+<p>{typeof (await import /* before the paren */ (`bun:sqlite`)).Database}</p> <!-- expect: K1 -->
