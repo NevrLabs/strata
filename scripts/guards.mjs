@@ -10,7 +10,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 
 import ts from 'typescript';
 
@@ -106,6 +106,9 @@ const fixtures = [
   'test/fixtures/src/plugin/k1-bun-violation.mjs',
   'test/fixtures/src/plugin/k1-bun-double.js',
   'test/fixtures/src/plugin/k1-astro-violation.astro',
+  'test/fixtures/src/plugin/k1-astro-expression.astro',
+  'test/fixtures/src/plugin/k1-astro-script.astro',
+  'test/fixtures/src/plugin/k1-astro-allowed.astro',
   'test/fixtures/src/store/bun-adapter.ts',
   'test/fixtures/src/bun/types.d.ts',
 ];
@@ -128,7 +131,7 @@ for (const fixture of fixtures) {
   const source = fixture.replace(/^test\/fixtures\//, '');
   const guardLines = new Set(bunFindings(source, text));
   text.split('\n').forEach((line, index) => {
-    const tag = line.match(/\/\/ expect:\s*(.+)$/)?.[1]?.trim();
+    const tag = line.match(/(?:\/\/|<!--)\s*expect:\s*(.+?)(?:\s*-->\s*)?$/)?.[1]?.trim();
     if (!tag) return;
     const lineNo = index + 1;
     if (tag === 'none') {
@@ -154,14 +157,22 @@ for (const fixture of fixtures) {
   });
 }
 
-/* 4. K1 belt and braces: no D1 call, and no `bun:sqlite` import, in any source file outside the exceptions. */
-for (const file of sources.filter((path) => path.startsWith('src/'))) {
+/* 4. K1 belt and braces: no `bun:sqlite` import outside the allowlist, and no
+ * D1 call outside the store. The Bun scan reads the same script roots as lint. */
+const SCRIPT_ROOTS = ['src', 'test', 'scripts'];
+const ROOT_SCRIPTS = readdirSync('.').filter((name) => SCRIPT_EXT.test(name));
+const scriptFiles = [...walk('src'), ...walk('test'), ...walk('scripts'), ...ROOT_SCRIPTS];
+/** The file selector: the lint roots' script files, never the intentional fixtures. */
+const bunScope = (file) => SCRIPT_EXT.test(file) && file.startsWith('src/');
+for (const file of scriptFiles.filter(bunScope)) {
   const text = readFileSync(file, 'utf8');
-  if (file.endsWith('.astro')) continue;
   for (const line of bunFindings(file, text)) {
     fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
   }
+}
+for (const file of sources.filter((path) => path.startsWith('src/') && !path.endsWith('.astro'))) {
   if (EXCEPT.test(file)) continue;
+  const text = readFileSync(file, 'utf8');
   text.split('\n').forEach((line, index) => {
     if (line.trimStart().startsWith('//') || line.trimStart().startsWith('*')) return;
     if (K1.test(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
@@ -202,6 +213,59 @@ try {
   }
 } catch (error) {
   fail(`types: ${DECLARATION} cannot be generated from src/plugin/index.js: ${error.message}`);
+}
+
+/* 7. K1's scope is the lint's roots, proved on paths this checkout does not yet
+ * have: a test helper and a script, with a dynamic literal and a template. The
+ * allowed adapter and the ambient declaration stay clean. */
+for (const [file, code] of [
+  ['test/bun/helper.mjs', "export const load = () => import('bun:sqlite');"],
+  ['test/bun/helper.mjs', 'export const load = () => import(`bun:sqlite`);'],
+  ['scripts/helper.mjs', "export const load = () => import('bun:sqlite');"],
+  ['scripts/helper.mjs', 'export const load = () => import(`bun:sqlite`);'],
+]) {
+  const found = bunFindings(file, code).length;
+  if (!bunScope(file) || found !== 1) {
+    fail(`K1: ${file} is outside the Bun scan (selected=${bunScope(file)}, findings=${found}): ${code}`);
+  }
+}
+for (const [file, code] of [
+  ['src/store/bun-env.ts', "import { Database } from 'bun:sqlite';"],
+  ['src/bun/types.d.ts', "declare module 'bun:sqlite' {}"],
+]) {
+  if (!bunScope(file) || bunFindings(file, code).length !== 0) {
+    fail(`K1: the allowlisted ${file} must stay clean (selected=${bunScope(file)})`);
+  }
+}
+
+/* 8. The Bun declarations belong to tsconfig.bun.json alone (design v0.8 §11):
+ * the root program excludes both the real one and its fixture mirror. */
+const programFiles = (config) => {
+  const parsed = ts.getParsedCommandLineOfConfigFile(
+    join(process.cwd(), config),
+    {},
+    {
+      ...ts.sys,
+      onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
+        throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
+      },
+    },
+  );
+  if (parsed === undefined) throw new Error(`${config} could not be read`);
+  return parsed.fileNames.map((name) => relative(process.cwd(), name).split('\\').join('/'));
+};
+try {
+  const root = programFiles('tsconfig.json');
+  for (const declaration of ['src/bun/types.d.ts', 'test/fixtures/src/bun/types.d.ts']) {
+    if (root.includes(declaration)) {
+      fail(`types: tsconfig.json's root program includes ${declaration}; it belongs to tsconfig.bun.json only`);
+    }
+  }
+  if (!programFiles('tsconfig.bun.json').includes('src/bun/types.d.ts')) {
+    fail('types: tsconfig.bun.json does not include src/bun/types.d.ts');
+  }
+} catch (error) {
+  fail(`types: the Bun declaration programs cannot be read: ${error.message}`);
 }
 
 /* Report: a guard that cannot fail proves nothing. */
