@@ -59,6 +59,57 @@ function scriptsOf(file, text) {
   return parts;
 }
 
+/** Replace comment text with spaces, keeping every offset and newline, so prose in a comment is not read as an import. */
+function blankJsComments(code) {
+  const out = code.split('');
+  const blank = (start, end) => {
+    for (let i = start; i < end; i += 1) {
+      if (out[i] !== '\n' && out[i] !== '\r') out[i] = ' ';
+    }
+  };
+  let i = 0;
+  while (i < code.length) {
+    const char = code[i];
+    if (char === "'" || char === '"' || char === '`') {
+      i += 1;
+      while (i < code.length && code[i] !== char) {
+        if (code[i] === '\\') i += 1;
+        i += 1;
+      }
+      i += 1;
+    } else if (char === '/' && code[i + 1] === '/') {
+      let end = code.indexOf('\n', i);
+      if (end === -1) end = code.length;
+      blank(i, end);
+      i = end;
+    } else if (char === '/' && code[i + 1] === '*') {
+      const close = code.indexOf('*/', i + 2);
+      const end = close === -1 ? code.length : close + 2;
+      blank(i, end);
+      i = end;
+    } else {
+      i += 1;
+    }
+  }
+  return out.join('');
+}
+
+/** The .astro text with comments blanked, offsets kept, so an expression is read where it executes. */
+function astroCode(text) {
+  const out = text.split('');
+  const blocks = [];
+  const front = text.match(ASTRO_FRONTMATTER);
+  if (front) blocks.push([front.index, front.index + front[0].length]);
+  for (const match of text.matchAll(ASTRO_SCRIPT)) blocks.push([match.index, match.index + match[0].length]);
+  for (const [start, end] of blocks) {
+    const blanked = blankJsComments(text.slice(start, end));
+    for (let i = 0; i < blanked.length; i += 1) out[start + i] = blanked[i];
+  }
+  return out
+    .join('')
+    .replace(/<!--[\s\S]*?-->/g, (comment) => comment.replace(/[^\r\n]/g, ' '));
+}
+
 /** K1 (design v0.8 L14): lines of `file` that import or re-export `bun:sqlite`. */
 function bunFindings(file, text) {
   if (bunAllowed(file)) return [];
@@ -69,9 +120,10 @@ function bunFindings(file, text) {
     for (const imported of ts.preProcessFile(code, true, true).importedFiles) {
       if (imported.fileName === 'bun:sqlite') lines.add(lineOf(offset + imported.pos));
     }
-    for (const match of code.matchAll(BUN_CALL)) {
-      lines.add(lineOf(offset + match.index + match[0].search(/['"`]bun:sqlite['"`]/)));
-    }
+  }
+  const scanned = file.endsWith('.astro') ? astroCode(text) : text;
+  for (const match of scanned.matchAll(BUN_CALL)) {
+    lines.add(lineOf(match.index + match[0].search(/['"`]bun:sqlite['"`]/)));
   }
   return [...lines].sort((left, right) => left - right);
 }
@@ -163,7 +215,10 @@ const SCRIPT_ROOTS = ['src', 'test', 'scripts'];
 const ROOT_SCRIPTS = readdirSync('.').filter((name) => SCRIPT_EXT.test(name));
 const scriptFiles = [...walk('src'), ...walk('test'), ...walk('scripts'), ...ROOT_SCRIPTS];
 /** The file selector: the lint roots' script files, never the intentional fixtures. */
-const bunScope = (file) => SCRIPT_EXT.test(file) && SCRIPT_ROOTS.includes(file.split('/')[0]) && file.startsWith('src/');
+const bunScope = (file) =>
+  SCRIPT_EXT.test(file) &&
+  !file.startsWith('test/fixtures/') &&
+  (SCRIPT_ROOTS.some((root) => file.startsWith(`${root}/`)) || !file.includes('/'));
 for (const file of scriptFiles.filter(bunScope)) {
   const text = readFileSync(file, 'utf8');
   for (const line of bunFindings(file, text)) {
@@ -218,15 +273,14 @@ try {
 /* 7. K1's scope is the lint's roots, proved on paths this checkout does not yet
  * have: a test helper and a script, with a dynamic literal and a template. The
  * allowed adapter and the ambient declaration stay clean. */
-for (const [file, code] of [
-  ['test/bun/helper.mjs', "export const load = () => import('bun:sqlite');"],
-  ['test/bun/helper.mjs', 'export const load = () => import(`bun:sqlite`);'],
-  ['scripts/helper.mjs', "export const load = () => import('bun:sqlite');"],
-  ['scripts/helper.mjs', 'export const load = () => import(`bun:sqlite`);'],
-]) {
-  const found = bunFindings(file, code).length;
-  if (!bunScope(file) || found !== 1) {
-    fail(`K1: ${file} is outside the Bun scan (selected=${bunScope(file)}, findings=${found}): ${code}`);
+const loader = (specifier) => `export const load = () => import(${specifier});`;
+for (const file of ['test/bun/helper.mjs', 'scripts/helper.mjs']) {
+  for (const specifier of ["'bun:sqlite'", '`bun:sqlite`']) {
+    const code = loader(specifier);
+    const found = bunFindings(file, code).length;
+    if (!bunScope(file) || found !== 1) {
+      fail(`K1: ${file} is outside the Bun scan (selected=${bunScope(file)}, findings=${found}): ${code}`);
+    }
   }
 }
 for (const [file, code] of [
