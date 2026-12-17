@@ -359,7 +359,7 @@ jobs:
             echo "- $(basename "$log"): $pass pass, $fail fail, $ran tests"
           }
           log=/tmp/bun-db-test.log
-          bun test ./test/bun/db.test.ts | tee "$log"
+          bun test ./test/bun/db.test.ts 2>&1 | tee "$log"
           check_summary "$log" 19
 
       - name: The seven existing D1 test files, unchanged, through the preload
@@ -395,7 +395,7 @@ jobs:
             test/write/save.test.ts; do
             echo "=== $file"
             log="/tmp/bun-$(basename "$file").log"
-            STRATA_PRELOAD=1 bun test --preload ./test/bun/db.test.ts "./$file" | tee "$log"
+            STRATA_PRELOAD=1 bun test --preload ./test/bun/db.test.ts "./$file" 2>&1 | tee "$log"
             check_summary "$log" 1
             echo "- existing:$file passed"
           done
