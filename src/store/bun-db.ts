@@ -166,7 +166,7 @@ export function openBunDb(location = ':memory:'): BunDb {
   // back the ones before it, so a refused write leaves nothing behind.
   const batch = async <T>(statements: readonly BunPreparedStatement[]): Promise<BunResult<T>[]> =>
     raw.transaction(() =>
-      statements.map((statement) => {
+      statements.map((statement): BunResult<T> => {
         if (!(statement instanceof BunStatement)) throw new Error('batch expects statements from this database');
         const { rows, changes, lastRowId } = statement.executeSync();
         return { success: true, results: rows as T[], meta: { changes, last_row_id: lastRowId } };
