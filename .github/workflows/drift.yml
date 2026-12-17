@@ -84,9 +84,12 @@ jobs:
         working-directory: ${{ env.SCRATCH }}
         run: pnpm exec astro build
 
+      # The fixture's own local state is a contract: `astro.config.mjs` names
+      # `.wrangler/consumer` to the adapter's `persistState`, and `astro preview`
+      # reads it there — so the migrations go to the same directory.
       - name: Apply the package's migrations to the site's own local D1
         working-directory: ${{ env.SCRATCH }}
-        run: pnpm exec wrangler d1 migrations apply DB --local --config wrangler.jsonc --persist-to .wrangler/drift
+        run: pnpm exec wrangler d1 migrations apply DB --local --config wrangler.jsonc --persist-to .wrangler/consumer
 
       # K4: the reviewed list against the script today's dependency set builds.
       - name: The unpinned build against the reviewed CSP list
@@ -106,6 +109,10 @@ jobs:
           done
           if [ "$code" != 200 ]; then
             tail -40 preview.log
+            # The status line names the refusal: a 503 body says why the Worker did not answer.
+            echo "--- the answer's body (first 600 bytes):"
+            head -c 600 page.html || true
+            echo
             echo "::error::$url answered $code"
             exit 1
           fi
