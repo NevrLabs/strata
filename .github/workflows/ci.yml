@@ -140,6 +140,32 @@ jobs:
         working-directory: ${{ env.SCRATCH }}
         run: pnpm install --no-frozen-lockfile
 
+      # The fixture's registry dependencies are pinned by its committed
+      # pnpm-lock.yaml: a non-frozen install keeps every locked version whose
+      # specifier did not change and re-resolves the tarball alone when the
+      # package changed. The pin is honoured when a resolved version is the
+      # locked one, and the lockfile pnpm wrote here differs from the committed
+      # one in the tarball's integrity line only. After a change to the
+      # fixture's package.json: `gh workflow run drift.yml -f regenerate=true`.
+      - name: The pin is honoured
+        working-directory: ${{ env.SCRATCH }}
+        run: |
+          set -euo pipefail
+          committed="$GITHUB_WORKSPACE/test/fixtures/consumer/pnpm-lock.yaml"
+          [ -f "$committed" ] || { echo "::error::test/fixtures/consumer/pnpm-lock.yaml is absent: the fixture's resolution is not pinned"; exit 1; }
+          locked=$(grep -E "^  wrangler@[^'(:]+" "$committed" | head -1 | sed -E "s/^  wrangler@([^'(:]+).*/\1/")
+          resolved=$(node -p "JSON.parse(require('fs').readFileSync('node_modules/wrangler/package.json', 'utf8')).version")
+          latest=$(pnpm view wrangler version)
+          echo "- wrangler: locked ${locked:-none}, resolved $resolved, registry latest $latest"
+          [ -n "$locked" ] && [ "$resolved" = "$locked" ]
+          other=$(diff "$committed" pnpm-lock.yaml | grep -E '^[<>]' | grep -v -E 'integrity:|nevrlabs-strata' || true)
+          if [ -n "$other" ]; then
+            printf '%s\n' "$other" | head -40
+            echo "::error::test/fixtures/consumer/pnpm-lock.yaml is stale for a registry dependency — regenerate it"
+            exit 1
+          fi
+          echo "- ✅ the lockfile pnpm wrote differs from the committed one in the tarball's integrity line only"
+
       - name: The package loads natively, through the exports map
         working-directory: ${{ env.SCRATCH }}
         run: node -e "import('@nevrlabs/strata').then(m => { if (typeof m.strata !== 'function') process.exit(1) })"
