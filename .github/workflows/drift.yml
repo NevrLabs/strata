@@ -29,7 +29,7 @@ jobs:
   drift:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.regenerate) }}
     concurrency:
-      group: drift-check
+      group: drift-check-${{ github.ref_name == github.event.repository.default_branch && 'default' || 'scratch' }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -154,18 +154,23 @@ jobs:
   # The only job with a token that writes issues. It runs no project code: it
   # reads the transcript the drift job kept and writes the tracking issue, on
   # the default branch alone — a what-if on a scratch branch prints its report.
+  # A scratch run has its own queue, so it can never replace a pending
+  # default-branch run.
   report:
     needs: drift
     if: ${{ always() && needs.drift.result != 'skipped' }}
     concurrency:
-      group: drift-report
+      group: drift-report-${{ github.ref_name == github.event.repository.default_branch && 'default' || 'scratch' }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
       issues: write
     steps:
+      # A drift job that failed before it had a transcript leaves no artifact;
+      # the report then says so instead of being skipped.
       - uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           name: drift-report
           path: report
