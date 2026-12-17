@@ -437,8 +437,7 @@ if (process.env.STRATA_PRELOAD === '1') {
 
     it('two-entry import', () =>
       caseRun('two-entry-import', async () => {
-        const db = await fresh();
-        const prep = prepare(db);
+        await fresh();
         const ids = await importer.importPages(fixtures.operator(), [
           { path: '/audited', title: 'Audited', level: 2, body_md: 'one' },
           { path: '/audited-two', title: 'Audited Two', level: 2, body_md: 'two' },
