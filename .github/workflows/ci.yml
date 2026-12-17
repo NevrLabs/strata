@@ -155,7 +155,7 @@ jobs:
           [ -f "$committed" ] || { echo "::error::test/fixtures/consumer/pnpm-lock.yaml is absent: the fixture's resolution is not pinned"; exit 1; }
           locked=$(grep -E "^  wrangler@[^'(:]+" "$committed" | head -1 | sed -E "s/^  wrangler@([^'(:]+).*/\1/")
           resolved=$(node -p "JSON.parse(require('fs').readFileSync('node_modules/wrangler/package.json', 'utf8')).version")
-          latest=$(pnpm view wrangler version)
+          latest=$(pnpm view wrangler version || echo unknown)
           echo "- wrangler: locked ${locked:-none}, resolved $resolved, registry latest $latest"
           [ -n "$locked" ] && [ "$resolved" = "$locked" ]
           other=$(diff "$committed" pnpm-lock.yaml | grep -E '^[<>]' | grep -v -E 'integrity:|nevrlabs-strata' || true)
