@@ -162,12 +162,16 @@ class BunStatement implements BunPreparedStatement {
 export function openBunDb(location = ':memory:'): BunDb {
   const raw = new Database(location) as SqliteDatabase;
   ensureForeignKeys(raw);
+  // One batch is one transaction (D1 parity): a statement that throws rolls
+  // back the ones before it, so a refused write leaves nothing behind.
   const batch = async <T>(statements: readonly BunPreparedStatement[]): Promise<BunResult<T>[]> =>
-    statements.map((statement) => {
-      if (!(statement instanceof BunStatement)) throw new Error('batch expects statements from this database');
-      const { rows, changes, lastRowId } = statement.executeSync();
-      return { success: true, results: rows as T[], meta: { changes, last_row_id: lastRowId } };
-    });
+    raw.transaction(() =>
+      statements.map((statement) => {
+        if (!(statement instanceof BunStatement)) throw new Error('batch expects statements from this database');
+        const { rows, changes, lastRowId } = statement.executeSync();
+        return { success: true, results: rows as T[], meta: { changes, last_row_id: lastRowId } };
+      }),
+    )();
   const database: BunD1Database = { prepare: (sql) => new BunStatement(raw, sql), batch };
   return { ...database, raw, close: () => void raw.close?.() };
 }

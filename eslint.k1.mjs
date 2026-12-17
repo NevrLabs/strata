@@ -21,3 +21,8 @@ export const D1_SYNTAX = [
 export const ENV_IMPORT = {
   paths: [{ name: 'cloudflare:workers', importNames: ['env'], message: 'K1: only src/store/ reads env.' }],
 };
+
+/** K1 (design v0.8 L14): `bun:sqlite` is the Bun store's D1 — `src/store/` only, like `env`. */
+export const BUN_SQLITE_IMPORT = {
+  paths: [{ name: 'bun:sqlite', message: 'K1: bun:sqlite access belongs in src/store/.' }],
+};

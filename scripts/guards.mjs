@@ -27,8 +27,11 @@ const sources = [...walk('src'), 'scripts/guards.mjs', 'astro.config.mjs', 'vite
 
 /* 1. K1 in .astro frontmatter. */
 const K1 = /env\s*(\.\s*DB\b|\[\s*['"]DB['"]\s*\])|(\.\s*|\[\s*['"])(prepare|batch|exec|withSession)(['"]\s*\])?\s*\(/;
+/** K1 (design v0.8 L14): the Bun store's database module, store-only like `env.DB`. Import-shaped,
+ * so the ambient declaration in `src/bun/types.d.ts` is not a use. */
+const K1_BUN = /\b(import|require)\b[^\n]*['"]bun:sqlite['"]/;
 /** Rule 4's predicate: a line either K1 pattern reports. */
-const k1Line = (line) => K1.test(line);
+const k1Line = (line) => K1.test(line) || K1_BUN.test(line);
 /** K1's exceptions (design §7): the store, and the pre-Reader session lookup. */
 const EXCEPT = /^src\/(store\/|auth\/sessions\.ts$)/;
 for (const file of sources.filter((path) => path.endsWith('.astro'))) {

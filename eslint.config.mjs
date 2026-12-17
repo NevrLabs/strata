@@ -1,10 +1,13 @@
 import tseslint from 'typescript-eslint';
 
 // K1's rules ship with the package (`eslint.k1.mjs`, exported as `./eslint/k1`).
-import { D1_SYNTAX, ENV_IMPORT } from './eslint.k1.mjs';
+import { BUN_SQLITE_IMPORT, D1_SYNTAX, ENV_IMPORT } from './eslint.k1.mjs';
 
 /** Every script extension, so a `.js`/`.mjs`/`.tsx` file cannot step around K1. */
 const EXT = '{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
+
+/** Both store-only modules: the Workers `env` and the Bun store's `bun:sqlite` (design v0.8 L14). */
+const STORE_IMPORTS = { paths: [...ENV_IMPORT.paths, ...BUN_SQLITE_IMPORT.paths] };
 
 
 export default [
@@ -39,7 +42,7 @@ export default [
     files: [`src/**/*.${EXT}`, `scripts/**/*.${EXT}`, `*.${EXT}`, `test/**/*.${EXT}`],
     rules: {
       'no-restricted-syntax': ['error', ...D1_SYNTAX],
-      'no-restricted-imports': ['error', ENV_IMPORT],
+      'no-restricted-imports': ['error', STORE_IMPORTS],
     },
   },
   {
@@ -67,7 +70,7 @@ export default [
     rules: {
       // The fixtures prove the import rule as well, so it is back on for them.
       'no-restricted-syntax': ['error', ...D1_SYNTAX],
-      'no-restricted-imports': ['error', ENV_IMPORT],
+      'no-restricted-imports': ['error', STORE_IMPORTS],
     },
   },
 ];
