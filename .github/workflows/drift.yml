@@ -9,6 +9,9 @@
 # `scratch/drift-*` branch runs the same check on that commit and prints the
 # report it would post (a what-if, and the way to prove the refusal).
 name: Drift — the unpinned consumer fixture
+# A check and a regeneration are told apart by name, so a report can be
+# superseded by a newer check alone (never by a regeneration or a pending run).
+run-name: ${{ inputs.regenerate && 'regenerate' || 'check' }}
 
 on:
   schedule:
@@ -29,7 +32,7 @@ jobs:
   drift:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.regenerate) }}
     concurrency:
-      group: drift-check-${{ github.ref_name == github.event.repository.default_branch && 'default' || 'scratch' }}
+      group: drift-check-${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'default' || 'scratch' }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -160,7 +163,7 @@ jobs:
     needs: drift
     if: ${{ always() && needs.drift.result != 'skipped' }}
     concurrency:
-      group: drift-report-${{ github.ref_name == github.event.repository.default_branch && 'default' || 'scratch' }}
+      group: drift-report-${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'default' || 'scratch' }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
@@ -183,21 +186,35 @@ jobs:
         run: |
           set -euo pipefail
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          {
-            echo "The unpinned consumer fixture — the build a new site gets today — builds a script the reviewed CSP list does not name, or did not build. This is what the pin (\`test/fixtures/consumer/pnpm-lock.yaml\`) holds back from every pull request; K4 stays a list a person reviews."
-            echo
-            echo "Run: $run_url (ref \`$GITHUB_REF_NAME\`, outcome \`$OUTCOME\`)"
-            echo
-            echo '```'
-            if [ -f report/drift.txt ]; then cat report/drift.txt; else echo "(the check left no transcript: the run failed before the page was served)"; fi
-            echo '```'
-            echo
-            if [ -f report/moved.md ]; then cat report/moved.md; fi
-            echo
-            echo "To resolve: review the printed script and add its hash to \`src/csp.ts\`; regenerate and commit the lockfile (\`gh workflow run drift.yml -f regenerate=true\`); the next green run on the default branch closes this issue."
-          } > report.md
-          if [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ]; then
-            echo "ref $GITHUB_REF_NAME is not $DEFAULT_BRANCH: the drift issue is the default branch's to write. The report would be:"
+          # With a transcript, the report is the refusal and its remedy. Without
+          # one, the run learned nothing about src/csp.ts and the report says so.
+          if [ -f report/drift.txt ]; then
+            {
+              echo "The unpinned consumer fixture — the build a new site gets today — builds a script the reviewed CSP list does not name. This is what the pin (\`test/fixtures/consumer/pnpm-lock.yaml\`) holds back from every pull request; K4 stays a list a person reviews."
+              echo
+              echo "Run: $run_url (ref \`$GITHUB_REF_NAME\`, outcome \`$OUTCOME\`)"
+              echo
+              echo '```'
+              cat report/drift.txt
+              echo '```'
+              echo
+              if [ -f report/moved.md ]; then cat report/moved.md; fi
+              echo
+              echo "To resolve: review the printed script and add its hash to \`src/csp.ts\`; regenerate and commit the lockfile (\`gh workflow run drift.yml -f regenerate=true\`); the next green run on the default branch closes this issue."
+            } > report.md
+            title="Drift: the unpinned consumer fixture builds a script the CSP does not name"
+          else
+            {
+              echo "The drift check failed before it could build and read the page, so nothing was compared. This run says nothing about \`src/csp.ts\`: no hash needs adding because of it."
+              echo
+              echo "Run: $run_url (ref \`$GITHUB_REF_NAME\`, outcome \`$OUTCOME\`). Read the failed step there; the usual causes are a registry or network failure during the unpinned install, or a preview that did not serve."
+            } > report.md
+            title="Drift check failed before it could check"
+          fi
+          # The live tracker is written by the default branch alone — the full ref,
+          # so a tag with the same short name is not mistaken for it.
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "ref $GITHUB_REF is not refs/heads/$DEFAULT_BRANCH: the drift issue is the default branch's to write. The report would be:"
             cat report.md
             [ "$OUTCOME" = success ] || [ "$OUTCOME" = cancelled ] || exit 1
             exit 0
@@ -206,10 +223,12 @@ jobs:
             echo "- cancelled: nothing to report"
             exit 0
           fi
-          # A newer run on the default branch owns the tracker from here: its result is the current one.
-          newer=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow drift.yml --branch "$DEFAULT_BRANCH" --limit 10 --json databaseId --jq '[.[] | select(.databaseId > '"$GITHUB_RUN_ID"')] | length')
+          # Only a newer completed check on the default branch supersedes this
+          # result: a regeneration, a pending or a cancelled run does not.
+          newer=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow drift.yml --branch "$DEFAULT_BRANCH" --limit 20 --json number,displayTitle,status,conclusion --jq '[.[] | select(.displayTitle == "check" and .status == "completed" and (.conclusion == "success" or .conclusion == "failure") and .number > '"$GITHUB_RUN_NUMBER"')] | length')
+          echo "- newer completed checks on $DEFAULT_BRANCH than run $GITHUB_RUN_NUMBER: $newer"
           if [ "$newer" -gt 0 ]; then
-            echo "- superseded by a newer run on $DEFAULT_BRANCH: nothing written"
+            echo "- superseded by a newer check on $DEFAULT_BRANCH: nothing written"
             [ "$OUTCOME" = success ] || exit 1
             exit 0
           fi
@@ -227,7 +246,7 @@ jobs:
             gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body-file report.md
             echo "- updated #$open"
           else
-            gh issue create --repo "$GITHUB_REPOSITORY" --title "Drift: the unpinned consumer fixture builds a script the CSP does not name" --label drift --body-file report.md
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --label drift --body-file report.md
           fi
           exit 1
 
