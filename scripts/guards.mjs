@@ -163,7 +163,7 @@ const SCRIPT_ROOTS = ['src', 'test', 'scripts'];
 const ROOT_SCRIPTS = readdirSync('.').filter((name) => SCRIPT_EXT.test(name));
 const scriptFiles = [...walk('src'), ...walk('test'), ...walk('scripts'), ...ROOT_SCRIPTS];
 /** The file selector: the lint roots' script files, never the intentional fixtures. */
-const bunScope = (file) => SCRIPT_EXT.test(file) && file.startsWith('src/');
+const bunScope = (file) => SCRIPT_EXT.test(file) && SCRIPT_ROOTS.includes(file.split('/')[0]) && file.startsWith('src/');
 for (const file of scriptFiles.filter(bunScope)) {
   const text = readFileSync(file, 'utf8');
   for (const line of bunFindings(file, text)) {
