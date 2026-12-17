@@ -169,6 +169,7 @@ jobs:
     permissions:
       contents: read
       issues: write
+      actions: read
     steps:
       # A drift job that failed before it had a transcript leaves no artifact;
       # the report then says so instead of being skipped.

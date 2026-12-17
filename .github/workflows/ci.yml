@@ -158,7 +158,10 @@ jobs:
           resolved=$(node -p "JSON.parse(require('fs').readFileSync('node_modules/wrangler/package.json', 'utf8')).version")
           latest=$(pnpm view wrangler version || echo unknown)
           echo "- wrangler: locked ${locked:-none}, resolved $resolved, registry latest $latest"
-          [ -n "$locked" ] && [ "$resolved" = "$locked" ]
+          if [ -z "$locked" ] || [ "$resolved" != "$locked" ]; then
+            echo "::error::wrangler: the fixture's importer locks '${locked:-nothing}' but ${resolved} is installed — test/fixtures/consumer/pnpm-lock.yaml is stale; regenerate it"
+            exit 1
+          fi
           # Only the digest of the local tarball may differ: normalise exactly that line in
           # both files, then compare whole files. A changed registry digest, a changed
           # specifier or peer, or a read error all fail here.
