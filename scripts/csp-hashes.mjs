@@ -30,8 +30,9 @@ function problems(header, html) {
     .filter((body) => !script.includes(hashOf(body)))
     .map(
       (body) =>
-        `inline script not in src/csp.ts, add ${hashOf(body)} after review: ` +
-        body.trim().slice(0, 120).replace(/\s+/g, ' '),
+        `inline script not in src/csp.ts, add ${hashOf(body)} after review ` +
+        `(${body.trim().length} chars, whitespace folded):\n    ` +
+        body.trim().replace(/\s+/g, ' '),
     );
 }
 

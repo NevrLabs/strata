@@ -15,6 +15,12 @@ export const SCRIPT_HASHES = [
   "'sha256-ucPfdYc9FPIvbmnn9ECv3eLKYLt8/heMPFQ+hNTn6jY='",
   "'sha256-wX2yOADeV+NMngflD5uYi3vl50SHC4sfM1EmylVjlX4='",
   "'sha256-yiTapURQAzVYqJIJXL03Gepg/022hHZUVvS4f8isCN8='",
+  // Starlight's theme script as a newer esbuild minifies it (template-literal strings, 802
+  // chars; the consumer job on 2026-12-17, PR #61 — reviewed: the theme key in localStorage,
+  // `data-theme` on <html>, the `starlight-theme-select` element, nothing else). The same script
+  // in its older minification is one of the entries above; both stay, so a site built by either
+  // toolchain keeps its theme toggle.
+  "'sha256-ouQU14NtEb8CeI9AWOob7LOC+0guh4HHNPUznftIIRg='",
   // Strata's own `src/components/Search.astro` script, which Astro inlines (small module).
   "'sha256-Uctxs34NXfgqsQm/inh6yVkXhXAa7UWMkd2bqg7x/R0='",
 ];
