@@ -41,7 +41,8 @@ const BUN_ALLOWED = BUN_SQLITE_ALLOWED.map(
 );
 const bunAllowed = (file) => BUN_ALLOWED.some((pattern) => pattern.test(file));
 
-const ASTRO_FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+// A BOM may precede the fence and the fence may carry trailing whitespace, as in Astro's compiler.
+const ASTRO_FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const ASTRO_SCRIPT = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
 // Whitespace and JS comments may sit between the call's parts; the specifier is still literal.
 const GAP = `(?:\\s|/\\*[\\s\\S]*?\\*/|//[^\\n]*)*`;
@@ -123,7 +124,7 @@ function bunFindings(file, text) {
       if (imported.fileName === 'bun:sqlite') lines.add(lineOf(offset + imported.pos));
     }
   }
-  const scanned = file.endsWith('.astro') ? astroCode(text) : text;
+  const scanned = file.endsWith('.astro') ? astroCode(text) : blankJsComments(text);
   for (const match of scanned.matchAll(BUN_CALL)) {
     lines.add(lineOf(match.index + match[0].search(/['"`]bun:sqlite['"`]/)));
   }

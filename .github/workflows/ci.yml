@@ -385,17 +385,20 @@ jobs:
             fi
             echo "- $(basename "$log"): $pass pass, $fail fail, $ran tests"
           }
-          for file in \
-            test/store/pages.test.ts \
-            test/store/revisions.test.ts \
-            test/store/search.test.ts \
-            test/store/audit.test.ts \
-            test/store/levels.test.ts \
-            test/store/attachments.test.ts \
-            test/write/save.test.ts; do
-            echo "=== $file"
+          # Each existing file must still register its baseline cases under Bun (design v0.8 §9: 50 in total).
+          for spec in \
+            test/store/pages.test.ts:5 \
+            test/store/revisions.test.ts:4 \
+            test/store/search.test.ts:4 \
+            test/store/audit.test.ts:4 \
+            test/store/levels.test.ts:2 \
+            test/store/attachments.test.ts:4 \
+            test/write/save.test.ts:27; do
+            file="${spec%%:*}"
+            minimum="${spec##*:}"
+            echo "=== $file (at least $minimum cases)"
             log="/tmp/bun-$(basename "$file").log"
             STRATA_PRELOAD=1 bun test --preload ./test/bun/db.test.ts "./$file" 2>&1 | tee "$log"
-            check_summary "$log" 1
+            check_summary "$log" "$minimum"
             echo "- existing:$file passed"
           done

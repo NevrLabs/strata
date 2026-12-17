@@ -46,8 +46,15 @@ export function initBunEnv(dataDir: string, migrationsDir = 'migrations'): BunEn
   if (!dataDir) throw new Error('STRATA_DATA_DIR is required (the directory holding db.sqlite and files/)');
   const filesDir = join(dataDir, 'files');
   mkdirSync(filesDir, { recursive: true });
+  // A repeated initialisation releases the previous environment; a failed one releases its own.
+  if (current) closeBunEnv();
   const db = openBunDb(join(dataDir, 'db.sqlite'));
-  migrate(db.raw, migrationsDir);
+  try {
+    migrate(db.raw, migrationsDir);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   current = {
     DB: db,
     FILES: createFileStore(filesDir),
