@@ -164,3 +164,101 @@ describe('rendering (§3, K3, K4)', () => {
     expect(html).toContain('<code');
   });
 });
+
+type RenderOptions = Parameters<typeof renderMarkdown>[1];
+const renderTitled = (body: string, title: string) =>
+  renderMarkdown(body, { currentPath: '/', visible: new Set<string>(), title } as RenderOptions);
+
+describe('one title: a leading body h1 equal to the page title (Handbook)', () => {
+  it('replaces the heading with its anchor and leaves it out of headings', () => {
+    const { html, headings } = renderTitled('# Welcome\n\nText', 'Welcome');
+
+    expect(html).not.toContain('<h1');
+    expect(html).toContain('<span id="welcome"></span>');
+    expect(html).toContain('<p>Text</p>');
+    expect(headings).toEqual([]);
+  });
+
+  it('keeps the slug reserved for a later heading of the same text', () => {
+    const { html, headings } = renderTitled('# Welcome\n\n## Welcome', 'Welcome');
+
+    expect(html).toContain('<span id="welcome"></span>');
+    expect(html).toContain('<h2 id="welcome-1">Welcome</h2>');
+    expect(headings).toEqual([{ depth: 2, slug: 'welcome-1', text: 'Welcome' }]);
+  });
+
+  it('keeps an h1 whose text differs from the page title', () => {
+    const { html, headings } = renderTitled('# Welcome\n\nText', 'Other');
+
+    expect(html).toContain('<h1 id="welcome">Welcome</h1>');
+    expect(headings).toEqual([{ depth: 1, slug: 'welcome', text: 'Welcome' }]);
+  });
+
+  it('keeps a leading h1 when no title is passed (the preview path)', () => {
+    expect(render('# Welcome\n\nText').html).toContain('<h1 id="welcome">Welcome</h1>');
+  });
+
+  it('keeps an h1 that is not the first block', () => {
+    const { html, headings } = renderTitled('Intro\n\n# Welcome', 'Welcome');
+
+    expect(html).toContain('<h1 id="welcome">Welcome</h1>');
+    expect(headings).toEqual([{ depth: 1, slug: 'welcome', text: 'Welcome' }]);
+  });
+
+  it('compares the visible text, so a formatted heading is still the duplicate', () => {
+    const { html, headings } = renderTitled('# *Welcome*\n\n## Welcome', 'Welcome');
+
+    expect(html).not.toContain('<h1');
+    expect(html).toContain('<span id="welcome"></span>');
+    expect(html).toContain('<h2 id="welcome-1">Welcome</h2>');
+    expect(headings).toEqual([{ depth: 2, slug: 'welcome-1', text: 'Welcome' }]);
+  });
+
+  it('keeps the id the heading had, from its source, when the source carries an entity', () => {
+    const { html, headings } = renderTitled('# A &amp; B\n\nText', 'A & B');
+
+    expect(html).not.toContain('<h1');
+    expect(html).toContain('<span id="a-amp-b"></span>');
+    expect(headings).toEqual([]);
+  });
+
+  it('K4: the anchor holds only the slug when the matching title is itself markup', () => {
+    const hostile = '"><img src=x onerror=alert(1)>';
+    const { html } = renderTitled(`# ${hostile}\n\nText`, hostile);
+
+    expect(html).not.toContain('<h1');
+    expect(html).not.toContain('<img');
+    expect(html.match(/<span id="([^"]*)"><\/span>/)?.[1]).toMatch(/^[\p{L}\p{N}_-]+$/u);
+  });
+
+  it('never treats a heading that carries an image as the duplicate: the image is content the title cannot repeat', () => {
+    const { html, headings } = renderTitled('# ![Welcome](/logo.png)\n\nText', 'Welcome');
+
+    expect(html).toContain('<h1');
+    expect(html).toContain('<img src="/logo.png"');
+    expect(headings.map((heading) => heading.depth)).toEqual([1]);
+  });
+
+  it('keeps a heading whose image sits beside the title text', () => {
+    const { html } = renderTitled('# ![Logo](/logo.png) Welcome\n\nText', 'Welcome');
+
+    expect(html).toContain('<h1');
+    expect(html).toContain('<img src="/logo.png"');
+  });
+
+  it('reads a soft line break inside the heading as the space it displays as', () => {
+    const { html, headings } = renderTitled('Welcome\nto Strata\n=========\n\nText', 'Welcome to Strata');
+
+    expect(html).not.toContain('<h1');
+    expect(html).toContain('<span id="welcome-to-strata"></span>');
+    expect(headings).toEqual([]);
+  });
+});
+
+describe('tables keep a scroll box under the theme', () => {
+  it('wraps a table, so a wide one scrolls inside the article instead of overflowing it', () => {
+    const { html } = render('| a | b |\n| --- | --- |\n| 1 | 2 |');
+
+    expect(html).toMatch(/^<div class="strata-table"><table>\n[\s\S]*<\/table><\/div>\n$/);
+  });
+});

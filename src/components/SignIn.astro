@@ -26,31 +26,28 @@ const next = Astro.locals.notFound ? '' : `?next=${encodeURIComponent(Astro.url.
 )}
 
 <style>
+  /* The theme colours `.strata-auth` as a text link; these keep the layout. */
   .strata-auth {
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    font-size: var(--sl-text-sm);
-    color: var(--sl-color-text-accent);
   }
   .strata-auth__name {
     max-width: 12rem;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: var(--sl-color-white);
   }
   .strata-auth button {
-    border: 1px solid var(--sl-color-gray-5);
-    border-radius: 0.375rem;
-    padding: 0.125rem 0.5rem;
+    border: 0;
+    padding: 0;
     background: transparent;
     color: inherit;
     font: inherit;
     cursor: pointer;
   }
-  .strata-auth button:hover,
-  .strata-auth:hover {
-    color: var(--sl-color-white);
+  .strata-auth button:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 </style>

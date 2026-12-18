@@ -12,6 +12,11 @@ const md = new MarkdownIt({ html: false, linkify: false });
 
 md.enable(['table', 'strikethrough']);
 
+// The theme sizes a table to the article's width; a table wider than that
+// scrolls inside this box instead of overflowing the article.
+md.renderer.rules.table_open = () => '<div class="strata-table"><table>\n';
+md.renderer.rules.table_close = () => '</table></div>\n';
+
 type Token = ReturnType<typeof md.parse>[number];
 
 // K4: relative links and an explicit scheme allowlist only.
@@ -118,14 +123,50 @@ export function pageLinks(body: string, currentPath: string, fromIndex = false):
  * link to anything else renders as plain text, exactly like a link to a page
  * that does not exist. `html: false` means stored Markdown can never inject
  * markup (K4).
+ *
+ * `title` is the page's own title, which Starlight draws above the body. A
+ * leading h1 whose visible text equals it would be a second title, so it
+ * becomes an empty anchor instead — unless the heading carries an image, which
+ * the title cannot repeat. The fragment still resolves, the slug (from the
+ * heading's source, so it is the id the heading had) stays reserved for later
+ * headings, and the heading is not listed in `headings`. Any other h1 renders
+ * as before.
  */
 export function renderMarkdown(
   body: string,
-  options: { currentPath: string; visible: ReadonlySet<string>; fromIndex?: boolean },
+  options: { currentPath: string; visible: ReadonlySet<string>; fromIndex?: boolean; title?: string },
 ): { html: string; headings: Heading[] } {
   const tokens = md.parse(body, {});
   const headings: Heading[] = [];
   const slug = createSlugger();
+
+  const head = tokens[0];
+  // The reader sees the heading's text, not its Markdown: `# *Welcome*` and
+  // `# A &amp; B` are the duplicates of the titles `Welcome` and `A & B`.
+  const first = tokens[1]?.type === 'inline' ? tokens[1] : undefined;
+  // An image is content the title cannot repeat: a heading that carries one is
+  // never the duplicate, whatever its alt text says.
+  const carriesImage = first?.children?.some((token) => token.type === 'image') ?? false;
+  const visible = first ? md.renderer.renderInlineAsText(first.children ?? [], md.options, {}) : '';
+  // A soft line break inside the heading is a space to the reader.
+  const squeeze = (text: string): string => text.trim().replace(/\s+/g, ' ');
+  if (
+    options.title !== undefined &&
+    head?.type === 'heading_open' &&
+    head.tag === 'h1' &&
+    first !== undefined &&
+    !carriesImage &&
+    squeeze(visible) === squeeze(options.title)
+  ) {
+    // The id comes from the heading's source: it is the id the heading had.
+    const id = slug(first.content);
+    head.type = 'html_block';
+    head.tag = '';
+    head.nesting = 0;
+    head.attrs = null;
+    head.content = `<span id="${id}"></span>`;
+    tokens.splice(1, 2); // the heading's inline content and closing tag
+  }
 
   tokens.forEach((token, index) => {
     if (token.type !== 'heading_open') return;
@@ -160,4 +201,30 @@ export function renderMarkdown(
   }
 
   return { html: md.renderer.render(tokens, md.options, {}), headings };
+}
+
+const ENTITIES: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+};
+
+/**
+ * A search snippet (§3) is a window of stored Markdown. Render it with the same
+ * markdown-it, keep an image's alternative text, strip the tags and decode what
+ * the renderer escaped, so a reader sees text and not `**`, backticks or a
+ * link's bare address. A window cut mid-marker may keep a stray character, and a
+ * window cut inside a link may keep its address: this is clipping for display,
+ * not redaction — the SQL decides what may be read (K3).
+ */
+export function plainText(markdown: string): string {
+  return md
+    .render(markdown)
+    .replace(/<img\b[^>]*\balt="([^"]*)"[^>]*>/g, '$1')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(?:amp|lt|gt|quot|#39);/g, (entity) => ENTITIES[entity] ?? entity)
+    .replace(/\s+/g, ' ')
+    .trim();
 }

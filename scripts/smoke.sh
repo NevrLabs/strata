@@ -118,6 +118,112 @@ else
   bad "the directly served 404 carries a next, or names the requested path"
 fi
 
+# --- Handbook theme: the plugin's stylesheet, keycaps and fonts ship with the page ---
+# The pair of keycaps the search button carries, joined with `+`, as rendered for one request.
+keycaps() {
+  node -e '
+const fs = require("fs");
+const html = fs.readFileSync(process.argv[1], "utf8");
+const button = html.match(/<button[^>]*data-open-modal[\s\S]*?<\/button>/);
+const caps = button ? [...button[0].matchAll(/<kbd\b[^>]*aria-hidden="true"[^>]*>([^<]*)<\/kbd>/g)].map((m) => m[1]) : [];
+process.stdout.write(caps.join("+"));
+' "$1"
+}
+MAC_UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'
+caps=$(keycaps page.html)
+if [ "$caps" = "Ctrl+K" ]; then
+  ok "the search button carries exactly the Ctrl K keycaps (no platform hint)"
+else
+  bad "the search button's keycaps are '$caps', expected 'Ctrl+K'"
+fi
+curl -s -H 'Sec-CH-UA-Platform: "macOS"' "$BASE/docs/" -o page-mac.html
+caps=$(keycaps page-mac.html)
+if [ "$caps" = "⌘+K" ]; then
+  ok "a macOS platform hint renders the ⌘ K keycaps"
+else
+  bad "with a macOS platform hint the keycaps are '$caps', expected '⌘+K'"
+fi
+curl -s -A "$MAC_UA" "$BASE/docs/" -o page-mac-ua.html
+caps=$(keycaps page-mac-ua.html)
+if [ "$caps" = "⌘+K" ]; then
+  ok "a Mac user agent without a platform hint renders the ⌘ K keycaps"
+else
+  bad "with a Mac user agent the keycaps are '$caps', expected '⌘+K'"
+fi
+
+node -e '
+const fs = require("fs");
+const body = fs.readFileSync("body404.html", "utf8");
+if (!/<a href="\/">Go home<\/a>/.test(body) || !/or use the search to find a page\./.test(body)) process.exit(1);
+' && ok "the 404 offers a way out: a home link and the search hint" || bad "the 404 has no home link and search hint"
+
+node -e '
+const fs = require("fs");
+const html = fs.readFileSync("page.html", "utf8");
+const urls = [...html.matchAll(/<link\b[^>]*>/g)].map((m) => m[0])
+  .filter((tag) => /rel="stylesheet"/.test(tag) && !/media="print"/.test(tag))
+  .map((tag) => tag.match(/href="([^"]+)"/)?.[1]).filter(Boolean);
+fs.writeFileSync("css-urls.txt", urls.join("\n") + "\n");
+'
+sheet=""
+while IFS= read -r href; do
+  [ -n "$href" ] || continue
+  # Only a path on the preview is fetched: the page must not choose where this runner
+  # sends requests. Appended to the base, `@host/x.css` is sent to `host` (curl reads
+  # the base as userinfo), and `//host/x.css` is only a path — neither is fetched.
+  case "$href" in
+    //*) continue ;;
+    /*) ;;
+    *) continue ;;
+  esac
+  # `-f` and the exit status, as for the fonts below: a 200 whose body is cut short is
+  # not a delivered sheet (it would hide every font named after the cut).
+  code=$(curl -sS -f -o sheet.css -w '%{http_code}' "$BASE$href") || code="curl exit $?"
+  if [ "$code" = 200 ] && grep -q '@font-face' sheet.css && grep -q 'Inter' sheet.css; then
+    sheet="$href"
+    break
+  fi
+done < css-urls.txt
+if [ -n "$sheet" ]; then
+  ok "the page's stylesheet answers 200 and carries @font-face and Inter"
+  # Every font the sheet names, not the first: a face the preview does not serve would
+  # otherwise pass here (the consumer job only counts files on disk).
+  node -e '
+const fs = require("fs");
+const css = fs.readFileSync("sheet.css", "utf8");
+const urls = [...css.matchAll(/url\(\s*["\x27]?([^"\x27)]*\.woff2[^"\x27)]*)["\x27]?\s*\)/g)].map((m) => m[1]);
+fs.writeFileSync("font-urls.txt", urls.join("\n") + (urls.length ? "\n" : ""));
+' || true
+  [ -s font-urls.txt ] || bad "the stylesheet names no font"
+  while IFS= read -r font_url; do
+    [ -n "$font_url" ] || continue
+    case "$font_url" in
+      http*|//*)
+        # The CSP allows 'self' alone: a font from anywhere else would be blocked in the
+        # browser, so the smoke must not fetch it from the runner and call that a pass.
+        bad "the stylesheet names a font outside the preview (${font_url}): fonts must be same-origin"
+        ;;
+      *)
+        case "$font_url" in
+          /*) resolved="$BASE$font_url" ;;
+          *) resolved="$BASE${sheet%/*}/${font_url#./}" ;;
+        esac
+        # `-f` and the exit status: a 200 whose body is cut short is not a delivered font.
+        rm -f font.bin
+        font_code=$(curl -sS -f -o font.bin -w '%{http_code}' "$resolved") || font_code="curl exit $?"
+        font_magic=$(head -c 4 font.bin 2>/dev/null || true)
+        if [ "$font_code" = 200 ] && [ "$font_magic" = wOF2 ]; then
+          ok "a font the stylesheet names is served by the preview itself, 200 and WOFF2 (${font_url})"
+        else
+          bad "font ${font_url} answered ${font_code}, magic '${font_magic}'"
+        fi
+        ;;
+    esac
+  done < font-urls.txt
+else
+  bad "no stylesheet carries @font-face and Inter"
+fi
+
 # --- K3: links, sidebar and search never expose a hidden page -------------------
 curl -s "$BASE/docs/public" -o public.html
 if grep -q 'link to internal' public.html && ! grep -q '/docs/internal' public.html; then

@@ -16,6 +16,9 @@ const DEFAULT_LEVELS = ['Public', 'Internal', 'Confidential', 'Restricted'];
 
 const ROUTES = new URL('./routes/', import.meta.url);
 
+/** The Handbook theme, shipped with the package (§3): an absolute module path Starlight's `customCss` accepts. */
+const THEME = fileURLToPath(new URL('./styles/theme.css', import.meta.url));
+
 /** §6: the install's `/` under `home: 'docs'`, an absolute path the guard compares by identity. */
 const HOME_ENDPOINT = fileURLToPath(new URL('home.ts', ROUTES));
 
@@ -69,10 +72,13 @@ export function strata(options = {}) {
   const plugin = {
     name: 'strata',
     hooks: {
-      'config:setup'({ addIntegration, config, logger }) {
+      'config:setup'({ addIntegration, config, logger, updateConfig }) {
         if (config.prerender !== false) {
           logger.warn('Strata needs `prerender: false` in the Starlight config.');
         }
+        // The theme is the first `customCss` entry, so an install's own files come
+        // after it and can override it.
+        updateConfig({ customCss: [THEME, ...(config.customCss ?? [])] });
         // The routes hook gets `{ routes, logger }` and no config (§12 U8), so the
         // root it resolves entrypoints against is captured here.
         let root = '';

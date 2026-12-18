@@ -53,4 +53,32 @@ describe('search (§3, K3)', () => {
     const hits = await searchPages(anonymousReader, 'bulkword');
     expect(hits).toHaveLength(20);
   });
+
+  it('returns a plain-text snippet, not the stored Markdown', async () => {
+    await importPages(operator(), [
+      { path: '/markup', title: 'Markup', level: 1, body_md: 'strataplain **bold** and `code` and [text](/docs/x)' },
+    ]);
+
+    const hits = await searchPages(anonymousReader, 'strataplain');
+    const hit = hits.find((candidate) => candidate.path === '/markup');
+    expect(hit).toBeDefined();
+    const snippet = hit?.snippet ?? '';
+    expect(snippet).toContain('strataplain');
+    expect(snippet).toContain('bold');
+    expect(snippet).toContain('text');
+    expect(snippet).not.toContain('**');
+    expect(snippet).not.toContain('`');
+    expect(snippet).not.toContain('](');
+    // A complete link loses its destination too (R1 §1: clipping, not redaction).
+    expect(snippet).not.toContain('/docs/x');
+  });
+
+  it("keeps an image's alternative text in a snippet", async () => {
+    await importPages(operator(), [
+      { path: '/figure', title: 'Figure', level: 1, body_md: 'strataplain ![needle diagram](/files/1) tail' },
+    ]);
+
+    const hits = await searchPages(anonymousReader, 'strataplain');
+    expect(hits.find((candidate) => candidate.path === '/figure')?.snippet).toContain('needle diagram');
+  });
 });

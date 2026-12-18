@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers';
 
+import { plainText } from '../render/markdown';
 import type { Reader, SearchHit } from './types';
 
 export const SEARCH_LIMIT = 20;
@@ -31,5 +32,9 @@ export async function searchPages(reader: Reader, query: string): Promise<Search
     .bind(query, reader.clearance, pattern, pattern)
     .all<SearchHit>();
 
-  return results.map((hit) => ({ ...hit, snippet: hit.snippet.replace(/\s+/g, ' ').trim() }));
+  // The SQL window is raw Markdown; the reader gets its text. The visibility rule
+  // is the SQL above, unchanged (K3); the audited read (K12) is the routes'
+  // `auditTopRead`. A window cut inside a link may keep its address: clipping,
+  // not redaction.
+  return results.map((hit) => ({ ...hit, snippet: plainText(hit.snippet) }));
 }

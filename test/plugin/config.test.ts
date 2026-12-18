@@ -7,43 +7,51 @@ import { strata } from '../../src/plugin/index';
 
 type PluginModule = { name: string; load: (id: string) => string | null };
 type Middleware = { entrypoint: string | URL; order: 'pre' | 'post' };
+type ConfigUpdate = { vite?: { plugins: PluginModule[] }; customCss?: string[] };
 type AstroSetup = (options: {
   addMiddleware: (middleware: Middleware) => void;
-  config: { redirects: Record<string, string>; root: URL };
+  config: { redirects: Record<string, string>; root: URL; customCss?: string[] };
   injectRoute: (route: unknown) => void;
-  updateConfig: (update: { vite: { plugins: PluginModule[] } }) => void;
+  updateConfig: (update: ConfigUpdate) => void;
 }) => void;
 type Integration = { name: string; hooks: { 'astro:config:setup': AstroSetup } };
 type Setup = (options: {
   addIntegration: (integration: unknown) => void;
-  config: { prerender: boolean };
+  config: { prerender: boolean; customCss?: string[] };
   logger: { warn: (message: string) => void };
+  updateConfig: (update: ConfigUpdate) => void;
 }) => void;
 
 /** Runs the plugin's `config:setup`, then its integration's `astro:config:setup`. */
-function run(levels?: string[]): { source: string; middlewares: Middleware[] } {
+function run(levels?: string[], installCss?: string[]): { source: string; middlewares: Middleware[]; customCss?: string[] } {
   const plugin = strata(levels ? { levels } : {}) as StarlightPlugin;
   let integration: Integration | undefined;
+  let customCss: string[] | undefined;
   const setup = (plugin.hooks as unknown as Record<string, Setup>)['config:setup'];
   setup({
     addIntegration: (value) => {
       integration = value as Integration;
     },
-    config: { prerender: false },
+    config: { prerender: false, customCss: installCss },
     logger: { warn: () => {} },
+    updateConfig: (update) => {
+      if (update.customCss) customCss = update.customCss;
+    },
   });
 
   let source = '';
   const middlewares: Middleware[] = [];
   (integration as Integration).hooks['astro:config:setup']({
     addMiddleware: (middleware) => middlewares.push(middleware),
-    config: { redirects: {}, root: new URL('file:///site/') },
+    config: { redirects: {}, root: new URL('file:///site/'), customCss: installCss },
     injectRoute: () => {},
-    updateConfig: ({ vite }) => {
-      source = vite.plugins.find((entry) => entry.name === 'strata-config')?.load('\0' + CONFIG_ID) ?? '';
+    updateConfig: (update) => {
+      if (update.customCss) customCss = update.customCss;
+      const vite = update.vite;
+      if (vite) source = vite.plugins.find((entry) => entry.name === 'strata-config')?.load('\0' + CONFIG_ID) ?? '';
     },
   });
-  return { source, middlewares };
+  return { source, middlewares, customCss };
 }
 
 /** The source the plugin registers as `virtual:strata/config`, for these levels. */
@@ -73,5 +81,14 @@ describe('the request middleware is registered by the plugin (design v0.7 §2.3)
     // A URL, as Astro documents the option: a plain string with the same text would pass the line below.
     expect(middlewares[0].entrypoint).toBeInstanceOf(URL);
     expect(String(middlewares[0].entrypoint)).toMatch(/src\/plugin\/middleware\.ts$/);
+  });
+});
+
+describe('the Handbook theme ships with the plugin', () => {
+  it("adds the theme stylesheet before the install's own customCss", () => {
+    const { customCss } = run(undefined, ['/src/install.css']);
+
+    expect(customCss?.[0]).toMatch(/src[\\/]plugin[\\/]styles[\\/]theme\.css$/);
+    expect(customCss?.[1]).toBe('/src/install.css');
   });
 });

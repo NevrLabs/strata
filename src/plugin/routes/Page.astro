@@ -19,7 +19,7 @@ if (!page) return Astro.rewrite('/404');
 // P10: a page synced from an `index.md` resolves its relative links inside its folder.
 const fromIndex = isIndexSource(page.origin_path);
 const visible = await visiblePaths(reader, pageLinks(page.body_md, path, fromIndex));
-const { html, headings } = renderMarkdown(page.body_md, { currentPath: path, visible, fromIndex });
+const { html, headings } = renderMarkdown(page.body_md, { currentPath: path, visible, fromIndex, title: page.title });
 const sidebar = buildSidebar(await listPages(reader));
 
 // K12: a top-level read is audited after the response, never inside it.

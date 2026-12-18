@@ -200,6 +200,28 @@ jobs:
         working-directory: ${{ env.SCRATCH }}
         run: pnpm exec astro build
 
+      # The Handbook theme's two faces are assets of the package: a clean install
+      # emits them from the plugin's stylesheet and the built CSS names them.
+      - name: The theme ships its fonts with the package
+        working-directory: ${{ env.SCRATCH }}
+        run: |
+          set -euo pipefail
+          dir=dist/client/_astro
+          fonts=$(find "$dir" -maxdepth 1 -type f -name '*.woff2' -printf '%f\n' | sort)
+          count=$(find "$dir" -maxdepth 1 -type f -name '*.woff2' | wc -l | tr -d ' ')
+          if [ "$count" != 2 ]; then
+            echo "::error::$dir holds $count .woff2 files, expected exactly 2"
+            ls -la "$dir" || true
+            exit 1
+          fi
+          for font in $fonts; do
+            if ! grep -Fq -- "$font" "$dir"/*.css; then
+              echo "::error::$font is not named by the built CSS"
+              exit 1
+            fi
+          done
+          echo "- ✅ the clean install emits exactly two font files ($(echo $fonts | tr '\n' ' ')) and its CSS names them"
+
       - name: Apply the package's migrations to the site's own local D1
         working-directory: ${{ env.SCRATCH }}
         run: pnpm exec wrangler d1 migrations apply DB --local --config wrangler.jsonc --persist-to .wrangler/consumer
