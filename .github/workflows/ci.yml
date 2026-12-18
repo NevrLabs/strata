@@ -671,7 +671,7 @@ jobs:
               bash test/bun/http-probes.sh > /tmp/probes.log 2>&1
             probe_rc=$?
             cat /tmp/probes.log
-            echo "B2_RESULT label=probes-suite-MUTATION rc=$probe_rc" | tee -a /tmp/b2-results.txt
+            echo "B2_RESULT label=probes-suite rc=$probe_rc" | tee -a /tmp/b2-results.txt
             [ "$probe_rc" = 0 ] || probe_fail=1
           else
             echo "B2_RESULT label=probes-suite rc=1 server_never_ready=$code" | tee -a /tmp/b2-results.txt
