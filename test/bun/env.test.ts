@@ -47,6 +47,8 @@ describe('Bun env activation boundaries (#66)', () => {
       const { prepare, batch } = bindings.DB;
       expect(typeof prepare).toBe('function');
       expect(typeof batch).toBe('function');
+      // A statement must not carry the owner connection as a reachable property.
+      expect('sqlite' in prepare('SELECT 1')).toBe(false);
       const row = await prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
       expect(row?.n).toBe(8);
       expect(lstatSync(join(dir, 'db.sqlite')).mode & 0o777).toBe(0o600);
@@ -81,6 +83,10 @@ describe('Bun env activation boundaries (#66)', () => {
       const linkMessage = refusal(link);
       expect(linkMessage).toContain(link);
       expect(linkMessage).toContain('symlink');
+      // A trailing separator makes `lstat` report the link's target: the refusal
+      // must hold for `link/` too, or storage opens through the link.
+      const linkSlashMessage = refusal(`${link}/`);
+      expect(linkSlashMessage).toContain('symlink');
       expect(existsSync(join(real, 'db.sqlite'))).toBe(false);
       expect(existsSync(join(real, 'files'))).toBe(false);
     } finally {
