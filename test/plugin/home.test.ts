@@ -72,6 +72,7 @@ function configure(
     },
     config: { prerender: false },
     logger: { warn: () => {} },
+    updateConfig: () => {},
   });
 
   const injected: { entrypoint: string | URL; pattern: string }[] = [];
