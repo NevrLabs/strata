@@ -46,7 +46,7 @@ cleanup() {
   local ours=no
   if [ ! -e "$DEVVARS" ] && [ ! -L "$DEVVARS" ]; then
     ours=yes
-  elif grep -q '^# scripts/smoke.sh only: a throwaway constant' "$DEVVARS" 2>/dev/null; then
+  elif [ -f "$DEVVARS" ] && [ ! -L "$DEVVARS" ] && grep -q '^# scripts/smoke.sh only: a throwaway constant' "$DEVVARS" 2>/dev/null; then
     ours=yes
   fi
   if [ "$ours" = yes ]; then

@@ -255,7 +255,8 @@ jobs:
           rm -rf "$(state_left)"
           # The same with no original: the successor alone is left, nothing else.
           start_clean || { echo "::error::the proof's starting state could not be prepared (the local D1 reset, or the sentinel bindings); the proofs below were not run"; exit 1; }
-          rm -f dist/server/.dev.vars /tmp/b2-shim/fired /tmp/b2-shim/mv /tmp/b2-shim/curl
+          rm -f dist/server/.dev.vars /tmp/b2-shim/fired /tmp/b2-shim/mv
+          cp /tmp/b2-shim/curl-shim /tmp/b2-shim/curl
           rs=0
           PATH=/tmp/b2-shim:$PATH bash scripts/smoke.sh > smoke-successor-absent.log 2>&1 || rs=$?
           if [ "$rs" = 0 ] && [ -e /tmp/b2-shim/fired ] && grep -qx 'NEW=from-the-build' dist/server/.dev.vars && [ -z "$(state_left)" ]; then
