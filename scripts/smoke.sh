@@ -11,28 +11,34 @@ fail=0
 ok() { echo "- ✅ $1"; }
 bad() { echo "- ❌ $1"; fail=1; }
 
-# State private to this run, outside the checkout, allocated before anything
-# else. The smoke never writes into the checkout: it copies the built output
-# into this directory, writes the throwaway bindings there, and runs the
-# preview against the copy. Cleanup is armed before anything is touched; on
-# success, failure and interrupt it stops the preview, drops the smoke's
-# session and trigger from the local D1, removes the directory, and ends
-# non-zero if any of that fails. INT and TERM are ignored once cleanup has its
+# Everything the smoke writes lives in one directory private to this run, under
+# the temporary directory: a copy of the built output it previews, the local D1
+# and R2 state it seeds, and its logs of its own. The checkout is never written.
+# The preview runs with that directory's site as its root — the Cloudflare Vite
+# plugin reads the worker config and the local bindings file from the output
+# directory the build recorded under the root, so only a root of the smoke's own
+# keeps those private — and every local Wrangler command the smoke runs persists
+# to the same private state. Cleanup is armed before anything is touched; on
+# success, failure and interrupt it stops the preview and removes the directory,
+# and ends non-zero if that fails. INT and TERM are ignored once cleanup has its
 # status, so a second signal cannot cut it short.
 SMOKE_STATE=$(mktemp -d "${TMPDIR:-/tmp}/strata-smoke.XXXXXX") || {
   echo "cannot create the smoke's private directory" >&2
   exit 1
 }
+SITE="$SMOKE_STATE/site"
+STATE="$SITE/.wrangler/state"
 SERVER=""
 smoke_hash=""
+wrangler() { pnpm exec wrangler "$@" --local --persist-to "$STATE"; }
 cleanup() {
   local status=$?
   trap '' INT TERM
   kill "$SERVER" 2>/dev/null
   if [ -n "$smoke_hash" ]; then
-    if ! pnpm exec wrangler d1 execute strata-wiki --local --yes \
+    if ! wrangler d1 execute strata-wiki --yes \
       --command "DROP TRIGGER IF EXISTS smoke_fail_audit; DELETE FROM sessions WHERE id_hash = '$smoke_hash';" > "$SMOKE_STATE/cleanup.log" 2>&1; then
-      echo "the smoke's trigger or session could not be dropped from the local D1:" >&2
+      echo "the smoke's trigger or session could not be dropped from its local D1:" >&2
       tail -5 "$SMOKE_STATE/cleanup.log" >&2
       status=1
     fi
@@ -42,35 +48,56 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT
+
 trap 'exit 143' TERM
 
 seed_db() {
-  pnpm exec wrangler d1 execute strata-wiki --local --file=test/fixtures/seed.sql --yes > seed.log 2>&1 ||
+  mkdir -p "$STATE" "$SITE/.wrangler/deploy" || { bad "could not create the smoke's private state"; return 1; }
+  wrangler d1 migrations apply strata-wiki > seed.log 2>&1 ||
+    { bad "could not apply the migrations to the smoke's local D1"; tail -20 seed.log; return 1; }
+  wrangler d1 execute strata-wiki --file=test/fixtures/seed.sql --yes > seed.log 2>&1 ||
     { bad "could not seed the local D1"; tail -20 seed.log; return 1; }
   printf 'fake image body' > object.bin
   for key in seed/logo.png seed/hostile.html seed/secret.png; do
-    pnpm exec wrangler r2 object put "strata-wiki-files/$key" --local --file=object.bin > seed.log 2>&1 ||
+    wrangler r2 object put "strata-wiki-files/$key" --file=object.bin > seed.log 2>&1 ||
       { bad "could not seed R2 object $key"; tail -20 seed.log; return 1; }
   done
 }
 seed_db || exit 1
 
-# The preview reads local bindings from `<outDir>/server/.dev.vars` beside the
-# emitted wrangler config (@cloudflare/vite-plugin copies a root `.dev.vars`
-# there at build time — this script runs after the build). The smoke runs the
-# preview against a private copy of the built output — the copy is the
-# preview's configured outDir (scripts/smoke-preview.config.mjs), since the
-# adapter derives every preview path from it — and writes the throwaway there:
-# a constant, not a credential, it only lets authConfig() sign in the session
-# created for the fail-closed read-audit probe below. The local D1 and R2 state
-# stay where the build left them, under the checkout. The checkout's bindings
-# are never read or replaced: nothing of a developer's can be lost, whatever
-# arrives at that path while the smoke runs.
-if ! cp -a dist "$SMOKE_STATE/dist"; then
-  echo "could not copy the built output into $SMOKE_STATE" >&2
+# The preview reads its worker config and local bindings from the output
+# directory the build recorded under its root (`.wrangler/deploy/config.json`,
+# pointing at the server output's wrangler.json, with the bindings file beside
+# it). So the smoke gives the preview a root of its own: a site directory that
+# holds the copy of the built output, a deploy record rewritten to point into
+# that copy, and — to read, never to write — links to the checkout's
+# node_modules, src and .cloudflare. The throwaway bindings go beside the
+# copy's server config: a constant, not a credential, it only lets authConfig()
+# sign in the session created for the fail-closed read-audit probe below.
+if ! cp -a dist "$SITE/dist"; then
+  echo "could not copy the built output into $SITE" >&2
   exit 1
 fi
-THROWAWAY="$SMOKE_STATE/dist/server/.dev.vars"
+for link in node_modules src .cloudflare; do
+  [ -e "$link" ] || continue
+  ln -s "$PWD/$link" "$SITE/$link" || { echo "could not link $link into $SITE" >&2; exit 1; }
+done
+if ! node - "$PWD/.wrangler/deploy/config.json" "$PWD" "$SITE" "$SITE/.wrangler/deploy/config.json" <<'JS'
+const fs = require('node:fs'), path = require('node:path');
+const [src, checkout, site, out] = process.argv.slice(2);
+const dir = path.dirname(path.resolve(src));
+const moved = (p) => path.resolve(dir, p).replace(checkout, site);
+const c = JSON.parse(fs.readFileSync(src, 'utf8'));
+c.configPath = moved(c.configPath);
+c.auxiliaryWorkers = (c.auxiliaryWorkers ?? []).map((w) => ({ configPath: moved(w.configPath) }));
+if (c.prerenderWorkerConfigPath) c.prerenderWorkerConfigPath = moved(c.prerenderWorkerConfigPath);
+fs.writeFileSync(out, JSON.stringify(c));
+JS
+then
+  echo "could not write the smoke's deploy record from .wrangler/deploy/config.json" >&2
+  exit 1
+fi
+THROWAWAY="$SITE/dist/server/.dev.vars"
 if ! printf '# scripts/smoke.sh only: a throwaway constant, not a credential\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\n' > "$THROWAWAY"; then
   echo "the throwaway bindings could not be written to $THROWAWAY" >&2
   exit 1
@@ -80,8 +107,7 @@ grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$THROWAWAY" ||
   exit 1
 }
 
-
-STRATA_SMOKE_OUT_DIR="$SMOKE_STATE/dist" pnpm exec astro preview --config scripts/smoke-preview.config.mjs --port "$PORT" > preview.log 2>&1 &
+pnpm exec astro preview --config scripts/smoke-preview.config.mjs --port "$PORT" > preview.log 2>&1 &
 SERVER=$!
 
 for _ in $(seq 1 60); do
@@ -338,8 +364,8 @@ fi
 smoke_token='smoke-reader-token-0123456789abcdefghijklmn'
 smoke_hash=$(printf '%s' "$smoke_token" | sha256sum | cut -d' ' -f1)
 smoke_expires=$(($(date +%s) + 3600))
-if pnpm exec wrangler d1 execute strata-wiki --local --yes \
-  --command "INSERT INTO sessions (id_hash, sub, clearance, perms_json, access_exp, expires_at) VALUES ('$smoke_hash', 'smoke-reader', 4, '[]', $smoke_expires, $smoke_expires)" > session.log 2>&1; then
+if wrangler d1 execute strata-wiki --yes \
+      --command "INSERT INTO sessions (id_hash, sub, clearance, perms_json, access_exp, expires_at) VALUES ('$smoke_hash', 'smoke-reader', 4, '[]', $smoke_expires, $smoke_expires)" > session.log 2>&1; then
   ok "seeded a level-4 session for the fail-closed read-audit probe"
 else
   bad "could not seed the cleared session"
@@ -347,7 +373,7 @@ else
 fi
 
 audit_count() {
-  pnpm exec wrangler d1 execute strata-wiki --local --yes --json \
+  wrangler d1 execute strata-wiki --yes --json \
     --command 'SELECT count(*) AS n FROM audit' > audit-count.log 2> audit-count.err || {
     echo -1
     return
@@ -371,8 +397,8 @@ require_count() { # name value
 
 audit_before=$(audit_count) || { audit_before=''; bad "the audit count could not be read (before)"; }
 require_count audit_before "$audit_before"
-if pnpm exec wrangler d1 execute strata-wiki --local --yes \
-  --command "CREATE TRIGGER smoke_fail_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'smoke audit failure'); END;" > trigger.log 2>&1; then
+if wrangler d1 execute strata-wiki --yes \
+      --command "CREATE TRIGGER smoke_fail_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'smoke audit failure'); END;" > trigger.log 2>&1; then
   :
 else
   bad "could not create the failing audit trigger"
@@ -380,8 +406,8 @@ else
 fi
 fail_code=$(curl -s -o audit-refused.html -D audit-refused.hdr -H "Cookie: __Host-strata=$smoke_token" -w '%{http_code}' "$BASE/docs/secret")
 fail_cache=$(tr -d '\r' < audit-refused.hdr | grep -i '^cache-control:' | sed 's/^[^:]*: *//' | tr '[:upper:]' '[:lower:]')
-if pnpm exec wrangler d1 execute strata-wiki --local --yes \
-  --command "DROP TRIGGER smoke_fail_audit;" > trigger.log 2>&1; then
+if wrangler d1 execute strata-wiki --yes \
+      --command "DROP TRIGGER smoke_fail_audit;" > trigger.log 2>&1; then
   :
 else
   bad "could not drop the failing audit trigger"
@@ -453,8 +479,8 @@ fi
 
 # --- K5: no cached copy survives a level change --------------------------------
 before=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/docs/flip")
-pnpm exec wrangler d1 execute strata-wiki --local --yes \
-  --command "UPDATE revisions SET level = 4 WHERE id = 103" > flip.log 2>&1 ||
+wrangler d1 execute strata-wiki --yes \
+      --command "UPDATE revisions SET level = 4 WHERE id = 103" > flip.log 2>&1 ||
   bad "could not raise the level in the local D1"
 after=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/docs/flip")
 if [ "$before" = 200 ] && [ "$after" = 404 ]; then

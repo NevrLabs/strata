@@ -101,16 +101,7 @@ jobs:
           tree_hash() { find dist -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1; }
           sha_now() { { sha256sum dist/server/.dev.vars 2>/dev/null || echo "MISSING  dev.vars"; } | cut -d' ' -f1; }
           state_left() { ls -d "${TMPDIR:-/tmp}"/strata-smoke.* dist/server/.strata-smoke.* 2>/dev/null || true; }  # never fails: the step runs under -e
-          d1_count() { # sql → the integer count, or "err"; the pipeline's status is the caller's to check
-            pnpm exec wrangler d1 execute strata-wiki --local --yes --json --command "$1" 2>/dev/null |
-              node -e 'let raw="";process.stdin.on("data",d=>raw+=d).on("end",()=>{try{const n=JSON.parse(raw)[0].results[0].n;process.stdout.write(Number.isInteger(n)?String(n):"err")}catch{process.stdout.write("err")}})'
-          }
-          reset_d1() { # the fixture's keys are fixed: a fresh local D1 with its migrations, each step checked
-            rm -rf .wrangler/state/v3/d1 || return 1
-            pnpm exec wrangler d1 migrations apply strata-wiki --local > /dev/null 2>&1 || return 1
-          }
-          start_clean() { # every proof starts from: a fresh local D1, no private directory left, the sentinel bindings
-            reset_d1 || return 1
+          start_clean() { # every proof starts from: no private directory left behind by an earlier run, the sentinel bindings
             [ -z "$(state_left)" ] || rm -rf $(state_left) || return 1
             rm -f dist/server/.dev.vars || return 1
             printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\n' > dist/server/.dev.vars || return 1
@@ -118,10 +109,9 @@ jobs:
           smoke_passed() { ! grep -q '^- ❌' "$1"; }  # the smoke's own probes all passed
           proof_fail=0
           proof_done=0
-          smoke_hash=$(printf '%s' 'smoke-reader-token-0123456789abcdefghijklmn' | sha256sum | cut -d' ' -f1) || exit 1
-          # 1. The normal run: dist byte-for-byte as it was, the emitted bindings included, and no
-          #    private directory left behind.
-          start_clean || { echo "::error::the proof's starting state could not be prepared (the local D1 reset, a leftover private directory, or the sentinel bindings); the proofs below were not run"; exit 1; }
+          # 1. The normal run: dist byte-for-byte as it was, the emitted bindings included, and the
+          #    smoke's private directory (its copy of the output, its local D1 and R2 state) gone.
+          start_clean || { echo "::error::the proof's starting state could not be prepared (a leftover private directory, or the sentinel bindings); the proofs below were not run"; exit 1; }
           before_tree=$(tree_hash) || exit 1
           bash scripts/smoke.sh | tee -a "$GITHUB_STEP_SUMMARY"
           after=$(sha_now); after_tree=$(tree_hash) || { echo "::error::dist could not be hashed after the run"; exit 1; }
@@ -131,15 +121,7 @@ jobs:
             echo "- ❌ the normal run changed dist (before $before_tree, after $after_tree; .dev.vars sha $after) or left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
             proof_fail=1
           fi
-          left_sessions=$(d1_count "SELECT count(*) AS n FROM sessions WHERE id_hash = '$smoke_hash'") || left_sessions=err
-          left_trigger=$(d1_count "SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name = 'smoke_fail_audit'") || left_trigger=err
-          if [ "$left_sessions" = 0 ] && [ "$left_trigger" = 0 ]; then
-            echo "- ✅ the smoke's session and trigger are gone from the local D1 after it exits" | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "- ❌ leftovers in the local D1 after the smoke: sessions=$left_sessions trigger=$left_trigger" | tee -a "$GITHUB_STEP_SUMMARY"
-            proof_fail=1
-          fi
-          proof_done=$((proof_done + 2))
+          proof_done=$((proof_done + 1))
           # Shims. Each matches the exact command it stands in for, passes everything else
           # through, and marks that it fired under its own name.
           rm -rf /tmp/b2-shim; mkdir -p /tmp/b2-shim || exit 1
@@ -253,7 +235,7 @@ jobs:
           fi
           proof_done=$((proof_done + 1))
           rm -f dist/server/.dev.vars
-          [ "$proof_done" = 6 ] || { echo "::error::only $proof_done of 6 proofs ran; see above"; exit 1; }
+          [ "$proof_done" = 5 ] || { echo "::error::only $proof_done of 5 proofs ran; see above"; exit 1; }
           [ "$proof_fail" = 0 ] || { echo "::error::a smoke proof failed; see the ❌ lines above"; exit 1; }
 
       - name: Worker bundle size

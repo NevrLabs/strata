@@ -252,27 +252,35 @@ the built Worker. They prove different things.
    `OIDC_CLIENT_ID` and a `SESSION_SECRET` of 32 or more characters (`src/auth/index.ts:164-165`,
    `src/auth/config.ts:33-37`), and the smoke preview lacks `SESSION_SECRET` alone
    (`wrangler.jsonc:7-8` already sets the other two; `scripts/smoke.sh:229`,
-   `.github/workflows/ci.yml:50-53`). A1 sets the three **after the build, in a copy the smoke owns**. CI builds first and
+   `.github/workflows/ci.yml:50-53`). A1 sets the three **after the build, in a site the smoke owns**. CI builds first and
     runs the smoke on the built Worker afterwards (`.github/workflows/ci.yml`), and the Cloudflare
-    Vite plugin takes the local variables file into the build output (`dist/server/.dev.vars`), which
-    the preview reads beside the emitted wrangler config. The smoke never writes into the checkout:
-    `run` copies the built output into a directory private to the run (`mktemp -d` under the
-    temporary directory, outside the tree), writes the throwaway bindings there — a constant, not a
-    credential, whose first line says so — and starts the preview with the copy as its configured output directory (`scripts/smoke-preview.config.mjs`, the real config with `outDir` overridden; the adapter derives every preview path from it). A
-    developer's root `.dev.vars` and an emitted `dist/server/.dev.vars` are neither read nor
-    replaced, so nothing of theirs can be lost whatever arrives at that path while the smoke runs;
-    an earlier mechanism that moved the emitted file aside and restored it by a marker could not
-    tell its own throwaway from a second run's, and is gone. Cleanup is armed before the copy is
-    made: on success, failure and interrupt it stops the preview, drops the smoke's session and
-    trigger from the local D1, removes the private directory, and ends non-zero if any of that
-    fails; INT and TERM are ignored once cleanup has its status. CI proves the property rather than
-    the mechanism: `dist` is hashed before and after every run — after an interruption, with an edit
-    and with a rebuild's successor arriving mid-run. Every `run` starts from an empty D1 state of its
+    Vite plugin reads, at preview time, the worker config and the local bindings file from the
+    output directory the build recorded under the project root (`.wrangler/deploy/config.json`,
+    pointing at the server output's `wrangler.json`, with `.dev.vars` beside it) — neither a
+    preview flag nor the config's output paths can point it elsewhere. So the smoke never writes
+    into the checkout and gives the preview a root of its own: `run` creates one directory private
+    to the run (`mktemp -d` under the temporary directory, outside the tree), copies the built
+    output into it, rewrites a deploy record for it that points into the copy, links the
+    checkout's `node_modules`, `src` and `.cloudflare` into it to read, writes the throwaway
+    bindings beside the copy's server config — a constant, not a credential, whose first line says
+    so — and starts the preview with that site as `--root`. A developer's root `.dev.vars` and an
+    emitted `dist/server/.dev.vars` are neither read nor replaced, so nothing of theirs can be lost
+    whatever arrives at that path while the smoke runs; an earlier mechanism that moved the emitted
+    file aside and restored it by a marker could not tell its own throwaway from a second run's,
+    and is gone. The smoke's local D1 and R2 state live in the same private directory: every local
+    Wrangler command the smoke runs takes `--persist-to` it, the migrations are applied to it
+    before the seed, and the preview's persistence root is that root's `.wrangler/state`, so the
+    two read one place and a developer's `.wrangler/state` is never touched — no adapter option is
+    needed for it. Cleanup is armed before anything is made: on success, failure and interrupt it
+    stops the preview, removes the private directory, and ends non-zero if that fails; INT and
+    TERM are ignored once cleanup has its status. CI proves the property rather than the mechanism:
+    `dist` is hashed before and after every run — after an interruption, with an edit and with a
+    rebuild's successor arriving mid-run — and the private directory must be gone. Every `run` starts from an empty D1 state of its
     own, because the seed inserts fixed ids
    (`test/fixtures/seed.sql:3-36`), which a database that already holds them refuses. The seed must
    not delete its rows first to make room: after A2 the publication log names the fixture's
    published revisions, and neither its rows nor the revisions they name can be deleted (§12.4), so
-   under D1's foreign-key enforcement that seed fails. Nor does the smoke touch a developer's state.
+   under D1's foreign-key enforcement that seed fails. What follows describes the A1 amendment as it was planned — `prepare`, `run` and `clean` steps around a marked root `.dev.vars`, a `.wrangler/smoke` state exported as `STRATA_LOCAL_STATE` and handed to the adapter as `persistState`; where it differs from the paragraph above, that paragraph is what the script does (raised in the PR that changed it, for the design's own lane to settle). Nor does the smoke touch a developer's state.
    Today its Wrangler commands and its preview share `.wrangler/state` with `astro dev`
    (`scripts/smoke.sh:15`, `:19`, `:25`; `astro.config.mjs:14` passes the adapter no option), so
    clearing that directory would take a developer's pages and attachments with it. So the smoke
