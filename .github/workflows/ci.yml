@@ -683,7 +683,7 @@ jobs:
           ext_rc=$?
           kill -TERM "$dpid" 2>/dev/null
           wait "$dpid" 2>/dev/null
-          echo "B2_RESULT label=default-bind rc=$([ "$dcode" = 200 ] && [ -n "$host_ip" ] && [ "$ext_rc" -ne 0 ] && echo 0 || echo 1) loopback=$dcode address=${host_ip:-none} external_curl_rc=$ext_rc" | tee -a /tmp/b2-results.txt
+          echo "B2_RESULT label=default-bind rc=$([ "$dcode" = 200 ] && [ -n "$host_ip" ] && [ "$ext_rc" -ne 0 ] && echo 0 || echo 1) loopback=$dcode address=${host_ip:-none} external_curl_exit=$ext_rc" | tee -a /tmp/b2-results.txt
           head -3 /tmp/server-default.log
           tail -8 /tmp/server.log
           stopped=$(grep -c 'strata-bun: stopped' /tmp/server.log)
