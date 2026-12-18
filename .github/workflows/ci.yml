@@ -108,7 +108,7 @@ jobs:
           tree_hash() { find dist -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1; }
           sha_now() { { sha256sum dist/server/.dev.vars 2>/dev/null || echo "MISSING  dev.vars"; } | cut -d' ' -f1; }
           root_list() { ls -A | sort; }  # the checkout's root, before and after: no scratch file may appear or change
-          state_left() { find "$smoke_tmp" -mindepth 1 -maxdepth 1 ! -name shims ! -name proof; }  # never fails: the step runs under -e
+          state_left() { find "$smoke_tmp" -mindepth 1 -maxdepth 1 -name "strata-smoke.*"; }  # only what the smoke itself leaves: tools drop their own directories under TMPDIR; never fails, the step runs under -e
           start_clean() { # every proof starts from: no private directory left by an earlier run (reported, never deleted), the sentinel bindings
             [ -z "$(state_left)" ] || { echo "residue from an earlier proof, not deleted: $(state_left)"; return 1; }
             rm -f dist/server/.dev.vars || return 1
