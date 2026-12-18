@@ -11,7 +11,7 @@
   font-style: normal;
   font-weight: 400 500;
   font-display: swap;
-  src: url('./fonts/jetbrains-mono-latin-wght-normal.woff2') format('woff2');
+  src: url('/fonts/gone.woff2') format('woff2');
 }
 :root[data-theme] {
   --sl-font: 'Inter', system-ui, sans-serif;

@@ -168,6 +168,13 @@ fs.writeFileSync("css-urls.txt", urls.join("\n") + "\n");
 sheet=""
 while IFS= read -r href; do
   [ -n "$href" ] || continue
+  # Only a path on the preview is fetched: the page must not choose where this runner
+  # sends requests (`//@host/x.css` would parse as another authority).
+  case "$href" in
+    //*) continue ;;
+    /*) ;;
+    *) continue ;;
+  esac
   code=$(curl -s -o sheet.css -w '%{http_code}' "$BASE$href")
   if [ "$code" = 200 ] && grep -q '@font-face' sheet.css && grep -q 'Inter' sheet.css; then
     sheet="$href"
@@ -176,34 +183,39 @@ while IFS= read -r href; do
 done < css-urls.txt
 if [ -n "$sheet" ]; then
   ok "the page's stylesheet answers 200 and carries @font-face and Inter"
-  font_url=$(node -e '
+  # Every font the sheet names, not the first: a face the preview does not serve would
+  # otherwise pass here (the consumer job only counts files on disk).
+  node -e '
 const fs = require("fs");
 const css = fs.readFileSync("sheet.css", "utf8");
-const m = css.match(/url\(\s*["\x27]?([^"\x27)]*\.woff2[^"\x27)]*)["\x27]?\s*\)/);
-if (!m) process.exit(1);
-process.stdout.write(m[1]);
-' || true)
-  case "$font_url" in
-    http*|//*)
-      # The CSP allows 'self' alone: a font from anywhere else would be blocked in the
-      # browser, so the smoke must not fetch it from the runner and call that a pass.
-      bad "the stylesheet names a font outside the preview (${font_url}): fonts must be same-origin"
-      ;;
-    *)
-      case "$font_url" in
-        /*) resolved="$BASE$font_url" ;;
-        *) resolved="$BASE${sheet%/*}/${font_url#./}" ;;
-      esac
-      # `-f` and the exit status: a 200 whose body is cut short is not a delivered font.
-      font_code=$(curl -sS -f -o font.bin -w '%{http_code}' "$resolved") || font_code="curl exit $?"
-      font_magic=$(head -c 4 font.bin 2>/dev/null || true)
-      if [ "$font_code" = 200 ] && [ "$font_magic" = wOF2 ]; then
-        ok "a font the stylesheet names is served by the preview itself, 200 and WOFF2 (${font_url})"
-      else
-        bad "font ${font_url:-missing} answered ${font_code}, magic '${font_magic}'"
-      fi
-      ;;
-  esac
+const urls = [...css.matchAll(/url\(\s*["\x27]?([^"\x27)]*\.woff2[^"\x27)]*)["\x27]?\s*\)/g)].map((m) => m[1]);
+fs.writeFileSync("font-urls.txt", urls.join("\n") + (urls.length ? "\n" : ""));
+' || true
+  [ -s font-urls.txt ] || bad "the stylesheet names no font"
+  while IFS= read -r font_url; do
+    [ -n "$font_url" ] || continue
+    case "$font_url" in
+      http*|//*)
+        # The CSP allows 'self' alone: a font from anywhere else would be blocked in the
+        # browser, so the smoke must not fetch it from the runner and call that a pass.
+        bad "the stylesheet names a font outside the preview (${font_url}): fonts must be same-origin"
+        ;;
+      *)
+        case "$font_url" in
+          /*) resolved="$BASE$font_url" ;;
+          *) resolved="$BASE${sheet%/*}/${font_url#./}" ;;
+        esac
+        # `-f` and the exit status: a 200 whose body is cut short is not a delivered font.
+        font_code=$(curl -sS -f -o font.bin -w '%{http_code}' "$resolved") || font_code="curl exit $?"
+        font_magic=$(head -c 4 font.bin 2>/dev/null || true)
+        if [ "$font_code" = 200 ] && [ "$font_magic" = wOF2 ]; then
+          ok "a font the stylesheet names is served by the preview itself, 200 and WOFF2 (${font_url})"
+        else
+          bad "font ${font_url} answered ${font_code}, magic '${font_magic}'"
+        fi
+        ;;
+    esac
+  done < font-urls.txt
 else
   bad "no stylesheet carries @font-face and Inter"
 fi
