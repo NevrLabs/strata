@@ -169,7 +169,8 @@ sheet=""
 while IFS= read -r href; do
   [ -n "$href" ] || continue
   # Only a path on the preview is fetched: the page must not choose where this runner
-  # sends requests (`//@host/x.css` would parse as another authority).
+  # sends requests. Appended to the base, `@host/x.css` is sent to `host` (curl reads
+  # the base as userinfo), and `//host/x.css` is only a path — neither is fetched.
   case "$href" in
     //*) continue ;;
     /*) ;;
