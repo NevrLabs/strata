@@ -107,7 +107,7 @@ grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$THROWAWAY" ||
   exit 1
 }
 
-pnpm exec astro preview --config scripts/smoke-preview.config.mjs --port "$PORT" > preview.log 2>&1 &
+pnpm exec astro preview --config "$PWD/astro.config.mjs" --root "$SITE" --port "$PORT" > preview.log 2>&1 &
 SERVER=$!
 
 for _ in $(seq 1 60); do
