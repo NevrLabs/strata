@@ -190,8 +190,10 @@
 :root .sl-markdown-content :is(th,td) { padding: 10px 8px; border: 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 :root .sl-markdown-content th { text-align: start; font: 600 13px/20px var(--sl-font); }
 :root .sl-markdown-content :is(th,td):first-child { padding-inline-start: 0; }
-/* The renderer wraps every table: a wide one scrolls here instead of overflowing the article. */
+/* The renderer wraps every table: a wide one keeps its columns and scrolls here
+   instead of overflowing the article or being crushed one character per line. */
 :root .sl-markdown-content .strata-table { overflow-x: auto; }
+:root .sl-markdown-content .strata-table > table { min-width: max-content; }
 :root .sl-markdown-content hr { height: 1px; border: none; background: var(--line); margin-block: 32px; }
 
 /* Chapter navigation */
