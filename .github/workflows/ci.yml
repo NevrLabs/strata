@@ -133,6 +133,21 @@ jobs:
             tail -5 smoke-interrupted.log
             proof_fail=1
           fi
+          # A rename that fails without moving anything: the smoke stops with its own
+          # diagnostic, the bindings untouched, nothing left behind.
+          rm -rf .wrangler/state/v3/d1
+          pnpm exec wrangler d1 migrations apply strata-wiki --local > /dev/null 2>&1 || echo "the local D1 reset exited $?"
+          printf '#!/usr/bin/env bash\nexit 1\n' > /tmp/b2-shim/mv
+          rf=0
+          PATH=/tmp/b2-shim:$PATH bash scripts/smoke.sh > smoke-rename-failed.log 2>&1 || rf=$?
+          after=$({ sha256sum dist/server/.dev.vars 2>/dev/null || echo "MISSING  dev.vars"; } | cut -d' ' -f1)
+          if [ "$rf" = 1 ] && grep -q 'could not set dist/server/.dev.vars aside; leaving it untouched' smoke-rename-failed.log && [ "$after" = "$sentinel" ] && [ -z "$(state_left)" ]; then
+            echo "- ✅ a smoke whose rename of the bindings fails stops with exit 1 and its own diagnostic, bindings untouched" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the failed-rename run: exit $rf, diagnostic lines $(grep -c 'leaving it untouched' smoke-rename-failed.log), bindings sha '$after', state: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            head -5 smoke-rename-failed.log
+            proof_fail=1
+          fi
           # A tree it cannot write to: the smoke must stop at its very first step, with
           # its own diagnostic and exit 1 — not earlier for some other reason.
           chmod 555 dist/server
