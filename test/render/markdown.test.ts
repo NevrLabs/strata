@@ -246,3 +246,11 @@ describe('one title: a leading body h1 equal to the page title (Handbook)', () =
     expect(html).toContain('<img src="/logo.png"');
   });
 });
+
+describe('tables keep a scroll box under the theme', () => {
+  it('wraps a table, so a wide one scrolls inside the article instead of overflowing it', () => {
+    const { html } = render('| a | b |\n| --- | --- |\n| 1 | 2 |');
+
+    expect(html).toMatch(/^<div class="strata-table"><table>\n[\s\S]*<\/table><\/div>\n$/);
+  });
+});
