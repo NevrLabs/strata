@@ -22,16 +22,16 @@ seed_db() {
 }
 seed_db || exit 1
 
-# Preview reads local bindings from `.dev.vars` beside the emitted wrangler
-# config (`dist/server/.dev.vars`, where @cloudflare/vite-plugin copies a root
-# `.dev.vars` at build time — this script runs after the build). A throwaway
-# constant, not a credential: it only lets authConfig() sign in the session
-# created for the fail-closed read-audit probe below.
-cat > .dev.vars <<'EOF'
+# Preview reads local bindings from `dist/server/.dev.vars` beside the emitted
+# wrangler config (@cloudflare/vite-plugin copies a root `.dev.vars` there at
+# build time — this script runs after the build). A throwaway constant, not a
+# credential: it only lets authConfig() sign in the session created for the
+# fail-closed read-audit probe below. Written beside the emitted config only: a
+# developer's own root `.dev.vars` is neither read here nor overwritten.
+cat > dist/server/.dev.vars <<'EOF'
 # scripts/smoke.sh only: a throwaway constant, not a credential
 SESSION_SECRET=smoke-session-secret-0123456789abcdef
 EOF
-cp .dev.vars dist/server/.dev.vars
 
 pnpm exec astro preview --port "$PORT" > preview.log 2>&1 &
 SERVER=$!
@@ -342,7 +342,7 @@ if [ "$fail_code" = 404 ] && grep -q 'Secret needle body' audit-recovered.html &
   ! grep -q 'Secret needle body' audit-refused.html &&
   [ "$recover_code" = 200 ] &&
   [ "$audit_mid" = "$audit_before" ] && [ "$audit_after" = "$((audit_mid + 1))" ]; then
-  ok "a failing audit trigger refuses the level-4 read (404, no page); dropped, it serves 200 with one audit row"
+  ok "a failing audit trigger refuses the level-4 read (404, no page, ${refused_bytes} bytes); dropped, it serves 200 with one audit row"
 else
   bad "failing audit: status=$fail_code cache='${fail_cache:-none}' refused_bytes=$refused_bytes body_404=$refused_is_404_page leaked=$(grep -q 'Secret needle body' audit-refused.html && echo yes || echo no) recovered=$recover_code audit_before=$audit_before audit_mid=$audit_mid audit_after=$audit_after"
   head -20 audit-refused.hdr
