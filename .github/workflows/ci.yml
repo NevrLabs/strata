@@ -695,7 +695,7 @@ jobs:
             [ "$code" = 200 ] && break
             sleep 0.05
           done
-          echo "B2_RESULT label=boot rc=NaN status=$code port=4599" | tee -a /tmp/b2-results.txt
+          echo "B2_RESULT label=boot rc=$([ "$code" = 200 ] && echo 0 || echo 1) status=$code port=4599" | tee -a /tmp/b2-results.txt
           echo "server answered /docs/ with $code"
           cat /tmp/server.log
           probe_fail=0

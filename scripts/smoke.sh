@@ -11,6 +11,50 @@ fail=0
 ok() { echo "- ✅ $1"; }
 bad() { echo "- ❌ $1"; fail=1; }
 
+# State private to this run, allocated before anything else, so that a tree the
+# smoke cannot write to stops it here with this diagnostic. A developer's
+# emitted bindings are moved into it (a rename, beside the file) and restored on
+# exit — on success, on failure and on interrupt. Cleanup is armed before
+# anything is touched; the saved copy's existence, not a variable, decides the
+# restore; a directory still holding the saved copy is never discarded; and a
+# restore or a drop that fails ends the run non-zero.
+SMOKE_STATE=$(mktemp -d dist/server/.strata-smoke.XXXXXX) || {
+  echo "cannot create the smoke's state directory beside the preview config" >&2
+  exit 1
+}
+SAVED="$SMOKE_STATE/devvars.prev"
+DEVVARS=dist/server/.dev.vars
+REPLACED=no
+SERVER=""
+smoke_hash=""
+cleanup() {
+  local status=$?
+  kill "$SERVER" 2>/dev/null
+  if [ -n "$smoke_hash" ]; then
+    if ! pnpm exec wrangler d1 execute strata-wiki --local --yes \
+      --command "DROP TRIGGER IF EXISTS smoke_fail_audit; DELETE FROM sessions WHERE id_hash = '$smoke_hash';" > "$SMOKE_STATE/cleanup.log" 2>&1; then
+      echo "the smoke's trigger or session could not be dropped from the local D1:" >&2
+      tail -5 "$SMOKE_STATE/cleanup.log" >&2
+      status=1
+    fi
+  fi
+  if [ -e "$SAVED" ] || [ -L "$SAVED" ]; then
+    if mv "$SAVED" "$DEVVARS"; then :; else
+      echo "$DEVVARS could not be restored; the saved copy is kept at $SAVED" >&2
+      status=1
+    fi
+  elif [ "$REPLACED" = yes ]; then
+    rm -f "$DEVVARS" || { echo "the throwaway $DEVVARS could not be removed" >&2; status=1; }
+  fi
+  if [ -e "$SAVED" ] || [ -L "$SAVED" ]; then :; else
+    rm -rf "$SMOKE_STATE" || { echo "the state directory $SMOKE_STATE could not be removed" >&2; status=1; }
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 seed_db() {
   pnpm exec wrangler d1 execute strata-wiki --local --file=test/fixtures/seed.sql --yes > seed.log 2>&1 ||
     { bad "could not seed the local D1"; tail -20 seed.log; return 1; }
@@ -28,69 +72,34 @@ seed_db || exit 1
 # credential: it only lets authConfig() sign in the session created for the
 # fail-closed read-audit probe below. Written beside the emitted config only: a
 # developer's own root `.dev.vars` is neither read here nor overwritten.
-DEVVARS=dist/server/.dev.vars
-# The build may already have emitted a developer's own bindings here. They are
-# moved into a directory private to this run (beside the file, so the move is a
-# rename), the throwaway is put in their place, and the original is restored on
-# exit — on success, on failure and on interrupt. Cleanup is armed before
-# anything is touched, and a restore or a drop that fails ends the run non-zero
-# instead of leaving the tree changed silently.
-SMOKE_STATE=$(mktemp -d dist/server/.strata-smoke.XXXXXX) || {
-  echo "cannot create the smoke's state directory beside the preview config" >&2
-  exit 1
-}
-devvars=absent
-[ -f "$DEVVARS" ] && devvars=present
-SERVER=""
-smoke_hash=""
-cleanup() {
-  local status=$?
-  kill "$SERVER" 2>/dev/null
-  if [ -n "$smoke_hash" ]; then
-    if ! pnpm exec wrangler d1 execute strata-wiki --local --yes \
-      --command "DROP TRIGGER IF EXISTS smoke_fail_audit; DELETE FROM sessions WHERE id_hash = '$smoke_hash';" > "$SMOKE_STATE/cleanup.log" 2>&1; then
-      echo "the smoke's trigger or session could not be dropped from the local D1:" >&2
-      tail -5 "$SMOKE_STATE/cleanup.log" >&2
-      status=1
-    fi
+# The build may already have emitted a developer's own bindings here. Anything
+# that is not a regular file — a link, even a dangling one, a directory — is
+# left alone: the throwaway is never written through it. The replacement is
+# marked before it is written, so an interrupt in between removes at most a
+# file that does not exist yet.
+if [ -e "$DEVVARS" ] || [ -L "$DEVVARS" ]; then
+  if [ -L "$DEVVARS" ] || [ ! -f "$DEVVARS" ]; then
+    echo "$DEVVARS is not a regular file (a link, or something else); the smoke will not write through it" >&2
+    exit 1
   fi
-  case "$devvars" in
-    saved)
-      if mv "$SMOKE_STATE/devvars.prev" "$DEVVARS"; then
-        rm -rf "$SMOKE_STATE"
-      else
-        echo "$DEVVARS could not be restored; the saved copy is $SMOKE_STATE/devvars.prev" >&2
-        status=1
-      fi
-      ;;
-    *)
-      # `present`: the run stopped before the original was moved — it is where
-      # it was, and nothing of ours is in its place. `absent`: the throwaway is
-      # ours to remove.
-      [ "$devvars" = absent ] && rm -f "$DEVVARS"
-      rm -rf "$SMOKE_STATE"
-      ;;
-  esac
-  exit "$status"
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-if [ "$devvars" = present ]; then
-  if ! mv "$DEVVARS" "$SMOKE_STATE/devvars.prev"; then
+  if ! mv "$DEVVARS" "$SAVED"; then
     echo "could not set $DEVVARS aside; leaving it untouched" >&2
     exit 1
   fi
-  devvars=saved
 fi
-cat > "$DEVVARS" <<'EOF'
+REPLACED=yes
+if ! cat > "$DEVVARS" <<'EOF'
 # scripts/smoke.sh only: a throwaway constant, not a credential
 SESSION_SECRET=smoke-session-secret-0123456789abcdef
 EOF
-grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$DEVVARS" || {
+then
+  echo "the throwaway bindings could not be written to $DEVVARS" >&2
+  exit 1
+fi
+if ! grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$DEVVARS"; then
   echo "the throwaway bindings were not written to $DEVVARS" >&2
   exit 1
-}
+fi
 
 pnpm exec astro preview --port "$PORT" > preview.log 2>&1 &
 SERVER=$!
