@@ -188,11 +188,13 @@ jobs:
           exec env PATH="${PATH#/tmp/b2-shim:}" pnpm "$@"
           SHIM
           chmod +x /tmp/b2-shim/curl-append /tmp/b2-shim/curl-replace /tmp/b2-shim/curl-interrupt /tmp/b2-shim/pnpm || exit 1
-          run_with() { # shim-name var-name log-name → runs the smoke with only that shim in PATH
-            rm -f /tmp/b2-shim/curl /tmp/b2-shim/pnpm
+          run_with() { # shim-name var-name log-name → runs the smoke with only that shim in PATH; sets the named variable to the exit
+            rm -f /tmp/b2-shim/curl /tmp/b2-shim/pnpm || return 1
             cp "/tmp/b2-shim/$1" "/tmp/b2-shim/${1%%-*}" || return 1
-            rm -f "/tmp/b2-shim/fired-${1#*-}"
-            eval "$2=0; timeout -k 5 240 env PATH=\"/tmp/b2-shim:\$PATH\" bash scripts/smoke.sh > \"$3\" 2>&1 || \$2=\$?"
+            rm -f "/tmp/b2-shim/fired-${1#*-}" || return 1
+            local rc=0
+            timeout -k 5 240 env PATH="/tmp/b2-shim:$PATH" bash scripts/smoke.sh > "$3" 2>&1 || rc=$?
+            printf -v "$2" '%s' "$rc"
             [ -e "/tmp/b2-shim/fired-${1#*-}" ]
           }
           # 2. Interrupted mid-run (after the sign-in probe answered): dist byte-for-byte, nothing left.
