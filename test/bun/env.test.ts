@@ -12,6 +12,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -69,6 +70,8 @@ describe('Bun env activation boundaries (#66)', () => {
       const missingMessage = refusal(missing);
       expect(missingMessage).toContain(missing);
       expect(missingMessage).toContain('does not exist');
+      // Refusal creates nothing: the missing root stays missing.
+      expect(existsSync(missing)).toBe(false);
 
       const file = join(parent, 'data-file');
       writeFileSync(file, 'not a directory', { mode: 0o600 });
@@ -123,6 +126,7 @@ describe('Bun env activation boundaries (#66)', () => {
       expect(message).toContain('symlink');
       expect(existsSync(join(dir, 'db.sqlite'))).toBe(false);
       expect(existsSync(join(target, 'db.sqlite'))).toBe(false);
+      expect(readdirSync(target)).toEqual([]);
     } finally {
       closeBunEnv();
       rmSync(dir, { recursive: true, force: true });
@@ -153,8 +157,9 @@ describe('Bun env activation boundaries (#66)', () => {
       const message = refusal(linked);
       expect(message).toContain(join(linked, 'db.sqlite'));
       expect(message).toContain('symlink');
-      // Validation happens before anything is created.
+      // Validation happens before anything is created, and the link's target is not opened.
       expect(existsSync(join(linked, 'files'))).toBe(false);
+      expect(readFileSync(target, 'utf8')).toBe('');
     } finally {
       closeBunEnv();
       rmSync(linked, { recursive: true, force: true });
@@ -166,6 +171,7 @@ describe('Bun env activation boundaries (#66)', () => {
       const message = refusal(directory);
       expect(message).toContain(join(directory, 'db.sqlite'));
       expect(message).toContain('not a regular file');
+      expect(existsSync(join(directory, 'files'))).toBe(false);
     } finally {
       closeBunEnv();
       rmSync(directory, { recursive: true, force: true });
@@ -180,6 +186,7 @@ describe('Bun env activation boundaries (#66)', () => {
       expect(message).toContain(file);
       expect(message).toContain('group/other permissions');
       expect(readFileSync(file, 'utf8')).toBe('stub');
+      expect(existsSync(join(readable, 'files'))).toBe(false);
     } finally {
       closeBunEnv();
       rmSync(readable, { recursive: true, force: true });
@@ -196,6 +203,7 @@ describe('Bun env activation boundaries (#66)', () => {
       expect(message).toContain(dir);
       expect(message).toContain('owned by uid');
       expect(existsSync(join(dir, 'db.sqlite'))).toBe(false);
+      expect(readdirSync(dir)).toEqual([]);
     } finally {
       closeBunEnv();
       try {
@@ -215,6 +223,8 @@ describe('Bun env activation boundaries (#66)', () => {
       const message = refusal(dbDir);
       expect(message).toContain(file);
       expect(message).toContain('owned by uid');
+      // The foreign file's bytes are not touched.
+      expect(readFileSync(file, 'utf8')).toBe('');
     } finally {
       closeBunEnv();
       try {

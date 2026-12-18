@@ -21,6 +21,12 @@ PUBLIC_ATTACHMENT=$(cat "$DATA_DIR/attachment-public-id.txt")
 HIDDEN_ATTACHMENT=$(cat "$DATA_DIR/attachment-hidden-id.txt")
 fail=0
 
+require_count() { # name value
+  case "$2" in
+    ''|*[!0-9]*) result "count-$1" 1 "value='$2' (not a nonnegative integer)" ;;
+  esac
+}
+
 result() {
   local label=$1 rc=$2
   shift 2
@@ -115,12 +121,15 @@ identical k2-api-hidden-vs-missing "$BASE/_strata/api/pages/internal" "$BASE/_st
 head_page() { curl -sI "$1" | tr -d '\r' | grep -vi '^date:' | sort; }
 hidden_head=$(head_page "$BASE/docs/internal")
 missing_head=$(head_page "$BASE/docs/nothing-here")
+hidden_head_status=$(curl -s -o /dev/null -w '%{http_code}' -I "$BASE/docs/internal")
+missing_head_status=$(curl -s -o /dev/null -w '%{http_code}' -I "$BASE/docs/nothing-here")
 head_body=$(curl -s -I -o /dev/null -w '%{size_download}' "$BASE/docs/internal")
-if [ -n "$hidden_head" ] && [ "$hidden_head" = "$missing_head" ] &&
+if [ "$hidden_head_status" = 404 ] && [ "$missing_head_status" = 404 ] &&
+  [ -n "$hidden_head" ] && [ "$hidden_head" = "$missing_head" ] &&
   echo "$hidden_head" | grep -q '^HTTP/' && [ "$head_body" = 0 ]; then
-  result head-page-hidden-vs-missing 0 "headers_identical=true body_bytes=$head_body"
+  result head-page-hidden-vs-missing 0 "hidden_status=$hidden_head_status missing_status=$missing_head_status headers_identical=true body_bytes=$head_body"
 else
-  result head-page-hidden-vs-missing 1 "body_bytes=$head_body"
+  result head-page-hidden-vs-missing 1 "hidden_status=$hidden_head_status missing_status=$missing_head_status body_bytes=$head_body"
   diff <(echo "$hidden_head") <(echo "$missing_head") | head -10
 fi
 
@@ -194,8 +203,10 @@ fi
 
 # --- K12: the read audit row is visible immediately after the response ----------
 before=$(audit_count)
+require_count k12-row-before "$before"
 code=$(curl -s -o /tmp/b2-secret.html -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
 after=$(audit_count)
+require_count k12-row-after "$after"
 delta=$((after - before))
 if [ "$code" = 200 ] && grep -q 'Level 4 body' /tmp/b2-secret.html && [ "$delta" = 1 ]; then
   result k12-read-audit-row 0 "status=$code audit_delta=$delta (row visible immediately after the response)"
@@ -205,6 +216,7 @@ fi
 
 # --- K12: a failing audit trigger refuses the top-level read (inline await) -----
 before_fail=$(audit_count)
+require_count k12-fail-before "$before_fail"
 cat >/tmp/b2-fail-audit.sql <<'SQL'
 CREATE TRIGGER b2_fail_audit BEFORE INSERT ON audit
 BEGIN
@@ -217,19 +229,21 @@ fail_cc=$(hval /tmp/b2-auditfail.hdr cache-control)
 printf 'DROP TRIGGER b2_fail_audit;\n' >/tmp/b2-drop-audit.sql
 run_sql /tmp/b2-drop-audit.sql
 after_drop=$(audit_count)
+require_count k12-fail-after "$after_drop"
 recover_code=$(curl -s -o /tmp/b2-recover.html -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
 after_recover=$(audit_count)
+require_count k12-recover-after "$after_recover"
 refused_bytes=$(wc -c </tmp/b2-auditfail.out | tr -d ' ')
 refused_body=no
 grep -q 'This page could not be found' /tmp/b2-auditfail.out && refused_body=yes
 leaked=no
 grep -q 'Level 4 body' /tmp/b2-auditfail.out && leaked=yes
-if [ "$fail_code" = 404 ] && [ "$leaked" = no ] &&
+if [ "$fail_code" = 404 ] && [ "$leaked" = no ] && [ "$refused_bytes" = 0 ] && [ "$fail_cc" = "private, no-store" ] &&
   [ "$after_drop" = "$before_fail" ] && [ "$recover_code" = 200 ] &&
   grep -q 'Level 4 body' /tmp/b2-recover.html && [ "$after_recover" = "$((after_drop + 1))" ]; then
-  result k12-audit-fails-closed 0 "audit_insert_failure_status=$fail_code (404; cache_control='$fail_cc') refused_body_bytes=$refused_bytes body_404=$refused_body leaked=$leaked recovered_status=$recover_code rows_before=$before_fail rows_after=$after_recover"
+  result k12-audit-fails-closed 0 "audit_insert_failure_status=$fail_code (404; cache_control='$fail_cc') refused_body_bytes=$refused_bytes refused_cache_control='$fail_cc' body_404=$refused_body leaked=$leaked recovered_status=$recover_code rows_before=$before_fail rows_after=$after_recover"
 else
-  result k12-audit-fails-closed 1 "audit_insert_failure_status=$fail_code refused_body_bytes=$refused_bytes body_404=$refused_body leaked=$leaked rows_before_fail=$before_fail rows_after_fail=$after_drop recovered_status=$recover_code rows_after_recover=$after_recover"
+  result k12-audit-fails-closed 1 "audit_insert_failure_status=$fail_code refused_body_bytes=$refused_bytes refused_cache_control='${fail_cc:-none}' body_404=$refused_body leaked=$leaked rows_before_fail=$before_fail rows_after_fail=$after_drop recovered_status=$recover_code rows_after_recover=$after_recover"
   head -c 200 /tmp/b2-auditfail.out
 fi
 
@@ -239,6 +253,21 @@ if [ "$hidden_with_cookie" = 200 ] && grep -q 'Hidden at level 2' /tmp/b2-intern
   result cleared-reader-level2 0 "status=$hidden_with_cookie body_has_level2_page=true"
 else
   result cleared-reader-level2 1 "status=$hidden_with_cookie"
+fi
+
+# --- K5: no cached copy survives a level change (the Worker smoke's flip) --------
+# /internal is seeded at level 2. Lowered to 1 it is public; raised back it must
+# be hidden at once — a copy cached anywhere on the Bun side would answer 200.
+printf 'UPDATE revisions SET level = 1 WHERE page_id = (SELECT id FROM pages WHERE path = %s);\n' "'/internal'" >/tmp/b2-lower.sql
+run_sql /tmp/b2-lower.sql
+lowered=$(curl -s -o /tmp/b2-lowered.html -w '%{http_code}' "$BASE/docs/internal")
+printf 'UPDATE revisions SET level = 2 WHERE page_id = (SELECT id FROM pages WHERE path = %s);\n' "'/internal'" >/tmp/b2-raise.sql
+run_sql /tmp/b2-raise.sql
+raised=$(curl -s -o /tmp/b2-raised.html -w '%{http_code}' "$BASE/docs/internal")
+if [ "$lowered" = 200 ] && grep -q 'Hidden at level 2' /tmp/b2-lowered.html && [ "$raised" = 404 ] && ! grep -q 'Hidden at level 2' /tmp/b2-raised.html; then
+  result k5-level-raise-hides 0 "lowered_status=$lowered raised_status=$raised (no cached copy; the page is back at its seeded level)"
+else
+  result k5-level-raise-hides 1 "lowered_status=$lowered raised_status=$raised"
 fi
 
 # --- K10/K13: attachments over HTTP --------------------------------------------

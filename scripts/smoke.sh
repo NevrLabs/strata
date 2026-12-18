@@ -29,27 +29,68 @@ seed_db || exit 1
 # fail-closed read-audit probe below. Written beside the emitted config only: a
 # developer's own root `.dev.vars` is neither read here nor overwritten.
 DEVVARS=dist/server/.dev.vars
-# The build may already have emitted a developer's own bindings here: keep that
-# copy, put the throwaway in its place for this run and restore it on exit. The
-# trap is installed before anything temporary exists, so an early exit (a
-# preview that never answers) cleans up too.
-rm -f /tmp/strata-smoke-devvars.prev
-[ -f "$DEVVARS" ] && cp "$DEVVARS" /tmp/strata-smoke-devvars.prev
+# The build may already have emitted a developer's own bindings here. They are
+# moved into a directory private to this run (beside the file, so the move is a
+# rename), the throwaway is put in their place, and the original is restored on
+# exit — on success, on failure and on interrupt. Cleanup is armed before
+# anything is touched, and a restore or a drop that fails ends the run non-zero
+# instead of leaving the tree changed silently.
+SMOKE_STATE=$(mktemp -d dist/server/.strata-smoke.XXXXXX) || {
+  echo "cannot create the smoke's state directory beside the preview config" >&2
+  exit 1
+}
+devvars=absent
+[ -f "$DEVVARS" ] && devvars=present
+SERVER=""
+smoke_hash=""
+cleanup() {
+  local status=$?
+  kill "$SERVER" 2>/dev/null
+  if [ -n "$smoke_hash" ]; then
+    if ! pnpm exec wrangler d1 execute strata-wiki --local --yes \
+      --command "DROP TRIGGER IF EXISTS smoke_fail_audit; DELETE FROM sessions WHERE id_hash = '$smoke_hash';" > "$SMOKE_STATE/cleanup.log" 2>&1; then
+      echo "the smoke's trigger or session could not be dropped from the local D1:" >&2
+      tail -5 "$SMOKE_STATE/cleanup.log" >&2
+      status=1
+    fi
+  fi
+  case "$devvars" in
+    saved)
+      if mv "$SMOKE_STATE/devvars.prev" "$DEVVARS"; then
+        rm -rf "$SMOKE_STATE"
+      else
+        echo "$DEVVARS could not be restored; the saved copy is $SMOKE_STATE/devvars.prev" >&2
+        status=1
+      fi
+      ;;
+    *)
+      # `present`: the run stopped before the original was moved — it is where
+      # it was, and nothing of ours is in its place. `absent`: the throwaway is
+      # ours to remove.
+      [ "$devvars" = absent ] && rm -f "$DEVVARS"
+      rm -rf "$SMOKE_STATE"
+      ;;
+  esac
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if [ "$devvars" = present ]; then
+  if ! mv "$DEVVARS" "$SMOKE_STATE/devvars.prev"; then
+    echo "could not set $DEVVARS aside; leaving it untouched" >&2
+    exit 1
+  fi
+  devvars=saved
+fi
 cat > "$DEVVARS" <<'EOF'
 # scripts/smoke.sh only: a throwaway constant, not a credential
 SESSION_SECRET=smoke-session-secret-0123456789abcdef
 EOF
-SERVER=""
-smoke_hash=""
-cleanup() {
-  kill "$SERVER" 2>/dev/null
-  if [ -n "$smoke_hash" ]; then
-    pnpm exec wrangler d1 execute strata-wiki --local --yes \
-      --command "DROP TRIGGER IF EXISTS smoke_fail_audit; DELETE FROM sessions WHERE id_hash = '$smoke_hash';" > cleanup.log 2>&1
-  fi
-  if [ -f /tmp/strata-smoke-devvars.prev ]; then mv /tmp/strata-smoke-devvars.prev "$DEVVARS"; else rm -f "$DEVVARS"; fi
+grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$DEVVARS" || {
+  echo "the throwaway bindings were not written to $DEVVARS" >&2
+  exit 1
 }
-trap cleanup EXIT
 
 pnpm exec astro preview --port "$PORT" > preview.log 2>&1 &
 SERVER=$!
@@ -318,21 +359,29 @@ fi
 
 audit_count() {
   pnpm exec wrangler d1 execute strata-wiki --local --yes --json \
-    --command 'SELECT count(*) AS n FROM audit' > audit-count.log 2>&1 || {
+    --command 'SELECT count(*) AS n FROM audit' > audit-count.log 2> audit-count.err || {
     echo -1
     return
   }
   node -e '
 const fs = require("fs");
-const raw = fs.readFileSync("audit-count.log", "utf8");
-const match = raw.match(/\[[\s\S]*\]/);
-if (!match) { console.error(raw); process.exit(1); }
-const data = JSON.parse(match[0]);
-process.stdout.write(String(data[0].results[0].n));
+// stdout of `--json` is the result array and nothing else (the banner goes to
+// stderr); anything that does not parse is an error, never a number.
+const data = JSON.parse(fs.readFileSync("audit-count.log", "utf8"));
+const n = data[0].results[0].n;
+if (!Number.isInteger(n) || n < 0) { console.error("not a count:", n); process.exit(1); }
+process.stdout.write(String(n));
 '
 }
 
+require_count() { # name value
+  case "$2" in
+    ''|*[!0-9]*) bad "the audit count $1 is not a nonnegative integer ('$2')" ;;
+  esac
+}
+
 audit_before=$(audit_count)
+require_count audit_before "$audit_before"
 if pnpm exec wrangler d1 execute strata-wiki --local --yes \
   --command "CREATE TRIGGER smoke_fail_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'smoke audit failure'); END;" > trigger.log 2>&1; then
   :
@@ -351,15 +400,17 @@ else
 fi
 # The refused read wrote no row; the same read after the drop writes exactly one.
 audit_mid=$(audit_count)
+require_count audit_mid "$audit_mid"
 recover_code=$(curl -s -o audit-recovered.html -H "Cookie: __Host-strata=$smoke_token" -w '%{http_code}' "$BASE/docs/secret")
 audit_after=$(audit_count)
+require_count audit_after "$audit_after"
 refused_bytes=$(wc -c < audit-refused.html | tr -d ' ')
 refused_is_404_page=$(grep -q 'This page could not be found' audit-refused.html && echo yes || echo no)
 if [ "$fail_code" = 404 ] && grep -q 'Secret needle body' audit-recovered.html &&
   ! grep -q 'Secret needle body' audit-refused.html &&
-  [ "$recover_code" = 200 ] &&
+  [ "$recover_code" = 200 ] && [ "$refused_bytes" = 0 ] && [ "$fail_cache" = "private, no-store" ] &&
   [ "$audit_mid" = "$audit_before" ] && [ "$audit_after" = "$((audit_mid + 1))" ]; then
-  ok "a failing audit trigger refuses the level-4 read (404, no page, ${refused_bytes} bytes); dropped, it serves 200 with one audit row"
+  ok "a failing audit trigger refuses the level-4 read (404, no page, 0 bytes, private, no-store); dropped, it serves 200 with one audit row"
 else
   bad "failing audit: status=$fail_code cache='${fail_cache:-none}' refused_bytes=$refused_bytes body_404=$refused_is_404_page leaked=$(grep -q 'Secret needle body' audit-refused.html && echo yes || echo no) recovered=$recover_code audit_before=$audit_before audit_mid=$audit_mid audit_after=$audit_after"
   head -20 audit-refused.hdr
