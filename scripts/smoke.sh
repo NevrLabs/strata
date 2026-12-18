@@ -71,14 +71,16 @@ seed_db || exit 1
 # it). So the smoke gives the preview a root of its own: a site directory that
 # holds the copy of the built output, a deploy record rewritten to point into
 # that copy, and — to read, never to write — links to the checkout's
-# node_modules, src and .cloudflare. The throwaway bindings go beside the
+# astro.config.mjs, node_modules, src and .cloudflare (Astro resolves a --config
+# path against the root, so the config is linked, not named). The throwaway
+# bindings go beside the copy's server config:
 # copy's server config: a constant, not a credential, it only lets authConfig()
 # sign in the session created for the fail-closed read-audit probe below.
 if ! cp -a dist "$SITE/dist"; then
   echo "could not copy the built output into $SITE" >&2
   exit 1
 fi
-for link in node_modules src .cloudflare; do
+for link in astro.config.mjs node_modules src .cloudflare; do
   [ -e "$link" ] || continue
   ln -s "$PWD/$link" "$SITE/$link" || { echo "could not link $link into $SITE" >&2; exit 1; }
 done
@@ -107,7 +109,7 @@ grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$THROWAWAY" ||
   exit 1
 }
 
-pnpm exec astro preview --config "$PWD/astro.config.mjs" --root "$SITE" --port "$PORT" > preview.log 2>&1 &
+pnpm exec astro preview --root "$SITE" --port "$PORT" > preview.log 2>&1 &
 SERVER=$!
 
 for _ in $(seq 1 60); do
