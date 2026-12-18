@@ -194,7 +194,8 @@ process.stdout.write(m[1]);
         /*) resolved="$BASE$font_url" ;;
         *) resolved="$BASE${sheet%/*}/${font_url#./}" ;;
       esac
-      font_code=$(curl -s -o font.bin -w '%{http_code}' "$resolved")
+      # `-f` and the exit status: a 200 whose body is cut short is not a delivered font.
+      font_code=$(curl -sS -f -o font.bin -w '%{http_code}' "$resolved") || font_code="curl exit $?"
       font_magic=$(head -c 4 font.bin 2>/dev/null || true)
       if [ "$font_code" = 200 ] && [ "$font_magic" = wOF2 ]; then
         ok "a font the stylesheet names is served by the preview itself, 200 and WOFF2 (${font_url})"
