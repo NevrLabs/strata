@@ -245,6 +245,14 @@ describe('one title: a leading body h1 equal to the page title (Handbook)', () =
     expect(html).toContain('<h1');
     expect(html).toContain('<img src="/logo.png"');
   });
+
+  it('reads a soft line break inside the heading as the space it displays as', () => {
+    const { html, headings } = renderTitled('Welcome\nto Strata\n=========\n\nText', 'Welcome to Strata');
+
+    expect(html).not.toContain('<h1');
+    expect(html).toContain('<span id="welcome-to-strata"></span>');
+    expect(headings).toEqual([]);
+  });
 });
 
 describe('tables keep a scroll box under the theme', () => {
