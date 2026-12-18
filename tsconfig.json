@@ -1,7 +1,7 @@
 {
   "extends": "astro/tsconfigs/strict",
   "include": [".astro/types.d.ts", "**/*"],
-  "exclude": ["dist", ".worker-snapshot", "test/fixtures/consumer", "test/fixtures/home"],
+  "exclude": ["dist", ".worker-snapshot", "test/fixtures/consumer", "test/fixtures/home", "test/fixtures/src/bun", "src/store/bun-*.ts", "src/bun", "test/bun"],
   "compilerOptions": {
     "skipLibCheck": true
   }

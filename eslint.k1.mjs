@@ -21,3 +21,11 @@ export const D1_SYNTAX = [
 export const ENV_IMPORT = {
   paths: [{ name: 'cloudflare:workers', importNames: ['env'], message: 'K1: only src/store/ reads env.' }],
 };
+
+/** K1 (design v0.8 L14): `bun:sqlite` is the Bun store's D1, allowed only in the Bun adapter files. */
+export const BUN_SQLITE_IMPORT = {
+  paths: [{ name: 'bun:sqlite', message: 'K1: bun:sqlite access belongs in src/store/bun-*.ts.' }],
+};
+
+/** The one Bun allowlist: the Bun store's adapter files and their ambient declaration. */
+export const BUN_SQLITE_ALLOWED = ['src/store/bun-*.ts', 'src/bun/types.d.ts'];

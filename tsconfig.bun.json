@@ -1,0 +1,10 @@
+{
+  // B1 (design v0.8 §11): the Bun store and its harness, checked on their own
+  // against the shapes in `src/bun/types.d.ts` (no `@types/bun`). The root
+  // tsconfig excludes these files, so nothing is checked twice.
+  "extends": "astro/tsconfigs/strict",
+  "include": ["src/store/bun-*.ts", "src/bun/**/*", "test/bun/**/*", "src/virtual.d.ts"],
+  "compilerOptions": {
+    "skipLibCheck": true
+  }
+}

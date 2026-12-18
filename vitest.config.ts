@@ -1,5 +1,5 @@
 import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 import { configPlugin } from './src/plugin/config';
 
@@ -29,5 +29,7 @@ export default defineConfig({
   ],
   test: {
     setupFiles: ['./test/setup.ts'],
+    // The Bun store's harness runs under Bun only (the no-Node job in ci.yml).
+    exclude: [...configDefaults.exclude, 'test/bun/**'],
   },
 });

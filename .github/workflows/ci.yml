@@ -315,3 +315,131 @@ jobs:
       # under .wrangler/home/. Full-repository checks only, as everywhere here.
       - name: The fixture builds refuse what §6 refuses
         run: bash test/fixtures/home/run.sh root
+
+  # Design v0.8 §11's gate: every Bun slice's tests run with no Node on PATH,
+  # beside the Node gates above, which stay as they are. The image is the one
+  # the spikes ran in (Bun 1.4.5); `bun.lock` is committed for this job alone.
+  bun-store:
+    name: Bun store parity (no Node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
+      options: --user 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Image tools the job needs (git)
+        run: |
+          set -euo pipefail
+          if ! command -v git >/dev/null 2>&1; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git ca-certificates
+          fi
+          git --version
+
+      # checkout is a Node action, so it runs before the strip. Every step after
+      # it sources the file and calls `no_node`, which fails the step if `node` is back.
+      - uses: actions/checkout@v4
+
+      - name: Strip Node shims from PATH
+        run: |
+          set -eu
+          echo "node before strip: $(command -v node || echo no-node)"
+          NEWPATH=$(printf '%s' "$PATH" | tr ':' '\n' \
+            | grep -v -e '^/usr/local/bun-node-fallback-bin$' -e '^/__e/node' \
+            | paste -sd:)
+          { printf 'export PATH='; printf '%q' "$NEWPATH"; printf '\n'; } > /tmp/nonode.env
+          cat >> /tmp/nonode.env <<'EOF'
+          no_node() {
+            [ "$(command -v node || echo no-node)" = no-node ] || { echo "::error::node is on PATH: $(command -v node)"; exit 1; }
+          }
+          EOF
+          . /tmp/nonode.env
+          no_node
+          echo "node after strip: no-node"
+          echo "bun: $(command -v bun) ($(bun --version))"
+
+      - name: Install, frozen (bun.lock; no Node)
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          test -f bun.lock
+          bun install --frozen-lockfile
+
+      # The Bun store is checked on its own: the shapes in src/bun/types.d.ts
+      # stand in for @types/bun, and the root tsconfig excludes these files.
+      - name: Type-check the Bun store (tsconfig.bun.json)
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          bun node_modules/typescript/bin/tsc -p tsconfig.bun.json
+
+      - name: The parity cases (the original 15, K13, K6; src/store/ unchanged)
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          check_summary() {
+            local log="$1" min="$2"
+            local pass fail skip ran summaries
+            pass=$(awk '$2 == "pass" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            fail=$(awk '$2 == "fail" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            skip=$(awk '$2 == "skip" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            ran=$(awk '/^Ran [0-9]+ tests across 1 file\./ { n = $2 } END { print n }' "$log")
+            summaries=$(awk '/^Ran [0-9]+ tests across 1 file\./ { n += 1 } END { print n + 0 }' "$log")
+            skip=${skip:-0}
+            case "$pass" in ''|*[!0-9]*) pass=0 ;; esac
+            case "$fail" in ''|*[!0-9]*) fail=-1 ;; esac
+            case "$skip" in ''|*[!0-9]*) skip=-1 ;; esac
+            case "$ran" in ''|*[!0-9]*) ran=0 ;; esac
+            if [ "$summaries" -ne 1 ] || [ "$pass" -lt "$min" ] || [ "$fail" -ne 0 ] || [ "$skip" -ne 0 ] || [ "$ran" -lt "$min" ] || [ "$ran" -ne "$pass" ]; then
+              echo "::error::short Bun summary for $(basename "$log"): pass=$pass fail=$fail skip=$skip ran=$ran summaries=$summaries, need >= $min"
+              return 1
+            fi
+            echo "- $(basename "$log"): $pass pass, $fail fail, $ran tests"
+          }
+          log=/tmp/bun-db-test.log
+          bun test ./test/bun/db.test.ts 2>&1 | tee "$log"
+          check_summary "$log" 19
+
+      - name: The seven existing D1 test files, unchanged, through the preload
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          check_summary() {
+            local log="$1" min="$2"
+            local pass fail skip ran summaries
+            pass=$(awk '$2 == "pass" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            fail=$(awk '$2 == "fail" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            skip=$(awk '$2 == "skip" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            ran=$(awk '/^Ran [0-9]+ tests across 1 file\./ { n = $2 } END { print n }' "$log")
+            summaries=$(awk '/^Ran [0-9]+ tests across 1 file\./ { n += 1 } END { print n + 0 }' "$log")
+            skip=${skip:-0}
+            case "$pass" in ''|*[!0-9]*) pass=0 ;; esac
+            case "$fail" in ''|*[!0-9]*) fail=-1 ;; esac
+            case "$skip" in ''|*[!0-9]*) skip=-1 ;; esac
+            case "$ran" in ''|*[!0-9]*) ran=0 ;; esac
+            if [ "$summaries" -ne 1 ] || [ "$pass" -lt "$min" ] || [ "$fail" -ne 0 ] || [ "$skip" -ne 0 ] || [ "$ran" -lt "$min" ] || [ "$ran" -ne "$pass" ]; then
+              echo "::error::short Bun summary for $(basename "$log"): pass=$pass fail=$fail skip=$skip ran=$ran summaries=$summaries, need >= $min"
+              return 1
+            fi
+            echo "- $(basename "$log"): $pass pass, $fail fail, $ran tests"
+          }
+          # Each existing file must still register its baseline cases under Bun (design v0.8 §9: 50 in total).
+          for spec in \
+            test/store/pages.test.ts:5 \
+            test/store/revisions.test.ts:4 \
+            test/store/search.test.ts:4 \
+            test/store/audit.test.ts:4 \
+            test/store/levels.test.ts:2 \
+            test/store/attachments.test.ts:4 \
+            test/write/save.test.ts:27; do
+            file="${spec%%:*}"
+            minimum="${spec##*:}"
+            echo "=== $file (at least $minimum cases)"
+            log="/tmp/bun-$(basename "$file").log"
+            STRATA_PRELOAD=1 bun test --preload ./test/bun/db.test.ts "./$file" 2>&1 | tee "$log"
+            check_summary "$log" "$minimum"
+            echo "- existing:$file passed"
+          done
