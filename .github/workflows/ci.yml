@@ -93,40 +93,84 @@ jobs:
           printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\n' > dist/server/.dev.vars
           sentinel=$(sha256sum dist/server/.dev.vars | cut -d' ' -f1)
           state_left() { ls -d dist/server/.strata-smoke.* 2>/dev/null; }
-          d1_count() { # sql → the integer count, or "err"
+          sha_now() { { sha256sum dist/server/.dev.vars 2>/dev/null || echo "MISSING  dev.vars"; } | cut -d' ' -f1; }
+          d1_count() { # sql → the integer count, or "err"; the pipeline's status is the caller's to check
             pnpm exec wrangler d1 execute strata-wiki --local --yes --json --command "$1" 2>/dev/null |
-              node -e 'let raw="";process.stdin.on("data",d=>raw+=d).on("end",()=>{try{const n=JSON.parse(raw)[0].results[0].n;process.stdout.write(Number.isInteger(n)?String(n):"err")}catch{process.stdout.write("err")}})' || true
+              node -e 'let raw="";process.stdin.on("data",d=>raw+=d).on("end",()=>{try{const n=JSON.parse(raw)[0].results[0].n;process.stdout.write(Number.isInteger(n)?String(n):"err")}catch{process.stdout.write("err")}})'
+          }
+          reset_d1() { # the fixture's keys are fixed: a fresh local D1 with its migrations
+            rm -rf .wrangler/state/v3/d1
+            pnpm exec wrangler d1 migrations apply strata-wiki --local > /dev/null 2>&1
           }
           proof_fail=0
           smoke_hash=$(printf '%s' 'smoke-reader-token-0123456789abcdefghijklmn' | sha256sum | cut -d' ' -f1)
           bash scripts/smoke.sh | tee -a "$GITHUB_STEP_SUMMARY"
-          after=$({ sha256sum dist/server/.dev.vars 2>/dev/null || echo "MISSING  dev.vars"; } | cut -d' ' -f1)
+          after=$(sha_now)
           if [ "$after" = "$sentinel" ] && [ -z "$(state_left)" ]; then
             echo "- ✅ the smoke restored the emitted .dev.vars byte-for-byte and left no state directory behind" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             echo "- ❌ the smoke did not restore the emitted .dev.vars (sha $after) or left state behind: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
             proof_fail=1
           fi
-          left_sessions=$(d1_count "SELECT count(*) AS n FROM sessions WHERE id_hash = '$smoke_hash'")
-          left_trigger=$(d1_count "SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name = 'smoke_fail_audit'")
+          left_sessions=$(d1_count "SELECT count(*) AS n FROM sessions WHERE id_hash = '$smoke_hash'") || left_sessions=err
+          left_trigger=$(d1_count "SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name = 'smoke_fail_audit'") || left_trigger=err
           if [ "$left_sessions" = 0 ] && [ "$left_trigger" = 0 ]; then
             echo "- ✅ the smoke's session and trigger are gone from the local D1 after it exits" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             echo "- ❌ leftovers in the local D1 after the smoke: sessions=$left_sessions trigger=$left_trigger" | tee -a "$GITHUB_STEP_SUMMARY"
             proof_fail=1
           fi
-          # Interrupted right after the original was set aside: a one-shot mv shim that
-          # renames, then signals its parent before returning. The local D1 is reset first
-          # (the fixture's keys are fixed), and the shim must have fired for the proof.
-          rm -rf .wrangler/state/v3/d1
-          pnpm exec wrangler d1 migrations apply strata-wiki --local > /dev/null 2>&1 || echo "the local D1 reset exited $?"
+          # Shims for the proofs below. Each matches the exact command it stands in
+          # for (the smoke's own rename of the bindings, its cleanup's D1 drop, the
+          # first request of its readiness loop), passes everything else through,
+          # and marks that it fired.
           rm -rf /tmp/b2-shim; mkdir -p /tmp/b2-shim
-          printf '#!/usr/bin/env bash\n/bin/mv "$@" || exit $?\n[ -e /tmp/b2-shim/fired ] && exit 0\ntouch /tmp/b2-shim/fired\nkill -TERM "$PPID"\n' > /tmp/b2-shim/mv
-          chmod +x /tmp/b2-shim/mv
+          cat > /tmp/b2-shim/mv-interrupt <<'SHIM'
+          #!/usr/bin/env bash
+          case "$1:${@: -1}" in
+            dist/server/.dev.vars:*/devvars.prev)
+              /bin/mv "$@" || exit $?
+              [ -e /tmp/b2-shim/fired ] && exit 0
+              touch /tmp/b2-shim/fired
+              kill -TERM "$PPID"
+              ;;
+            *) exec /bin/mv "$@" ;;
+          esac
+          SHIM
+          cat > /tmp/b2-shim/mv-fail <<'SHIM'
+          #!/usr/bin/env bash
+          case "$1:${@: -1}" in
+            dist/server/.dev.vars:*/devvars.prev) touch /tmp/b2-shim/fired; exit 1 ;;
+            *) exec /bin/mv "$@" ;;
+          esac
+          SHIM
+          cat > /tmp/b2-shim/pnpm <<'SHIM'
+          #!/usr/bin/env bash
+          case " $* " in
+            *" DELETE FROM sessions "*)
+              if [ ! -e /tmp/b2-shim/fired ]; then touch /tmp/b2-shim/fired; kill -TERM "$PPID"; fi ;;
+          esac
+          exec env PATH="${PATH#/tmp/b2-shim:}" pnpm "$@"
+          SHIM
+          cat > /tmp/b2-shim/curl-shim <<'SHIM'
+          #!/usr/bin/env bash
+          if [ ! -e /tmp/b2-shim/fired ]; then
+            touch /tmp/b2-shim/fired
+            printf '# a rebuild emitted new bindings while the smoke ran\nNEW=from-the-build\n' > dist/server/.dev.vars
+          fi
+          exec env PATH="${PATH#/tmp/b2-shim:}" curl "$@"
+          SHIM
+          chmod +x /tmp/b2-shim/mv-interrupt /tmp/b2-shim/mv-fail /tmp/b2-shim/pnpm /tmp/b2-shim/curl-shim
+          # Interrupted right after the original was set aside: the mv shim renames,
+          # then signals its parent. The shim must have fired, the exit must be the
+          # signal's, and the file must be back with nothing left behind.
+          reset_d1 || { echo "::error::the local D1 reset failed (migrations); the proofs below were not run"; exit 1; }
+          rm -f /tmp/b2-shim/fired /tmp/b2-shim/mv
+          cp /tmp/b2-shim/mv-interrupt /tmp/b2-shim/mv
           ri=0
           PATH=/tmp/b2-shim:$PATH bash scripts/smoke.sh > smoke-interrupted.log 2>&1 || ri=$?
-          after=$({ sha256sum dist/server/.dev.vars 2>/dev/null || echo "MISSING  dev.vars"; } | cut -d' ' -f1)
-          if [ "$ri" -ne 0 ] && [ -e /tmp/b2-shim/fired ] && [ "$after" = "$sentinel" ] && [ -z "$(state_left)" ]; then
+          after=$(sha_now)
+          if [ "$ri" = 143 ] && [ -e /tmp/b2-shim/fired ] && [ "$after" = "$sentinel" ] && [ -z "$(state_left)" ]; then
             echo "- ✅ a smoke interrupted right after setting the bindings aside (exit $ri) restored them byte-for-byte" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             echo "- ❌ the interrupted smoke (exit $ri, shim fired: $( [ -e /tmp/b2-shim/fired ] && echo yes || echo no)) left the bindings sha '$after', state: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -135,16 +179,16 @@ jobs:
           fi
           # A rename that fails without moving anything: the smoke stops with its own
           # diagnostic, the bindings untouched, nothing left behind.
-          rm -rf .wrangler/state/v3/d1
-          pnpm exec wrangler d1 migrations apply strata-wiki --local > /dev/null 2>&1 || echo "the local D1 reset exited $?"
-          printf '#!/usr/bin/env bash\nexit 1\n' > /tmp/b2-shim/mv
+          reset_d1 || { echo "::error::the local D1 reset failed (migrations); the proofs below were not run"; exit 1; }
+          rm -f /tmp/b2-shim/fired /tmp/b2-shim/mv
+          cp /tmp/b2-shim/mv-fail /tmp/b2-shim/mv
           rf=0
           PATH=/tmp/b2-shim:$PATH bash scripts/smoke.sh > smoke-rename-failed.log 2>&1 || rf=$?
-          after=$({ sha256sum dist/server/.dev.vars 2>/dev/null || echo "MISSING  dev.vars"; } | cut -d' ' -f1)
-          if [ "$rf" = 1 ] && grep -q 'could not set dist/server/.dev.vars aside; leaving it untouched' smoke-rename-failed.log && [ "$after" = "$sentinel" ] && [ -z "$(state_left)" ]; then
+          after=$(sha_now)
+          if [ "$rf" = 1 ] && [ -e /tmp/b2-shim/fired ] && grep -q 'could not set dist/server/.dev.vars aside; leaving it untouched' smoke-rename-failed.log && [ "$after" = "$sentinel" ] && [ -z "$(state_left)" ]; then
             echo "- ✅ a smoke whose rename of the bindings fails stops with exit 1 and its own diagnostic, bindings untouched" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "- ❌ the failed-rename run: exit $rf, diagnostic lines $(grep -c 'leaving it untouched' smoke-rename-failed.log), bindings sha '$after', state: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- ❌ the failed-rename run: exit $rf, shim fired: $( [ -e /tmp/b2-shim/fired ] && echo yes || echo no), diagnostic lines $(grep -c 'leaving it untouched' smoke-rename-failed.log), bindings sha '$after', state: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
             head -5 smoke-rename-failed.log
             proof_fail=1
           fi
@@ -154,12 +198,56 @@ jobs:
           ro=0
           bash scripts/smoke.sh > smoke-readonly.log 2>&1 || ro=$?
           chmod 755 dist/server
-          after=$({ sha256sum dist/server/.dev.vars 2>/dev/null || echo "MISSING  dev.vars"; } | cut -d' ' -f1)
-          if [ "$ro" = 1 ] && grep -q "cannot create the smoke's state directory beside the preview config" smoke-readonly.log && ! grep -q 'UNIQUE constraint' smoke-readonly.log && [ "$after" = "$sentinel" ]; then
+          after=$(sha_now)
+          if [ "$ro" = 1 ] && grep -q "cannot create the smoke's state directory beside the preview config" smoke-readonly.log && ! grep -q 'UNIQUE constraint' smoke-readonly.log && [ "$after" = "$sentinel" ] && [ -z "$(state_left)" ]; then
             echo "- ✅ a smoke that cannot create its state directory stops there with exit 1 and its own diagnostic, bindings untouched" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "- ❌ the read-only tree run: exit $ro, diagnostic lines $(grep -c "cannot create the smoke's state directory" smoke-readonly.log), sentinel $( [ "$after" = "$sentinel" ] && echo intact || echo changed)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- ❌ the read-only tree run: exit $ro, diagnostic lines $(grep -c "cannot create the smoke's state directory" smoke-readonly.log), sentinel $( [ "$after" = "$sentinel" ] && echo intact || echo changed), state: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
             head -5 smoke-readonly.log
+            proof_fail=1
+          fi
+          # Signalled again while its cleanup runs (the pnpm shim, during the D1 drop):
+          # the cleanup must run to its end — the file back, nothing left, exit 0.
+          reset_d1 || { echo "::error::the local D1 reset failed (migrations); the proofs below were not run"; exit 1; }
+          rm -f /tmp/b2-shim/fired /tmp/b2-shim/mv /tmp/b2-shim/curl
+          sg=0
+          PATH=/tmp/b2-shim:$PATH bash scripts/smoke.sh > smoke-signalled.log 2>&1 || sg=$?
+          after=$(sha_now)
+          if [ "$sg" = 0 ] && [ -e /tmp/b2-shim/fired ] && [ "$after" = "$sentinel" ] && [ -z "$(state_left)" ]; then
+            echo "- ✅ a smoke signalled again while its cleanup runs finishes the cleanup (restored byte-for-byte, nothing left behind)" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the run signalled during cleanup: exit $sg, shim fired: $( [ -e /tmp/b2-shim/fired ] && echo yes || echo no), bindings sha '$after', state: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            tail -5 smoke-signalled.log
+            proof_fail=1
+          fi
+          # A rebuild's successor at the bindings pathname mid-run (the curl shim, at
+          # the first request of the readiness loop), with an original present: the
+          # smoke must leave the successor alone, keep its saved copy beside it and
+          # end non-zero with the path in its message.
+          reset_d1 || { echo "::error::the local D1 reset failed (migrations); the proofs below were not run"; exit 1; }
+          rm -f /tmp/b2-shim/fired /tmp/b2-shim/mv /tmp/b2-shim/curl
+          cp /tmp/b2-shim/curl-shim /tmp/b2-shim/curl
+          rs=0
+          PATH=/tmp/b2-shim:$PATH bash scripts/smoke.sh > smoke-successor.log 2>&1 || rs=$?
+          kept=$(state_left)/devvars.prev
+          if [ "$rs" = 1 ] && [ -e /tmp/b2-shim/fired ] && grep -qx 'NEW=from-the-build' dist/server/.dev.vars && [ "$(sha256sum "$kept" 2>/dev/null | cut -d' ' -f1)" = "$sentinel" ] && grep -q "was replaced by something else during the run; this run's saved copy is kept at" smoke-successor.log; then
+            echo "- ✅ a rebuild's successor written mid-run is left alone, the saved copy kept beside it, exit 1 (original present)" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the successor run (original present): exit $rs, shim fired: $( [ -e /tmp/b2-shim/fired ] && echo yes || echo no), bindings: $(head -c 60 dist/server/.dev.vars 2>/dev/null | tr '\n' ' '), saved copy: $( [ -e "$kept" ] && echo kept || echo missing)" | tee -a "$GITHUB_STEP_SUMMARY"
+            tail -5 smoke-successor.log
+            proof_fail=1
+          fi
+          rm -rf "$(state_left)"
+          # The same with no original: the successor alone is left, nothing else.
+          reset_d1 || { echo "::error::the local D1 reset failed (migrations); the proofs below were not run"; exit 1; }
+          rm -f dist/server/.dev.vars /tmp/b2-shim/fired /tmp/b2-shim/mv
+          rs=0
+          PATH=/tmp/b2-shim:$PATH bash scripts/smoke.sh > smoke-successor-absent.log 2>&1 || rs=$?
+          if [ "$rs" = 0 ] && [ -e /tmp/b2-shim/fired ] && grep -qx 'NEW=from-the-build' dist/server/.dev.vars && [ -z "$(state_left)" ]; then
+            echo "- ✅ a rebuild's successor written mid-run is left alone, nothing else left behind, exit 0 (no original)" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the successor run (no original): exit $rs, shim fired: $( [ -e /tmp/b2-shim/fired ] && echo yes || echo no), bindings: $(head -c 60 dist/server/.dev.vars 2>/dev/null | tr '\n' ' '), state: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            tail -5 smoke-successor-absent.log
             proof_fail=1
           fi
           rm -f dist/server/.dev.vars
@@ -787,11 +875,22 @@ jobs:
           # field of every reported line must be 0. Other numeric fields on a line
           # (an exit status that is the pass condition, a byte count) never count.
           cat /tmp/b2-results.txt /tmp/probes.log > /tmp/b2-all.txt
+          echo 'B2_RESULT label=boot rc=' >> /tmp/b2-all.txt  # PROBE MUTATION (red by design)
           missing=0
-          for label in seed bun-build policy-dangling-link boot root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing probes-suite default-bind shutdown-after-probes; do
+          labels="seed bun-build policy-dangling-link boot root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing probes-suite default-bind shutdown-after-probes"
+          for label in $labels; do
             if grep -qE "^B2_RESULT label=$label rc=0( |$)" /tmp/b2-all.txt; then continue; fi
             if grep -q "^B2_RESULT label=$label " /tmp/b2-all.txt; then echo "malformed result: $label"; missing=1; else echo "missing result: $label"; missing=1; fi
           done
+          # Every result-prefixed line must carry a known label and a complete zero:
+          # a valid record never hides a malformed one printed beside it.
+          while IFS= read -r line; do
+            lbl=${line#*label=}; lbl=${lbl%% *}
+            case " $labels " in *" $lbl "*) ;; *) echo "unexpected result label: $lbl"; missing=1; continue ;; esac
+            if ! printf '%s\n' "$line" | grep -qE '^B2_RESULT label=[a-z0-9-]+ rc=0( |$)'; then
+              echo "malformed result line: $line"; missing=1
+            fi
+          done < <(grep '^B2_RESULT' /tmp/b2-all.txt || true)
           if grep -E '^B2_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/b2-all.txt; then
             echo "::error::at least one probe reported a non-zero rc; see the B2_RESULT lines above"
             exit 1

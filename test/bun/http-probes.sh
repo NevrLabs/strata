@@ -27,6 +27,8 @@ require_count() { # name value
   esac
 }
 
+# A failed capture clears its value, so no success line can rest on digits
+# a failing command printed; every dependent predicate needs count_ok.
 count_ok() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 
 result() {
@@ -204,10 +206,10 @@ else
 fi
 
 # --- K12: the read audit row is visible immediately after the response ----------
-before=$(audit_count) || result "count-k12-row-before-capture" 1 "the count command failed"
+before=$(audit_count) || { before=''; result "count-k12-row-before-capture" 1 "the count command failed"; }
 require_count k12-row-before "$before"
 code=$(curl -s -o /tmp/b2-secret.html -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
-after=$(audit_count) || result "count-k12-row-after-capture" 1 "the count command failed"
+after=$(audit_count) || { after=''; result "count-k12-row-after-capture" 1 "the count command failed"; }
 require_count k12-row-after "$after"
 if count_ok "$before" && count_ok "$after"; then delta=$((after - before)); else delta=na; fi
 if [ "$code" = 200 ] && grep -q 'Level 4 body' /tmp/b2-secret.html && [ "$delta" = 1 ]; then
@@ -217,7 +219,7 @@ else
 fi
 
 # --- K12: a failing audit trigger refuses the top-level read (inline await) -----
-before_fail=$(audit_count) || result "count-k12-fail-before-capture" 1 "the count command failed"
+before_fail=$(audit_count) || { before_fail=''; result "count-k12-fail-before-capture" 1 "the count command failed"; }
 require_count k12-fail-before "$before_fail"
 cat >/tmp/b2-fail-audit.sql <<'SQL'
 CREATE TRIGGER b2_fail_audit BEFORE INSERT ON audit
@@ -233,10 +235,10 @@ run_sql /tmp/b2-fail-audit.sql
 fail_code=$(curl -s -o /tmp/b2-auditfail.out -D /tmp/b2-auditfail.hdr -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
 fail_cc=$(hval /tmp/b2-auditfail.hdr cache-control)
 run_sql /tmp/b2-drop-audit.sql
-after_drop=$(audit_count) || result "count-k12-fail-after-capture" 1 "the count command failed"
+after_drop=$(audit_count) || { after_drop=''; result "count-k12-fail-after-capture" 1 "the count command failed"; }
 require_count k12-fail-after "$after_drop"
 recover_code=$(curl -s -o /tmp/b2-recover.html -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
-after_recover=$(audit_count) || result "count-k12-recover-after-capture" 1 "the count command failed"
+after_recover=$(audit_count) || { after_recover=''; result "count-k12-recover-after-capture" 1 "the count command failed"; }
 require_count k12-recover-after "$after_recover"
 if count_ok "$after_drop"; then expected_recover=$((after_drop + 1)); else expected_recover=na; fi
 refused_bytes=$(wc -c </tmp/b2-auditfail.out | tr -d ' ')
@@ -245,6 +247,7 @@ grep -q 'This page could not be found' /tmp/b2-auditfail.out && refused_body=yes
 leaked=no
 grep -q 'Level 4 body' /tmp/b2-auditfail.out && leaked=yes
 if [ "$fail_code" = 404 ] && [ "$leaked" = no ] && [ "$refused_bytes" = 0 ] && [ "$fail_cc" = "private, no-store" ] &&
+  count_ok "$before_fail" && count_ok "$after_drop" && count_ok "$after_recover" &&
   [ "$after_drop" = "$before_fail" ] && [ "$recover_code" = 200 ] &&
   grep -q 'Level 4 body' /tmp/b2-recover.html && [ "$after_recover" = "$expected_recover" ]; then
   result k12-audit-fails-closed 0 "audit_insert_failure_status=$fail_code (404; cache_control='$fail_cc') refused_body_bytes=$refused_bytes refused_cache_control='$fail_cc' body_404=$refused_body leaked=$leaked recovered_status=$recover_code rows_before=$before_fail rows_after=$after_recover"

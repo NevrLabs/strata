@@ -30,7 +30,7 @@ smoke_hash=""
 cleanup() {
   local status=$?
   # A second INT or TERM during cleanup would cut it short: ignored from here on.
-  trap '' INT TERM
+  # PROBE MUTATION (red by design): trap '' INT TERM removed
   kill "$SERVER" 2>/dev/null
   if [ -n "$smoke_hash" ]; then
     if ! pnpm exec wrangler d1 execute strata-wiki --local --yes \
@@ -49,7 +49,7 @@ cleanup() {
   elif grep -q '^# scripts/smoke.sh only: a throwaway constant' "$DEVVARS" 2>/dev/null; then
     ours=yes
   fi
-  if [ "$ours" = yes ]; then
+  if true; then  # PROBE MUTATION (red by design): the ownership check bypassed
     if [ -e "$SAVED" ] || [ -L "$SAVED" ]; then
       if mv "$SAVED" "$DEVVARS"; then :; else
         echo "$DEVVARS could not be restored; the saved copy is kept at $SAVED" >&2
@@ -405,7 +405,7 @@ require_count() { # name value
   esac
 }
 
-audit_before=$(audit_count) || bad "the audit count could not be read (before)"
+audit_before=$(audit_count) || { audit_before=''; bad "the audit count could not be read (before)"; }
 require_count audit_before "$audit_before"
 if pnpm exec wrangler d1 execute strata-wiki --local --yes \
   --command "CREATE TRIGGER smoke_fail_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'smoke audit failure'); END;" > trigger.log 2>&1; then
@@ -424,10 +424,10 @@ else
   tail -10 trigger.log
 fi
 # The refused read wrote no row; the same read after the drop writes exactly one.
-audit_mid=$(audit_count) || bad "the audit count could not be read (during)"
+audit_mid=$(audit_count) || { audit_mid=''; bad "the audit count could not be read (during)"; }
 require_count audit_mid "$audit_mid"
 recover_code=$(curl -s -o audit-recovered.html -H "Cookie: __Host-strata=$smoke_token" -w '%{http_code}' "$BASE/docs/secret")
-audit_after=$(audit_count) || bad "the audit count could not be read (after)"
+audit_after=$(audit_count) || { audit_after=''; bad "the audit count could not be read (after)"; }
 require_count audit_after "$audit_after"
 count_ok() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 if count_ok "$audit_mid"; then expected_after=$((audit_mid + 1)); else expected_after=na; fi
@@ -436,6 +436,7 @@ refused_is_404_page=$(grep -q 'This page could not be found' audit-refused.html 
 if [ "$fail_code" = 404 ] && grep -q 'Secret needle body' audit-recovered.html &&
   ! grep -q 'Secret needle body' audit-refused.html &&
   [ "$recover_code" = 200 ] && [ "$refused_bytes" = 0 ] && [ "$fail_cache" = "private, no-store" ] &&
+  count_ok "$audit_before" && count_ok "$audit_mid" && count_ok "$audit_after" &&
   [ "$audit_mid" = "$audit_before" ] && [ "$audit_after" = "$expected_after" ]; then
   ok "a failing audit trigger refuses the level-4 read (404, no page, 0 bytes, private, no-store); dropped, it serves 200 with one audit row"
 else
