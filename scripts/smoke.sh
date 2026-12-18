@@ -184,17 +184,25 @@ if (!m) process.exit(1);
 process.stdout.write(m[1]);
 ' || true)
   case "$font_url" in
-    http*) resolved="$font_url" ;;
-    /*) resolved="$BASE$font_url" ;;
-    *) resolved="$BASE${sheet%/*}/${font_url#./}" ;;
+    http*|//*)
+      # The CSP allows 'self' alone: a font from anywhere else would be blocked in the
+      # browser, so the smoke must not fetch it from the runner and call that a pass.
+      bad "the stylesheet names a font outside the preview (${font_url}): fonts must be same-origin"
+      ;;
+    *)
+      case "$font_url" in
+        /*) resolved="$BASE$font_url" ;;
+        *) resolved="$BASE${sheet%/*}/${font_url#./}" ;;
+      esac
+      font_code=$(curl -s -o font.bin -w '%{http_code}' "$resolved")
+      font_magic=$(head -c 4 font.bin 2>/dev/null || true)
+      if [ "$font_code" = 200 ] && [ "$font_magic" = wOF2 ]; then
+        ok "a font the stylesheet names is served by the preview itself, 200 and WOFF2 (${font_url})"
+      else
+        bad "font ${font_url:-missing} answered ${font_code}, magic '${font_magic}'"
+      fi
+      ;;
   esac
-  font_code=$(curl -s -o font.bin -w '%{http_code}' "$resolved")
-  font_magic=$(head -c 4 font.bin 2>/dev/null || true)
-  if [ "$font_code" = 200 ] && [ "$font_magic" = wOF2 ]; then
-    ok "a font the stylesheet names answers 200 (${font_url:-none})"
-  else
-    bad "font ${font_url:-missing} answered ${font_code}, magic '${font_magic}'"
-  fi
 else
   bad "no stylesheet carries @font-face and Inter"
 fi
