@@ -225,10 +225,13 @@ BEGIN
   SELECT RAISE(ABORT, 'b2 audit failure');
 END;
 SQL
+# Dropped on any exit too: an interruption between here and the drop must not
+# strand the fixture store with every audited read and write failing.
+printf 'DROP TRIGGER IF EXISTS b2_fail_audit;\n' >/tmp/b2-drop-audit.sql
+trap 'run_sql /tmp/b2-drop-audit.sql' EXIT
 run_sql /tmp/b2-fail-audit.sql
 fail_code=$(curl -s -o /tmp/b2-auditfail.out -D /tmp/b2-auditfail.hdr -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
 fail_cc=$(hval /tmp/b2-auditfail.hdr cache-control)
-printf 'DROP TRIGGER b2_fail_audit;\n' >/tmp/b2-drop-audit.sql
 run_sql /tmp/b2-drop-audit.sql
 after_drop=$(audit_count) || result "count-k12-fail-after-capture" 1 "the count command failed"
 require_count k12-fail-after "$after_drop"

@@ -29,6 +29,8 @@ SERVER=""
 smoke_hash=""
 cleanup() {
   local status=$?
+  # A second INT or TERM during cleanup would cut it short: ignored from here on.
+  trap '' INT TERM
   kill "$SERVER" 2>/dev/null
   if [ -n "$smoke_hash" ]; then
     if ! pnpm exec wrangler d1 execute strata-wiki --local --yes \
@@ -38,13 +40,27 @@ cleanup() {
       status=1
     fi
   fi
-  if [ -e "$SAVED" ] || [ -L "$SAVED" ]; then
-    if mv "$SAVED" "$DEVVARS"; then :; else
-      echo "$DEVVARS could not be restored; the saved copy is kept at $SAVED" >&2
-      status=1
+  # Only a replacement this run wrote is touched: a file someone else put here
+  # meanwhile (a rebuild, another preview setup) is left alone, and this run's
+  # saved copy is kept beside it.
+  local ours=no
+  if [ ! -e "$DEVVARS" ] && [ ! -L "$DEVVARS" ]; then
+    ours=yes
+  elif grep -q '^# scripts/smoke.sh only: a throwaway constant' "$DEVVARS" 2>/dev/null; then
+    ours=yes
+  fi
+  if [ "$ours" = yes ]; then
+    if [ -e "$SAVED" ] || [ -L "$SAVED" ]; then
+      if mv "$SAVED" "$DEVVARS"; then :; else
+        echo "$DEVVARS could not be restored; the saved copy is kept at $SAVED" >&2
+        status=1
+      fi
+    elif [ "$REPLACED" = yes ]; then
+      rm -f "$DEVVARS" || { echo "the throwaway $DEVVARS could not be removed" >&2; status=1; }
     fi
-  elif [ "$REPLACED" = yes ]; then
-    rm -f "$DEVVARS" || { echo "the throwaway $DEVVARS could not be removed" >&2; status=1; }
+  elif [ -e "$SAVED" ] || [ -L "$SAVED" ]; then
+    echo "$DEVVARS was replaced by something else during the run; this run's saved copy is kept at $SAVED" >&2
+    status=1
   fi
   if [ -e "$SAVED" ] || [ -L "$SAVED" ]; then :; else
     rm -rf "$SMOKE_STATE" || { echo "the state directory $SMOKE_STATE could not be removed" >&2; status=1; }
