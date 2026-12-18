@@ -92,24 +92,58 @@ jobs:
           # A developer-shaped bindings file the smoke must put back byte-for-byte.
           printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\n' > dist/server/.dev.vars
           sentinel=$(sha256sum dist/server/.dev.vars | cut -d' ' -f1)
+          state_left() { ls -d dist/server/.strata-smoke.* 2>/dev/null; }
+          d1_count() { # sql → the integer count, or "err"
+            pnpm exec wrangler d1 execute strata-wiki --local --yes --json --command "$1" 2>/dev/null |
+              node -e 'let raw="";process.stdin.on("data",d=>raw+=d).on("end",()=>{try{const n=JSON.parse(raw)[0].results[0].n;process.stdout.write(Number.isInteger(n)?String(n):"err")}catch{process.stdout.write("err")}})'
+          }
+          smoke_hash=$(printf '%s' 'smoke-reader-token-0123456789abcdefghijklmn' | sha256sum | cut -d' ' -f1)
           bash scripts/smoke.sh | tee -a "$GITHUB_STEP_SUMMARY"
           after=$(sha256sum dist/server/.dev.vars | cut -d' ' -f1)
-          if [ "$after" = "$sentinel" ] && [ -z "$(ls -d dist/server/.strata-smoke.* 2>/dev/null)" ]; then
+          if [ "$after" = "$sentinel" ] && [ -z "$(state_left)" ]; then
             echo "- ✅ the smoke restored the emitted .dev.vars byte-for-byte and left no state directory behind" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "- ❌ the smoke did not restore the emitted .dev.vars (sha $after) or left state behind" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- ❌ the smoke did not restore the emitted .dev.vars (sha $after) or left state behind: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          # A tree it cannot write to: the smoke stops before touching anything, non-zero.
+          left_sessions=$(d1_count "SELECT count(*) AS n FROM sessions WHERE id_hash = '$smoke_hash'")
+          left_trigger=$(d1_count "SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name = 'smoke_fail_audit'")
+          if [ "$left_sessions" = 0 ] && [ "$left_trigger" = 0 ]; then
+            echo "- ✅ the smoke's session and trigger are gone from the local D1 after it exits" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ leftovers in the local D1 after the smoke: sessions=$left_sessions trigger=$left_trigger" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          # Interrupted right after the original was set aside: a one-shot mv shim that
+          # renames, then signals its parent before returning. The local D1 is reset first
+          # (the fixture's keys are fixed), and the shim must have fired for the proof.
+          rm -rf .wrangler/state/v3/d1
+          pnpm exec wrangler d1 migrations apply strata-wiki --local > /dev/null 2>&1
+          rm -rf /tmp/b2-shim; mkdir -p /tmp/b2-shim
+          printf '#!/usr/bin/env bash\n/bin/mv "$@" || exit $?\n[ -e /tmp/b2-shim/fired ] && exit 0\ntouch /tmp/b2-shim/fired\nkill -TERM "$PPID"\n' > /tmp/b2-shim/mv
+          chmod +x /tmp/b2-shim/mv
+          PATH=/tmp/b2-shim:$PATH bash scripts/smoke.sh > smoke-interrupted.log 2>&1
+          ri=$?
+          after=$(sha256sum dist/server/.dev.vars 2>/dev/null | cut -d' ' -f1)
+          if [ "$ri" -ne 0 ] && [ -e /tmp/b2-shim/fired ] && [ "$after" = "$sentinel" ] && [ -z "$(state_left)" ]; then
+            echo "- ✅ a smoke interrupted right after setting the bindings aside (exit $ri) restored them byte-for-byte" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the interrupted smoke (exit $ri, shim fired: $( [ -e /tmp/b2-shim/fired ] && echo yes || echo no)) left the bindings sha '$after', state: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            tail -5 smoke-interrupted.log
+            exit 1
+          fi
+          # A tree it cannot write to: the smoke must stop at its very first step, with
+          # its own diagnostic and exit 1 — not earlier for some other reason.
           chmod 555 dist/server
-          if bash scripts/smoke.sh > smoke-readonly.log 2>&1; then ro=0; else ro=$?; fi
+          bash scripts/smoke.sh > smoke-readonly.log 2>&1
+          ro=$?
           chmod 755 dist/server
           after=$(sha256sum dist/server/.dev.vars | cut -d' ' -f1)
-          if [ "$ro" -ne 0 ] && [ "$after" = "$sentinel" ]; then
-            echo "- ✅ a smoke that cannot create its state directory exits $ro and leaves the bindings untouched" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$ro" = 1 ] && grep -q "cannot create the smoke's state directory beside the preview config" smoke-readonly.log && ! grep -q 'UNIQUE constraint' smoke-readonly.log && [ "$after" = "$sentinel" ]; then
+            echo "- ✅ a smoke that cannot create its state directory stops there with exit 1 and its own diagnostic, bindings untouched" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "- ❌ the read-only tree run exited $ro; sentinel $( [ "$after" = "$sentinel" ] && echo intact || echo changed)" | tee -a "$GITHUB_STEP_SUMMARY"
-            tail -5 smoke-readonly.log
+            echo "- ❌ the read-only tree run: exit $ro, diagnostic lines $(grep -c "cannot create the smoke's state directory" smoke-readonly.log), sentinel $( [ "$after" = "$sentinel" ] && echo intact || echo changed)" | tee -a "$GITHUB_STEP_SUMMARY"
+            head -5 smoke-readonly.log
             exit 1
           fi
           rm -f dist/server/.dev.vars
@@ -659,7 +693,7 @@ jobs:
             [ "$code" = 200 ] && break
             sleep 0.05
           done
-          echo "B2_RESULT label=boot rc=$([ "$code" = 200 ] && echo 0 || echo 1) status=$code port=4599" | tee -a /tmp/b2-results.txt
+          echo "B2_RESULT label=boot rc=NaN status=$code port=4599" | tee -a /tmp/b2-results.txt
           echo "server answered /docs/ with $code"
           cat /tmp/server.log
           probe_fail=0
@@ -738,7 +772,8 @@ jobs:
           cat /tmp/b2-results.txt /tmp/probes.log > /tmp/b2-all.txt
           missing=0
           for label in seed bun-build policy-dangling-link boot root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing probes-suite default-bind shutdown-after-probes; do
-            grep -q "^B2_RESULT label=$label rc=" /tmp/b2-all.txt || { echo "missing result: $label"; missing=1; }
+            if grep -qE "^B2_RESULT label=$label rc=0( |$)" /tmp/b2-all.txt; then continue; fi
+            if grep -q "^B2_RESULT label=$label " /tmp/b2-all.txt; then echo "malformed result: $label"; missing=1; else echo "missing result: $label"; missing=1; fi
           done
           if grep -E '^B2_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/b2-all.txt; then
             echo "::error::at least one probe reported a non-zero rc; see the B2_RESULT lines above"
