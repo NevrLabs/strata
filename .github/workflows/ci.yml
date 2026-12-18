@@ -588,6 +588,18 @@ jobs:
         run: |
           set +e
           . /tmp/nonode.env; no_node
+          # A policy entry that exists but cannot be read — a dangling link — must
+          # fail the boot: an install's `_headers` is not optional once it is there.
+          mv dist/client/_headers /tmp/b2-headers.real
+          ln -s /nonexistent/_headers dist/client/_headers
+          STRATA_DATA_DIR="$STRATA_DATA_DIR" PORT=4598 timeout 15 bun dist/server/entry.mjs > /tmp/server-dangling.log 2>&1
+          dangling_rc=$?
+          rm -f dist/client/_headers
+          mv /tmp/b2-headers.real dist/client/_headers
+          dangling_named=no; grep -q '_headers' /tmp/server-dangling.log && dangling_named=yes
+          echo "B2_RESULT label=policy-dangling-link rc=$([ "$dangling_rc" -ne 0 ] && [ "$dangling_rc" -ne 124 ] && [ "$dangling_named" = yes ] && echo 0 || echo 1) exit=$dangling_rc named=$dangling_named" | tee -a /tmp/b2-results.txt
+          head -5 /tmp/server-dangling.log
+
           bun -e '
             Bun.serve({
               hostname: "127.0.0.1",
@@ -652,6 +664,27 @@ jobs:
           done
           if [ "$exited" = yes ]; then wait "$pid"; rc=$?; else kill -KILL "$pid"; rc=124; fi
           kill "$idp" 2>/dev/null || true
+
+          # Without HOST the listener binds loopback only: it is cleartext, so exposing
+          # it is an explicit operator act (HOST=0.0.0.0 behind the proxy that terminates
+          # TLS). A request to the container's own address must not reach it.
+          host_ip=$(bun -e 'console.log(Object.values(require("node:os").networkInterfaces()).flat().find((i) => i.family === "IPv4" && !i.internal)?.address ?? "")')
+          STRATA_DATA_DIR="$STRATA_DATA_DIR" PORT=4597 OIDC_ISSUER=http://127.0.0.1:4600 OIDC_CLIENT_ID=b2-client OIDC_CLIENT_SECRET=b2-client-secret \
+            OIDC_PROJECT_ID=b2-project SESSION_SECRET=b2-session-secret-0123456789abcdef \
+            bun dist/server/entry.mjs > /tmp/server-default.log 2>&1 &
+          dpid=$!
+          dcode=000
+          for _ in $(seq 1 200); do
+            dcode=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4597/docs/ 2>/dev/null || true)
+            [ "$dcode" = 200 ] && break
+            sleep 0.05
+          done
+          curl -s -o /dev/null --max-time 5 "http://$host_ip:4597/docs/"
+          ext_rc=$?
+          kill -TERM "$dpid" 2>/dev/null
+          wait "$dpid" 2>/dev/null
+          echo "B2_RESULT label=default-bind rc=$([ "$dcode" = 200 ] && [ -n "$host_ip" ] && [ "$ext_rc" -ne 0 ] && echo 0 || echo 1) loopback=$dcode address=${host_ip:-none} external_curl_rc=$ext_rc" | tee -a /tmp/b2-results.txt
+          head -3 /tmp/server-default.log
           tail -8 /tmp/server.log
           stopped=$(grep -c 'strata-bun: stopped' /tmp/server.log)
           echo "B2_RESULT label=shutdown-after-probes rc=$([ "$rc" = 0 ] && [ "$stopped" = 1 ] && [ "$exited" = yes ] && echo 0 || echo 1) exit=$rc closed_within_5s=$exited stopped_line=$stopped" | tee -a /tmp/b2-results.txt

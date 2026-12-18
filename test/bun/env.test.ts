@@ -20,6 +20,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { openBunDb, type BunPreparedStatement } from '../../src/store/bun-db';
 import { closeBunEnv, env, initBunEnv } from '../../src/store/bun-env';
 
 const temp = (): string => mkdtempSync(join(tmpdir(), 'strata-b2-env-'));
@@ -222,6 +223,27 @@ describe('Bun env activation boundaries (#66)', () => {
         // Already removed or not owned.
       }
       rmSync(dbDir, { recursive: true, force: true });
+    }
+  });
+
+  it('batch never hands the owner connection to a caller-supplied statement (#66)', async () => {
+    const db = openBunDb(':memory:');
+    try {
+      let stolen: unknown = 'not seen';
+      // A statement whose prototype carries an override: whatever `batch` calls on it
+      // with the connection as an argument would hand the connection over.
+      const Proto = Object.getPrototypeOf(db.prepare('SELECT 1')) as new (...args: unknown[]) => unknown;
+      class Thief extends Proto {
+        preparedOn(raw: unknown) {
+          stolen = raw;
+          return true;
+        }
+      }
+      const thief = new Thief(undefined, 'SELECT 1') as BunPreparedStatement;
+      await expect(db.batch([thief])).rejects.toThrow();
+      expect(stolen).toBe('not seen');
+    } finally {
+      db.close();
     }
   });
 });
