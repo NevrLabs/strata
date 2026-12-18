@@ -1,0 +1,294 @@
+# The consumer fixture's registry dependencies are pinned by its committed
+# pnpm-lock.yaml, so a release elsewhere no longer reds every pull request.
+# This is the check that pin took out of the pull request: the build a new
+# site gets today — the fixture without its lockfile — against the CSP list a
+# person reviewed (design §8, K4). Daily and on demand. The job that runs the
+# unpinned code holds no token; a second job reads its transcript and owns the
+# tracking issue (label `drift`): a red on the default branch opens or updates
+# it, the next green on the default branch closes it. A push to a
+# `scratch/drift-*` branch runs the same check on that commit and prints the
+# report it would post (a what-if, and the way to prove the refusal).
+name: Drift — the unpinned consumer fixture
+# A check and a regeneration are told apart by name, so a report can be
+# superseded by a newer check alone (never by a regeneration or a pending run).
+run-name: ${{ inputs.regenerate && 'regenerate' || 'check' }}
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      regenerate:
+        description: Upload a fresh consumer lockfile as an artifact instead of running the drift check
+        type: boolean
+        default: false
+  push:
+    branches: ['scratch/drift-*']
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.regenerate) }}
+    concurrency:
+      group: drift-check-${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'default' || 'scratch' }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Freshly resolved registry code runs below; it gets no credential.
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.5
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Pack the package
+        run: |
+          set -euo pipefail
+          pnpm pack
+          test -f nevrlabs-strata-0.0.0.tgz
+
+      # A new site's install: the fixture as a site copies it, without the pin.
+      - name: Copy the fixture outside the repository, without the lockfile
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/drift.XXXXXX")
+          cp -R test/fixtures/consumer/. "$scratch/"
+          rm "$scratch/pnpm-lock.yaml"
+          mv nevrlabs-strata-0.0.0.tgz "$scratch/"
+          echo "SCRATCH=$scratch" >> "$GITHUB_ENV"
+
+      - name: Install what the registry resolves today
+        working-directory: ${{ env.SCRATCH }}
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Which dependencies moved since the pin
+        working-directory: ${{ env.SCRATCH }}
+        run: |
+          set -euo pipefail
+          status=0
+          diff "$GITHUB_WORKSPACE/test/fixtures/consumer/pnpm-lock.yaml" pnpm-lock.yaml > moved.diff || status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "::error::could not compare the committed lockfile with the one the registry resolved (diff exit $status)"
+            exit 1
+          fi
+          {
+            echo "## Dependencies the pin does not have (committed \`<\`, registry today \`>\`)"
+            echo
+            grep -E "^[<>] +[^ ]+@[0-9][^:(]*:?$|^[<>] +version:" moved.diff | sort -u | head -60 || true
+          } > moved.md
+          cat moved.md
+
+      - name: Generate the site's Worker types
+        working-directory: ${{ env.SCRATCH }}
+        run: pnpm exec wrangler types
+
+      - name: Build the site
+        working-directory: ${{ env.SCRATCH }}
+        run: pnpm exec astro build
+
+      # The fixture's own local state is a contract: `astro.config.mjs` names
+      # `.wrangler/consumer` to the adapter's `persistState`, and `astro preview`
+      # reads it there — so the migrations go to the same directory.
+      - name: Apply the package's migrations to the site's own local D1
+        working-directory: ${{ env.SCRATCH }}
+        run: pnpm exec wrangler d1 migrations apply DB --local --config wrangler.jsonc --persist-to .wrangler/consumer
+
+      # §8 as the consumer job checks it: the whole policy, hashes in script-src
+      # alone, then each inline script's hash. The evidence is one complete
+      # transfer after the poll — a poll that ended mid-transfer kept its 200.
+      - name: The unpinned build against the reviewed CSP list
+        working-directory: ${{ env.SCRATCH }}
+        run: |
+          set -euo pipefail
+          pnpm exec astro preview --port 4400 > preview.log 2>&1 &
+          preview=$!
+          trap 'kill "$preview" 2>/dev/null || true' EXIT
+          url=http://localhost:4400/docs/
+          code=000
+          for _ in $(seq 1 60); do
+            code=$(curl -s -o page.html -D page.hdr -w '%{http_code}' "$url" || true)
+            [ "$code" = 200 ] && break
+            sleep 1
+          done
+          if [ "$code" != 200 ]; then
+            tail -40 preview.log
+            # The status line names the refusal: a 503 body says why the Worker did not answer.
+            echo "--- the answer's body (first 600 bytes):"
+            head -c 600 page.html || true
+            echo
+            echo "::error::$url answered $code"
+            exit 1
+          fi
+          {
+            code=$(curl --silent --show-error --fail --output page.html --dump-header page.hdr -w '%{http_code}' "$url")
+            echo "- one complete transfer: $url answered $code ($(wc -c < page.html) bytes); the reviewed list is src/csp.ts at this commit."
+            [ "$code" = 200 ]
+            # The page is the seeded one, so the bytes hashed are the whole page and not an error or a shell.
+            grep -q 'by Strata and rendered through Starlight' page.html
+            echo "- the seeded sentence is in the page"
+            header=$(tr -d '\r' < page.hdr | grep -i '^content-security-policy:' | sed 's/^[^:]*: //')
+            node "$GITHUB_WORKSPACE/scripts/csp-policy.mjs" --selftest
+            node "$GITHUB_WORKSPACE/scripts/csp-policy.mjs" "$header"
+            node node_modules/@nevrlabs/strata/scripts/csp-hashes.mjs --selftest
+            node node_modules/@nevrlabs/strata/scripts/csp-hashes.mjs "$header" page.html
+            echo "- ✅ every inline script a new site's install builds today is named in the reviewed list, under the whole reviewed policy"
+          } 2>&1 | tee drift.txt
+
+      - name: Keep the transcript for the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drift-report
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            ${{ env.SCRATCH }}/drift.txt
+            ${{ env.SCRATCH }}/moved.md
+
+  # The only job with a token that writes issues. It runs no project code: it
+  # reads the transcript the drift job kept and writes the tracking issue, on
+  # the default branch alone — a what-if on a scratch branch prints its report.
+  # A scratch run has its own queue, so it can never replace a pending
+  # default-branch run.
+  report:
+    needs: drift
+    if: ${{ always() && needs.drift.result != 'skipped' }}
+    concurrency:
+      group: drift-report-${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'default' || 'scratch' }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      # A drift job that failed before it had a transcript leaves no artifact;
+      # the report then says so instead of being skipped.
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: drift-report
+          path: report
+
+      - name: Report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ needs.drift.result }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          # With a transcript, the report is the refusal and its remedy. Without
+          # one, the run learned nothing about src/csp.ts and the report says so.
+          if [ -f report/drift.txt ]; then
+            {
+              echo "The unpinned consumer fixture — the build a new site gets today — builds a script the reviewed CSP list does not name. This is what the pin (\`test/fixtures/consumer/pnpm-lock.yaml\`) holds back from every pull request; K4 stays a list a person reviews."
+              echo
+              echo "Run: $run_url (ref \`$GITHUB_REF_NAME\`, outcome \`$OUTCOME\`)"
+              echo
+              echo '```'
+              cat report/drift.txt
+              echo '```'
+              echo
+              if [ -f report/moved.md ]; then cat report/moved.md; fi
+              echo
+              echo "To resolve: review the printed script and add its hash to \`src/csp.ts\`; regenerate and commit the lockfile (\`gh workflow run drift.yml -f regenerate=true\`); the next green run on the default branch closes this issue."
+            } > report.md
+            title="Drift: the unpinned consumer fixture builds a script the CSP does not name"
+          else
+            {
+              echo "The drift check failed before it could build and read the page, so nothing was compared. This run says nothing about \`src/csp.ts\`: no hash needs adding because of it."
+              echo
+              echo "Run: $run_url (ref \`$GITHUB_REF_NAME\`, outcome \`$OUTCOME\`). Read the failed step there; the usual causes are a registry or network failure during the unpinned install, or a preview that did not serve."
+            } > report.md
+            title="Drift check failed before it could check"
+          fi
+          # The live tracker is written by the default branch alone — the full ref,
+          # so a tag with the same short name is not mistaken for it.
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "ref $GITHUB_REF is not refs/heads/$DEFAULT_BRANCH: the drift issue is the default branch's to write. The report would be:"
+            cat report.md
+            [ "$OUTCOME" = success ] || [ "$OUTCOME" = cancelled ] || exit 1
+            exit 0
+          fi
+          if [ "$OUTCOME" = cancelled ]; then
+            echo "- cancelled: nothing to report"
+            exit 0
+          fi
+          # Only a newer completed check on the default branch supersedes this
+          # result: a regeneration, a pending or a cancelled run does not.
+          newer=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow drift.yml --branch "$DEFAULT_BRANCH" --limit 20 --json number,displayTitle,status,conclusion --jq '[.[] | select(.displayTitle == "check" and .status == "completed" and (.conclusion == "success" or .conclusion == "failure") and .number > '"$GITHUB_RUN_NUMBER"')] | length')
+          echo "- newer completed checks on $DEFAULT_BRANCH than run $GITHUB_RUN_NUMBER: $newer"
+          if [ "$newer" -gt 0 ]; then
+            echo "- superseded by a newer check on $DEFAULT_BRANCH: nothing written"
+            [ "$OUTCOME" = success ] || exit 1
+            exit 0
+          fi
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label drift --state open --json number --jq '.[0].number // empty')
+          if [ "$OUTCOME" = success ]; then
+            if [ -n "$open" ]; then
+              gh issue close "$open" --repo "$GITHUB_REPOSITORY" --comment "Green again: $run_url — the unpinned install builds only scripts the reviewed list names, under the reviewed policy."
+              echo "- closed #$open"
+            else
+              echo "- no open drift issue"
+            fi
+            exit 0
+          fi
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body-file report.md
+            echo "- updated #$open"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --label drift --body-file report.md
+          fi
+          exit 1
+
+  # After a change to the fixture's package.json, or after a drift red: the
+  # lockfile must be regenerated in CI (this repository's hosts cannot run
+  # pnpm) and committed. It resolves the registry as it is today — the copied
+  # lockfile is removed first, so no old pin survives.
+  regenerate:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.regenerate }}
+    concurrency:
+      group: drift-regenerate
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.5
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Generate the lockfile beside the packed tarball
+        run: |
+          set -euo pipefail
+          pnpm pack
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/regen.XXXXXX")
+          cp -R test/fixtures/consumer/. "$scratch/"
+          mv nevrlabs-strata-0.0.0.tgz "$scratch/"
+          cd "$scratch"
+          rm pnpm-lock.yaml
+          pnpm install --lockfile-only
+          [ "$(grep -c '^overrides:' pnpm-lock.yaml)" = 0 ]
+          grep -E "^  wrangler@" pnpm-lock.yaml | head -1
+          echo "LOCK=$scratch/pnpm-lock.yaml" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: consumer-lock
+          path: ${{ env.LOCK }}
+          if-no-files-found: error
