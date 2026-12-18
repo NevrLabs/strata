@@ -121,10 +121,11 @@ export function pageLinks(body: string, currentPath: string, fromIndex = false):
  *
  * `title` is the page's own title, which Starlight draws above the body. A
  * leading h1 whose visible text equals it would be a second title, so it
- * becomes an empty anchor instead: the fragment still resolves, the slug (from
- * the heading's source, so it is the id the heading had) stays reserved for
- * later headings, and the heading is not listed in `headings`. Any other h1
- * renders as before.
+ * becomes an empty anchor instead — unless the heading carries an image, which
+ * the title cannot repeat. The fragment still resolves, the slug (from the
+ * heading's source, so it is the id the heading had) stays reserved for later
+ * headings, and the heading is not listed in `headings`. Any other h1 renders
+ * as before.
  */
 export function renderMarkdown(
   body: string,
@@ -138,12 +139,16 @@ export function renderMarkdown(
   // The reader sees the heading's text, not its Markdown: `# *Welcome*` and
   // `# A &amp; B` are the duplicates of the titles `Welcome` and `A & B`.
   const first = tokens[1]?.type === 'inline' ? tokens[1] : undefined;
+  // An image is content the title cannot repeat: a heading that carries one is
+  // never the duplicate, whatever its alt text says.
+  const carriesImage = first?.children?.some((token) => token.type === 'image') ?? false;
   const visible = first ? md.renderer.renderInlineAsText(first.children ?? [], md.options, {}) : '';
   if (
     options.title !== undefined &&
     head?.type === 'heading_open' &&
     head.tag === 'h1' &&
     first !== undefined &&
+    !carriesImage &&
     visible.trim() === options.title.trim()
   ) {
     // The id comes from the heading's source: it is the id the heading had.
