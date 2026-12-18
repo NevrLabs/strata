@@ -15,6 +15,18 @@ ISSUER=${OIDC_ISSUER:?OIDC_ISSUER}
 CLIENT_ID=${OIDC_CLIENT_ID:?OIDC_CLIENT_ID}
 ASSET=${ASSET:?ASSET path}
 HEADERS_FILE=${HEADERS_FILE:-public/_headers}
+# SQL the probes feed the fixture store goes through files private to this run
+# (never fixed names in a shared /tmp), each write checked. The statements that
+# undo a change exist before the change is made, and run on any exit.
+SQL_DIR=$(mktemp -d) || { echo "mktemp -d failed" >&2; exit 1; }
+DROP_SQL=$SQL_DIR/drop-audit.sql
+RAISE_SQL=$SQL_DIR/raise.sql
+on_exit() {
+  [ -e "$DROP_SQL" ] && run_sql "$DROP_SQL"
+  [ -e "$RAISE_SQL" ] && run_sql "$RAISE_SQL"
+  rm -rf "$SQL_DIR"
+}
+trap on_exit EXIT
 
 COOKIE=$(cat "$DATA_DIR/session-cookie.txt")
 PUBLIC_ATTACHMENT=$(cat "$DATA_DIR/attachment-public-id.txt")
@@ -221,7 +233,7 @@ fi
 # --- K12: a failing audit trigger refuses the top-level read (inline await) -----
 before_fail=$(audit_count) || { before_fail=''; result "count-k12-fail-before-capture" 1 "the count command failed"; }
 require_count k12-fail-before "$before_fail"
-cat >/tmp/b2-fail-audit.sql <<'SQL'
+cat >"$SQL_DIR/fail-audit.sql" <<'SQL'
 CREATE TRIGGER b2_fail_audit BEFORE INSERT ON audit
 BEGIN
   SELECT RAISE(ABORT, 'b2 audit failure');
@@ -229,12 +241,11 @@ END;
 SQL
 # Dropped on any exit too: an interruption between here and the drop must not
 # strand the fixture store with every audited read and write failing.
-printf 'DROP TRIGGER IF EXISTS b2_fail_audit;\n' >/tmp/b2-drop-audit.sql
-trap 'run_sql /tmp/b2-drop-audit.sql' EXIT
-run_sql /tmp/b2-fail-audit.sql
+printf 'DROP TRIGGER IF EXISTS b2_fail_audit;\n' >"$DROP_SQL" || { result k12-audit-fails-closed 1 "the drop statement could not be written; the trigger was not installed"; exit 1; }
+run_sql "$SQL_DIR/fail-audit.sql"
 fail_code=$(curl -s -o /tmp/b2-auditfail.out -D /tmp/b2-auditfail.hdr -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
 fail_cc=$(hval /tmp/b2-auditfail.hdr cache-control)
-run_sql /tmp/b2-drop-audit.sql
+run_sql "$DROP_SQL"
 after_drop=$(audit_count) || { after_drop=''; result "count-k12-fail-after-capture" 1 "the count command failed"; }
 require_count k12-fail-after "$after_drop"
 recover_code=$(curl -s -o /tmp/b2-recover.html -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
@@ -267,11 +278,13 @@ fi
 # --- K5: no cached copy survives a level change (the Worker smoke's flip) --------
 # /internal is seeded at level 2. Lowered to 1 it is public; raised back it must
 # be hidden at once — a copy cached anywhere on the Bun side would answer 200.
-printf 'UPDATE revisions SET level = 1 WHERE page_id = (SELECT id FROM pages WHERE path = %s);\n' "'/internal'" >/tmp/b2-lower.sql
-run_sql /tmp/b2-lower.sql
+# The raise exists before the lower, and runs on any exit: an interruption after
+# the lower must not leave the seeded page public in a reused fixture.
+printf 'UPDATE revisions SET level = 2 WHERE page_id = (SELECT id FROM pages WHERE path = %s);\n' "'/internal'" >"$RAISE_SQL" || { result k5-level-raise-hides 1 "the raise statement could not be written; the level was not lowered"; exit 1; }
+printf 'UPDATE revisions SET level = 1 WHERE page_id = (SELECT id FROM pages WHERE path = %s);\n' "'/internal'" >"$SQL_DIR/lower.sql" || { result k5-level-raise-hides 1 "the lower statement could not be written"; exit 1; }
+run_sql "$SQL_DIR/lower.sql"
 lowered=$(curl -s -o /tmp/b2-lowered.html -w '%{http_code}' "$BASE/docs/internal")
-printf 'UPDATE revisions SET level = 2 WHERE page_id = (SELECT id FROM pages WHERE path = %s);\n' "'/internal'" >/tmp/b2-raise.sql
-run_sql /tmp/b2-raise.sql
+run_sql "$RAISE_SQL"
 raised=$(curl -s -o /tmp/b2-raised.html -w '%{http_code}' "$BASE/docs/internal")
 if [ "$lowered" = 200 ] && grep -q 'Hidden at level 2' /tmp/b2-lowered.html && [ "$raised" = 404 ] && ! grep -q 'Hidden at level 2' /tmp/b2-raised.html; then
   result k5-level-raise-hides 0 "lowered_status=$lowered raised_status=$raised (no cached copy; the page is back at its seeded level)"

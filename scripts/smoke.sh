@@ -30,7 +30,7 @@ smoke_hash=""
 cleanup() {
   local status=$?
   # A second INT or TERM during cleanup would cut it short: ignored from here on.
-  # PROBE MUTATION (red by design): trap '' INT TERM removed
+  trap '' INT TERM
   kill "$SERVER" 2>/dev/null
   if [ -n "$smoke_hash" ]; then
     if ! pnpm exec wrangler d1 execute strata-wiki --local --yes \
@@ -49,7 +49,7 @@ cleanup() {
   elif grep -q '^# scripts/smoke.sh only: a throwaway constant' "$DEVVARS" 2>/dev/null; then
     ours=yes
   fi
-  if true; then  # PROBE MUTATION (red by design): the ownership check bypassed
+  if [ "$ours" = yes ]; then
     if [ -e "$SAVED" ] || [ -L "$SAVED" ]; then
       if mv "$SAVED" "$DEVVARS"; then :; else
         echo "$DEVVARS could not be restored; the saved copy is kept at $SAVED" >&2

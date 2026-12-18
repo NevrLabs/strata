@@ -92,7 +92,7 @@ jobs:
           # A developer-shaped bindings file the smoke must put back byte-for-byte.
           printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\n' > dist/server/.dev.vars
           sentinel=$(sha256sum dist/server/.dev.vars | cut -d' ' -f1)
-          state_left() { ls -d dist/server/.strata-smoke.* 2>/dev/null; }
+          state_left() { ls -d dist/server/.strata-smoke.* 2>/dev/null || true; }  # never fails: the step runs under -e
           sha_now() { { sha256sum dist/server/.dev.vars 2>/dev/null || echo "MISSING  dev.vars"; } | cut -d' ' -f1; }
           d1_count() { # sql → the integer count, or "err"; the pipeline's status is the caller's to check
             pnpm exec wrangler d1 execute strata-wiki --local --yes --json --command "$1" 2>/dev/null |
@@ -105,6 +105,7 @@ jobs:
           start_clean() { # every proof starts from a fresh local D1, no state directory, the sentinel bindings
             reset_d1 || return 1
             rm -rf dist/server/.strata-smoke.*
+            rm -f dist/server/.dev.vars
             printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\n' > dist/server/.dev.vars
           }
           proof_fail=0
@@ -165,7 +166,15 @@ jobs:
           fi
           exec env PATH="${PATH#/tmp/b2-shim:}" curl "$@"
           SHIM
-          chmod +x /tmp/b2-shim/mv-interrupt /tmp/b2-shim/mv-fail /tmp/b2-shim/pnpm /tmp/b2-shim/curl-shim
+          cat > /tmp/b2-shim/curl-fifo <<'SHIM'
+          #!/usr/bin/env bash
+          if [ ! -e /tmp/b2-shim/fired ]; then
+            touch /tmp/b2-shim/fired
+            rm -f dist/server/.dev.vars && mkfifo dist/server/.dev.vars
+          fi
+          exec env PATH="${PATH#/tmp/b2-shim:}" curl "$@"
+          SHIM
+          chmod +x /tmp/b2-shim/mv-interrupt /tmp/b2-shim/mv-fail /tmp/b2-shim/pnpm /tmp/b2-shim/curl-shim /tmp/b2-shim/curl-fifo
           # Interrupted right after the original was set aside: the mv shim renames,
           # then signals its parent. The shim must have fired, the exit must be the
           # signal's, and the file must be back with nothing left behind.
@@ -254,6 +263,24 @@ jobs:
           else
             echo "- ❌ the successor run (no original): exit $rs, shim fired: $( [ -e /tmp/b2-shim/fired ] && echo yes || echo no), bindings: $(head -c 60 dist/server/.dev.vars 2>/dev/null | tr '\n' ' '), state: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
             tail -5 smoke-successor-absent.log
+            proof_fail=1
+          fi
+          # A non-regular successor (a FIFO) at the bindings pathname mid-run: the
+          # cleanup must leave it alone without reading it — a read would block on
+          # a FIFO with no writer — keep its saved copy beside it and end non-zero.
+          # The run is under a timeout: a cleanup that hangs is the failure.
+          start_clean || { echo "::error::the proof's starting state could not be prepared (the local D1 reset, or the sentinel bindings); the proofs below were not run"; exit 1; }
+          rm -f /tmp/b2-shim/fired /tmp/b2-shim/mv /tmp/b2-shim/curl
+          cp /tmp/b2-shim/curl-fifo /tmp/b2-shim/curl
+          rf=0
+          timeout -k 5 120 env PATH=/tmp/b2-shim:$PATH bash scripts/smoke.sh > smoke-fifo.log 2>&1 || rf=$?
+          pkill -f 'scripts/smoke.sh only: a throwaway' 2>/dev/null || true
+          kept=$(state_left)/devvars.prev
+          if [ "$rf" = 1 ] && [ -e /tmp/b2-shim/fired ] && [ -p dist/server/.dev.vars ] && [ "$(sha256sum "$kept" 2>/dev/null | cut -d' ' -f1)" = "$sentinel" ] && grep -q "was replaced by something else during the run; this run's saved copy is kept at" smoke-fifo.log; then
+            echo "- ✅ a FIFO left at the bindings pathname mid-run is never read: left alone, the saved copy kept beside it, exit 1" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the FIFO run: exit $rf (124 = the cleanup hung), shim fired: $( [ -e /tmp/b2-shim/fired ] && echo yes || echo no), bindings: $( [ -p dist/server/.dev.vars ] && echo fifo || head -c 40 dist/server/.dev.vars 2>/dev/null | tr '\n' ' '), saved copy: $( [ -e "$kept" ] && echo kept || echo missing)" | tee -a "$GITHUB_STEP_SUMMARY"
+            tail -5 smoke-fifo.log
             proof_fail=1
           fi
           rm -f dist/server/.dev.vars
@@ -881,7 +908,6 @@ jobs:
           # field of every reported line must be 0. Other numeric fields on a line
           # (an exit status that is the pass condition, a byte count) never count.
           cat /tmp/b2-results.txt /tmp/probes.log > /tmp/b2-all.txt
-          echo 'B2_RESULT label=boot rc=' >> /tmp/b2-all.txt  # PROBE MUTATION (red by design)
           missing=0
           labels="seed bun-build policy-dangling-link boot root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing probes-suite default-bind shutdown-after-probes"
           for label in $labels; do
