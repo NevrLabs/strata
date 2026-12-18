@@ -118,6 +118,62 @@ else
   bad "the directly served 404 carries a next, or names the requested path"
 fi
 
+# --- Handbook theme: the plugin's stylesheet, keycaps and fonts ship with the page ---
+node -e '
+const fs = require("fs");
+const html = fs.readFileSync("page.html", "utf8");
+const button = html.match(/<button[^>]*data-open-modal[\s\S]*?<\/button>/);
+if (!button || !button[0].includes("<kbd")) process.exit(1);
+' && ok "the search button carries its <kbd> keycaps" || bad "/docs/ has no <kbd> inside the search button"
+
+node -e '
+const fs = require("fs");
+const body = fs.readFileSync("body404.html", "utf8");
+if (!/<a href="\/">Go home<\/a>/.test(body) || !/or use the search to find a page\./.test(body)) process.exit(1);
+' && ok "the 404 offers a way out: a home link and the search hint" || bad "the 404 has no home link and search hint"
+
+node -e '
+const fs = require("fs");
+const html = fs.readFileSync("page.html", "utf8");
+const urls = [...html.matchAll(/<link\b[^>]*>/g)].map((m) => m[0])
+  .filter((tag) => /rel="stylesheet"/.test(tag) && !/media="print"/.test(tag))
+  .map((tag) => tag.match(/href="([^"]+)"/)?.[1]).filter(Boolean);
+fs.writeFileSync("css-urls.txt", urls.join("\n") + "\n");
+'
+sheet=""
+while IFS= read -r href; do
+  [ -n "$href" ] || continue
+  code=$(curl -s -o sheet.css -w '%{http_code}' "$BASE$href")
+  if [ "$code" = 200 ] && grep -q '@font-face' sheet.css && grep -q 'Inter' sheet.css; then
+    sheet="$href"
+    break
+  fi
+done < css-urls.txt
+if [ -n "$sheet" ]; then
+  ok "the page's stylesheet answers 200 and carries @font-face and Inter"
+  font_url=$(node -e '
+const fs = require("fs");
+const css = fs.readFileSync("sheet.css", "utf8");
+const m = css.match(/url\(\s*["\x27]?([^"\x27)]*\.woff2[^"\x27)]*)["\x27]?\s*\)/);
+if (!m) process.exit(1);
+process.stdout.write(m[1]);
+' || true)
+  case "$font_url" in
+    http*) resolved="$font_url" ;;
+    /*) resolved="$BASE$font_url" ;;
+    *) resolved="$BASE${sheet%/*}/${font_url#./}" ;;
+  esac
+  font_code=$(curl -s -o font.bin -w '%{http_code}' "$resolved")
+  font_magic=$(head -c 4 font.bin 2>/dev/null || true)
+  if [ "$font_code" = 200 ] && [ "$font_magic" = wOF2 ]; then
+    ok "a font the stylesheet names answers 200 (${font_url:-none})"
+  else
+    bad "font ${font_url:-missing} answered ${font_code}, magic '${font_magic}'"
+  fi
+else
+  bad "no stylesheet carries @font-face and Inter"
+fi
+
 # --- K3: links, sidebar and search never expose a hidden page -------------------
 curl -s "$BASE/docs/public" -o public.html
 if grep -q 'link to internal' public.html && ! grep -q '/docs/internal' public.html; then

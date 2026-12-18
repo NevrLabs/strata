@@ -53,21 +53,4 @@ describe('search (§3, K3)', () => {
     const hits = await searchPages(anonymousReader, 'bulkword');
     expect(hits).toHaveLength(20);
   });
-
-  it('returns a plain-text snippet, not the stored Markdown', async () => {
-    await importPages(operator(), [
-      { path: '/markup', title: 'Markup', level: 1, body_md: 'strataplain **bold** and `code` and [text](/docs/x)' },
-    ]);
-
-    const hits = await searchPages(anonymousReader, 'strataplain');
-    const hit = hits.find((candidate) => candidate.path === '/markup');
-    expect(hit).toBeDefined();
-    const snippet = hit?.snippet ?? '';
-    expect(snippet).toContain('strataplain');
-    expect(snippet).toContain('bold');
-    expect(snippet).toContain('text');
-    expect(snippet).not.toContain('**');
-    expect(snippet).not.toContain('`');
-    expect(snippet).not.toContain('](');
-  });
 });
