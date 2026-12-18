@@ -3,8 +3,8 @@
 // The keycap hint is server-rendered from the request: pages are `private, no-store`
 // (K5), so nothing shared varies with the platform.
 const platform = Astro.request.headers.get('sec-ch-ua-platform');
-const apple = platform === null ? false : platform.includes('PROBE-nomacos'); // PROBE (controller, to be reverted)
-//  platform === null ? /Mac/.test(Astro.request.headers.get('user-agent') ?? '') : platform.includes('macOS');
+const apple =
+  platform === null ? /Mac/.test(Astro.request.headers.get('user-agent') ?? '') : platform.includes('macOS');
 const keys = apple ? ['⌘', 'K'] : ['Ctrl', 'K'];
 ---
 

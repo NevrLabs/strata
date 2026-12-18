@@ -204,4 +204,30 @@ describe('one title: a leading body h1 equal to the page title (Handbook)', () =
     expect(html).toContain('<h1 id="welcome">Welcome</h1>');
     expect(headings).toEqual([{ depth: 1, slug: 'welcome', text: 'Welcome' }]);
   });
+
+  it('compares the visible text, so a formatted heading is still the duplicate', () => {
+    const { html, headings } = renderTitled('# *Welcome*\n\n## Welcome', 'Welcome');
+
+    expect(html).not.toContain('<h1');
+    expect(html).toContain('<span id="welcome"></span>');
+    expect(html).toContain('<h2 id="welcome-1">Welcome</h2>');
+    expect(headings).toEqual([{ depth: 2, slug: 'welcome-1', text: 'Welcome' }]);
+  });
+
+  it('keeps the id the heading had, from its source, when the source carries an entity', () => {
+    const { html, headings } = renderTitled('# A &amp; B\n\nText', 'A & B');
+
+    expect(html).not.toContain('<h1');
+    expect(html).toContain('<span id="a-amp-b"></span>');
+    expect(headings).toEqual([]);
+  });
+
+  it('K4: the anchor holds only the slug when the matching title is itself markup', () => {
+    const hostile = '"><img src=x onerror=alert(1)>';
+    const { html } = renderTitled(`# ${hostile}\n\nText`, hostile);
+
+    expect(html).not.toContain('<h1');
+    expect(html).not.toContain('<img');
+    expect(html.match(/<span id="([^"]*)"><\/span>/)?.[1]).toMatch(/^[\p{L}\p{N}_-]+$/u);
+  });
 });

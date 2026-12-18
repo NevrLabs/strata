@@ -69,5 +69,7 @@ describe('search (§3, K3)', () => {
     expect(snippet).not.toContain('**');
     expect(snippet).not.toContain('`');
     expect(snippet).not.toContain('](');
+    // A complete link loses its destination too (R1 §1: clipping, not redaction).
+    expect(snippet).not.toContain('/docs/x');
   });
 });
