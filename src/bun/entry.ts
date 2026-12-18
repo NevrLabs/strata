@@ -7,7 +7,8 @@
  * `dist/client/_headers` (the build copies `public/_headers` there), as Workers
  * Static Assets would apply them.
  *
- * Settings: `STRATA_DATA_DIR` (required), `HOST`, `PORT`.
+ * Settings: `STRATA_DATA_DIR` (required), `HOST` (loopback by default — the listener
+ * is cleartext, so expose it only behind the proxy that terminates TLS), `PORT`.
  */
 import { createApp } from 'astro/app/entrypoint';
 import { lstatSync, readFileSync } from 'node:fs';
@@ -48,14 +49,17 @@ function parseHeaders(text: string): HeaderRule[] {
 }
 
 function loadHeaderRules(): HeaderRule[] {
+  const path = join(clientDir, '_headers');
   try {
-    return parseHeaders(readFileSync(join(clientDir, '_headers'), 'utf8'));
+    lstatSync(path);
   } catch (error) {
-    // No policy file: nothing to apply. One that exists but cannot be read is a
-    // broken install — fail closed at boot, never serve assets without it.
+    // No policy entry at all: nothing to apply.
     if ((error as { code?: unknown } | null)?.code === 'ENOENT') return [];
     throw error;
   }
+  // An entry that exists but cannot be read — a dangling link, a permission — is a
+  // broken install: fail closed at boot, never serve assets without their policy.
+  return parseHeaders(readFileSync(path, 'utf8'));
 }
 
 const headerRules = loadHeaderRules();
@@ -135,7 +139,8 @@ const startedAt = Date.now();
 // Migrations run once, before the listener exists.
 initBunEnv(dataDir);
 
-const hostname = process.env.HOST ?? '0.0.0.0';
+// Loopback unless the operator says otherwise: `HOST=0.0.0.0` belongs behind the proxy.
+const hostname = process.env.HOST ?? '127.0.0.1';
 const port = Number(process.env.PORT ?? 4321);
 const server = Bun.serve({ hostname, port, fetch: handle });
 console.log(

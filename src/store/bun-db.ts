@@ -88,6 +88,9 @@ export function ensureForeignKeys(sqlite: SqliteDatabase): void {
 
 const isInsert = (sql: string): boolean => ['INSERT', 'REPLACE'].includes(firstKeyword(sql));
 
+/** Which connection prepared a statement, checked by identity in `batch` (#66). */
+const ownerOf = new WeakMap<BunStatement, SqliteDatabase>();
+
 class BunStatement implements BunPreparedStatement {
   // `#private`, not a parameter property: the owner connection must not be a
   // reachable property of a statement (#66).
@@ -96,14 +99,10 @@ class BunStatement implements BunPreparedStatement {
   #params: readonly unknown[];
 
   constructor(sqlite: SqliteDatabase, sql: string, params: readonly unknown[] = []) {
+    ownerOf.set(this, sqlite);
     this.#sqlite = sqlite;
     this.#sql = sql;
     this.#params = params;
-  }
-
-  /** Batch identity: only the connection that prepared the statement may run it. */
-  preparedOn(raw: SqliteDatabase): boolean {
-    return this.#sqlite === raw;
   }
 
   bind(...values: unknown[]): BunPreparedStatement {
@@ -181,7 +180,8 @@ export function openBunDb(location = ':memory:'): BunDb {
   const batch = async <T>(statements: readonly BunPreparedStatement[]): Promise<BunResult<T>[]> => {
     const checked = statements.map((statement) => {
       if (!(statement instanceof BunStatement)) throw new Error('batch expects statements from this database');
-      if (!statement.preparedOn(raw)) throw new Error('batch refuses a statement from another connection');
+      // Looked up here, by identity: the connection is never handed to a caller-supplied statement (#66).
+      if (ownerOf.get(statement) !== raw) throw new Error('batch refuses a statement from another connection');
       return statement;
     });
     return raw.transaction(() =>

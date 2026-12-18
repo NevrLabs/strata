@@ -557,7 +557,7 @@ jobs:
           }
           log=/tmp/b2-env-test.log
           bun test ./test/bun/env.test.ts 2>&1 | tee "$log"
-          check_summary "$log" 6
+          check_summary "$log" 7
 
       - name: Seed the Bun HTTP data directory through the store
         if: ${{ !cancelled() }}

@@ -28,14 +28,31 @@ seed_db || exit 1
 # credential: it only lets authConfig() sign in the session created for the
 # fail-closed read-audit probe below. Written beside the emitted config only: a
 # developer's own root `.dev.vars` is neither read here nor overwritten.
-cat > dist/server/.dev.vars <<'EOF'
+DEVVARS=dist/server/.dev.vars
+# The build may already have emitted a developer's own bindings here: keep that
+# copy, put the throwaway in its place for this run and restore it on exit. The
+# trap is installed before anything temporary exists, so an early exit (a
+# preview that never answers) cleans up too.
+rm -f /tmp/strata-smoke-devvars.prev
+[ -f "$DEVVARS" ] && cp "$DEVVARS" /tmp/strata-smoke-devvars.prev
+cat > "$DEVVARS" <<'EOF'
 # scripts/smoke.sh only: a throwaway constant, not a credential
 SESSION_SECRET=smoke-session-secret-0123456789abcdef
 EOF
+SERVER=""
+smoke_hash=""
+cleanup() {
+  kill "$SERVER" 2>/dev/null
+  if [ -n "$smoke_hash" ]; then
+    pnpm exec wrangler d1 execute strata-wiki --local --yes \
+      --command "DROP TRIGGER IF EXISTS smoke_fail_audit; DELETE FROM sessions WHERE id_hash = '$smoke_hash';" > cleanup.log 2>&1
+  fi
+  if [ -f /tmp/strata-smoke-devvars.prev ]; then mv /tmp/strata-smoke-devvars.prev "$DEVVARS"; else rm -f "$DEVVARS"; fi
+}
+trap cleanup EXIT
 
 pnpm exec astro preview --port "$PORT" > preview.log 2>&1 &
 SERVER=$!
-trap 'kill "$SERVER" 2>/dev/null' EXIT
 
 for _ in $(seq 1 60); do
   curl -fsS "$BASE/docs/" -o page.html && break
@@ -290,15 +307,6 @@ fi
 # wrangler against the same local D1 the preview serves.
 smoke_token='smoke-reader-token-0123456789abcdefghijklmn'
 smoke_hash=$(printf '%s' "$smoke_token" | sha256sum | cut -d' ' -f1)
-# Leave the local preview as it was found, on success and on interrupt: the
-# trigger dropped, the smoke's session gone, the throwaway secret removed.
-cleanup() {
-  kill "$SERVER" 2>/dev/null
-  pnpm exec wrangler d1 execute strata-wiki --local --yes \
-    --command "DROP TRIGGER IF EXISTS smoke_fail_audit; DELETE FROM sessions WHERE id_hash = '$smoke_hash';" > cleanup.log 2>&1
-  rm -f dist/server/.dev.vars
-}
-trap cleanup EXIT
 smoke_expires=$(($(date +%s) + 3600))
 if pnpm exec wrangler d1 execute strata-wiki --local --yes \
   --command "INSERT INTO sessions (id_hash, sub, clearance, perms_json, access_exp, expires_at) VALUES ('$smoke_hash', 'smoke-reader', 4, '[]', $smoke_expires, $smoke_expires)" > session.log 2>&1; then
