@@ -12,6 +12,11 @@ const md = new MarkdownIt({ html: false, linkify: false });
 
 md.enable(['table', 'strikethrough']);
 
+// The theme sizes a table to the article's width; a table wider than that
+// scrolls inside this box instead of overflowing the article.
+md.renderer.rules.table_open = () => '<div class="strata-table"><table>\n';
+md.renderer.rules.table_close = () => '</table></div>\n';
+
 type Token = ReturnType<typeof md.parse>[number];
 
 // K4: relative links and an explicit scheme allowlist only.
@@ -206,15 +211,16 @@ const ENTITIES: Record<string, string> = {
 
 /**
  * A search snippet (§3) is a window of stored Markdown. Render it with the same
- * markdown-it, strip the tags and decode what the renderer escaped, so a reader
- * sees text and not `**`, backticks or a link's bare address. A window cut
- * mid-marker may keep a stray character, and a window cut inside a link may keep
- * its address: this is clipping for display, not redaction — the SQL decides
- * what may be read (K3).
+ * markdown-it, keep an image's alternative text, strip the tags and decode what
+ * the renderer escaped, so a reader sees text and not `**`, backticks or a
+ * link's bare address. A window cut mid-marker may keep a stray character, and a
+ * window cut inside a link may keep its address: this is clipping for display,
+ * not redaction — the SQL decides what may be read (K3).
  */
 export function plainText(markdown: string): string {
   return md
     .render(markdown)
+    .replace(/<img\b[^>]*\balt="([^"]*)"[^>]*>/g, '$1')
     .replace(/<[^>]*>/g, '')
     .replace(/&(?:amp|lt|gt|quot|#39);/g, (entity) => ENTITIES[entity] ?? entity)
     .replace(/\s+/g, ' ')
