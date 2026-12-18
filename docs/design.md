@@ -258,7 +258,7 @@ the built Worker. They prove different things.
     the preview reads beside the emitted wrangler config. The smoke never writes into the checkout:
     `run` copies the built output into a directory private to the run (`mktemp -d` under the
     temporary directory, outside the tree), writes the throwaway bindings there — a constant, not a
-    credential, whose first line says so — and starts the preview with `--outDir` on the copy. A
+    credential, whose first line says so — and starts the preview with the copy as its configured output directory (`scripts/smoke-preview.config.mjs`, the real config with `outDir` overridden; the adapter derives every preview path from it). A
     developer's root `.dev.vars` and an emitted `dist/server/.dev.vars` are neither read nor
     replaced, so nothing of theirs can be lost whatever arrives at that path while the smoke runs;
     an earlier mechanism that moved the emitted file aside and restored it by a marker could not

@@ -58,12 +58,14 @@ seed_db || exit 1
 # The preview reads local bindings from `<outDir>/server/.dev.vars` beside the
 # emitted wrangler config (@cloudflare/vite-plugin copies a root `.dev.vars`
 # there at build time — this script runs after the build). The smoke runs the
-# preview against a private copy of the built output and writes the throwaway
-# there — a constant, not a credential: it only lets authConfig() sign in the
-# session created for the fail-closed read-audit probe below. The checkout is
-# never written for it: a developer's root `.dev.vars` and an emitted
-# `dist/server/.dev.vars` are neither read nor replaced, so nothing of theirs
-# can be lost, whatever arrives at that path while the smoke runs.
+# preview against a private copy of the built output — the copy is the
+# preview's configured outDir (scripts/smoke-preview.config.mjs), since the
+# adapter derives every preview path from it — and writes the throwaway there:
+# a constant, not a credential, it only lets authConfig() sign in the session
+# created for the fail-closed read-audit probe below. The local D1 and R2 state
+# stay where the build left them, under the checkout. The checkout's bindings
+# are never read or replaced: nothing of a developer's can be lost, whatever
+# arrives at that path while the smoke runs.
 if ! cp -a dist "$SMOKE_STATE/dist"; then
   echo "could not copy the built output into $SMOKE_STATE" >&2
   exit 1
@@ -79,7 +81,7 @@ grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$THROWAWAY" ||
 }
 
 
-pnpm exec astro preview --outDir "$SMOKE_STATE/dist" --port "$PORT" > preview.log 2>&1 &
+STRATA_SMOKE_OUT_DIR="$SMOKE_STATE/dist" pnpm exec astro preview --config scripts/smoke-preview.config.mjs --port "$PORT" > preview.log 2>&1 &
 SERVER=$!
 
 for _ in $(seq 1 60); do
