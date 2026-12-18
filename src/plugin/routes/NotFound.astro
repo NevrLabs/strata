@@ -12,5 +12,5 @@ const sidebar = buildSidebar(await listPages(Astro.locals.reader));
 ---
 
 <StarlightPage frontmatter={{ title: 'Not found' }} sidebar={sidebar}>
-  <p>This page could not be found.</p>
+  <p>This page could not be found. <a href="/">Go home</a> or use the search to find a page.</p>
 </StarlightPage>

@@ -1,5 +1,11 @@
 ---
 // Starlight Search override. P0: the endpoint returns [] until P1 adds the LIKE query.
+// The keycap hint is server-rendered from the request: pages are `private, no-store`
+// (K5), so nothing shared varies with the platform.
+const platform = Astro.request.headers.get('sec-ch-ua-platform');
+const apple =
+  platform === null ? /Mac/.test(Astro.request.headers.get('user-agent') ?? '') : platform.includes('macOS');
+const keys = apple ? ['⌘', 'K'] : ['Ctrl', 'K'];
 ---
 
 <site-search>
@@ -9,6 +15,7 @@
       <path d="m20 20-3.5-3.5"></path>
     </svg>
     <span class="sl-hidden md:sl-block" aria-hidden="true">Search</span>
+    {keys.map((key) => <kbd aria-hidden="true">{key}</kbd>)}
   </button>
 
   <dialog aria-label="Search">
@@ -93,44 +100,22 @@
 </script>
 
 <style>
+  /* The theme owns the look; these rules are the structure it keeps. */
   site-search {
     display: contents;
   }
   button[data-open-modal] {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    border: 1px solid var(--sl-color-gray-5);
-    border-radius: 0.5rem;
-    padding: 0.375rem 0.75rem;
-    background-color: var(--sl-color-black);
-    color: var(--sl-color-gray-2);
-    font-size: var(--sl-text-sm);
     cursor: pointer;
-  }
-  dialog {
-    width: 100%;
-    max-width: 40rem;
-    margin: 4rem auto auto;
-    border: 1px solid var(--sl-color-gray-5);
-    border-radius: 0.5rem;
-    background-color: var(--sl-color-gray-6);
-    color: var(--sl-color-white);
   }
   .frame {
     display: flex;
     flex-direction: column;
-    gap: 1rem;
-    padding: 1.5rem;
   }
   input {
     width: 100%;
-    padding: 0.5rem 0.75rem;
-    border-radius: 0.375rem;
-    border: 1px solid var(--sl-color-gray-5);
-    background: var(--sl-color-black);
     color: inherit;
-    font: inherit;
   }
   ul {
     list-style: none;
@@ -139,13 +124,5 @@
   }
   li + li {
     margin-top: 0.5rem;
-  }
-  a {
-    color: var(--sl-color-text-accent);
-  }
-  .snippet {
-    margin: 0.125rem 0 0;
-    color: var(--sl-color-gray-3);
-    font-size: var(--sl-text-sm);
   }
 </style>

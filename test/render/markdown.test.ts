@@ -164,3 +164,44 @@ describe('rendering (§3, K3, K4)', () => {
     expect(html).toContain('<code');
   });
 });
+
+type RenderOptions = Parameters<typeof renderMarkdown>[1];
+const renderTitled = (body: string, title: string) =>
+  renderMarkdown(body, { currentPath: '/', visible: new Set<string>(), title } as RenderOptions);
+
+describe('one title: a leading body h1 equal to the page title (Handbook)', () => {
+  it('replaces the heading with its anchor and leaves it out of headings', () => {
+    const { html, headings } = renderTitled('# Welcome\n\nText', 'Welcome');
+
+    expect(html).not.toContain('<h1');
+    expect(html).toContain('<span id="welcome"></span>');
+    expect(html).toContain('<p>Text</p>');
+    expect(headings).toEqual([]);
+  });
+
+  it('keeps the slug reserved for a later heading of the same text', () => {
+    const { html, headings } = renderTitled('# Welcome\n\n## Welcome', 'Welcome');
+
+    expect(html).toContain('<span id="welcome"></span>');
+    expect(html).toContain('<h2 id="welcome-1">Welcome</h2>');
+    expect(headings).toEqual([{ depth: 2, slug: 'welcome-1', text: 'Welcome' }]);
+  });
+
+  it('keeps an h1 whose text differs from the page title', () => {
+    const { html, headings } = renderTitled('# Welcome\n\nText', 'Other');
+
+    expect(html).toContain('<h1 id="welcome">Welcome</h1>');
+    expect(headings).toEqual([{ depth: 1, slug: 'welcome', text: 'Welcome' }]);
+  });
+
+  it('keeps a leading h1 when no title is passed (the preview path)', () => {
+    expect(render('# Welcome\n\nText').html).toContain('<h1 id="welcome">Welcome</h1>');
+  });
+
+  it('keeps an h1 that is not the first block', () => {
+    const { html, headings } = renderTitled('Intro\n\n# Welcome', 'Welcome');
+
+    expect(html).toContain('<h1 id="welcome">Welcome</h1>');
+    expect(headings).toEqual([{ depth: 1, slug: 'welcome', text: 'Welcome' }]);
+  });
+});
