@@ -206,6 +206,7 @@ fs.writeFileSync("font-urls.txt", urls.join("\n") + (urls.length ? "\n" : ""));
           *) resolved="$BASE${sheet%/*}/${font_url#./}" ;;
         esac
         # `-f` and the exit status: a 200 whose body is cut short is not a delivered font.
+        rm -f font.bin
         font_code=$(curl -sS -f -o font.bin -w '%{http_code}' "$resolved") || font_code="curl exit $?"
         font_magic=$(head -c 4 font.bin 2>/dev/null || true)
         if [ "$font_code" = 200 ] && [ "$font_magic" = wOF2 ]; then
