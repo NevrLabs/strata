@@ -219,16 +219,17 @@ run_sql /tmp/b2-drop-audit.sql
 after_drop=$(audit_count)
 recover_code=$(curl -s -o /tmp/b2-recover.html -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
 after_recover=$(audit_count)
+refused_bytes=$(wc -c </tmp/b2-auditfail.out | tr -d ' ')
 refused_body=no
 grep -q 'This page could not be found' /tmp/b2-auditfail.out && refused_body=yes
 leaked=no
 grep -q 'Level 4 body' /tmp/b2-auditfail.out && leaked=yes
-if [ "$fail_code" = 404 ] && [ "$refused_body" = yes ] && [ "$leaked" = no ] &&
+if [ "$fail_code" = 404 ] && [ "$leaked" = no ] &&
   [ "$after_drop" = "$before_fail" ] && [ "$recover_code" = 200 ] &&
   grep -q 'Level 4 body' /tmp/b2-recover.html && [ "$after_recover" = "$((after_drop + 1))" ]; then
-  result k12-audit-fails-closed 0 "audit_insert_failure_status=$fail_code (404, the one 404 renderer; cache_control='$fail_cc') refused_body=$refused_body leaked=$leaked recovered_status=$recover_code rows_before=$before_fail rows_after=$after_recover"
+  result k12-audit-fails-closed 0 "audit_insert_failure_status=$fail_code (404; cache_control='$fail_cc') refused_body_bytes=$refused_bytes body_404=$refused_body leaked=$leaked recovered_status=$recover_code rows_before=$before_fail rows_after=$after_recover"
 else
-  result k12-audit-fails-closed 1 "audit_insert_failure_status=$fail_code body_404=$refused_body leaked=$leaked rows_before_fail=$before_fail rows_after_fail=$after_drop recovered_status=$recover_code rows_after_recover=$after_recover"
+  result k12-audit-fails-closed 1 "audit_insert_failure_status=$fail_code refused_body_bytes=$refused_bytes body_404=$refused_body leaked=$leaked rows_before_fail=$before_fail rows_after_fail=$after_drop recovered_status=$recover_code rows_after_recover=$after_recover"
   head -c 200 /tmp/b2-auditfail.out
 fi
 

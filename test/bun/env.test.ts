@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { closeBunEnv, env, initBunEnv } from '../../src/store/bun-env';
 
 const temp = (): string => mkdtempSync(join(tmpdir(), 'strata-b2-env-'));
+const currentUid = (): number => (process.getuid ? process.getuid() : -1);
 
 function refusal(path: string): string {
   try {
@@ -51,7 +52,7 @@ describe('Bun env activation boundaries (#66)', () => {
       expect(lstatSync(join(dir, 'db.sqlite')).mode & 0o777).toBe(0o600);
       const files = lstatSync(join(dir, 'files'));
       expect(files.mode & 0o777).toBe(0o700);
-      expect(files.uid).toBe(process.getuid());
+      expect(files.uid).toBe(currentUid());
     } finally {
       closeBunEnv();
       rmSync(dir, { recursive: true, force: true });
@@ -179,7 +180,7 @@ describe('Bun env activation boundaries (#66)', () => {
   });
 
   it('refuses a tree owned by another uid when the runner allows one', () => {
-    if (process.getuid() !== 0) return;
+    if (currentUid() !== 0) return;
     const otherUid = 65534;
     const dir = temp();
     try {
@@ -191,7 +192,7 @@ describe('Bun env activation boundaries (#66)', () => {
     } finally {
       closeBunEnv();
       try {
-        chownSync(dir, process.getuid(), process.getuid());
+        chownSync(dir, currentUid(), currentUid());
       } catch {
         // The parent /tmp lets root remove it regardless.
       }
@@ -210,7 +211,7 @@ describe('Bun env activation boundaries (#66)', () => {
     } finally {
       closeBunEnv();
       try {
-        chownSync(join(dbDir, 'db.sqlite'), process.getuid(), process.getuid());
+        chownSync(join(dbDir, 'db.sqlite'), currentUid(), currentUid());
       } catch {
         // Already removed or not owned.
       }
