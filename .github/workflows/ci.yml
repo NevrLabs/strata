@@ -122,8 +122,8 @@ jobs:
           rm -rf /tmp/b2-shim; mkdir -p /tmp/b2-shim
           printf '#!/usr/bin/env bash\n/bin/mv "$@" || exit $?\n[ -e /tmp/b2-shim/fired ] && exit 0\ntouch /tmp/b2-shim/fired\nkill -TERM "$PPID"\n' > /tmp/b2-shim/mv
           chmod +x /tmp/b2-shim/mv
-          PATH=/tmp/b2-shim:$PATH bash scripts/smoke.sh > smoke-interrupted.log 2>&1
-          ri=$?
+          ri=0
+          PATH=/tmp/b2-shim:$PATH bash scripts/smoke.sh > smoke-interrupted.log 2>&1 || ri=$?
           after=$(sha256sum dist/server/.dev.vars 2>/dev/null | cut -d' ' -f1)
           if [ "$ri" -ne 0 ] && [ -e /tmp/b2-shim/fired ] && [ "$after" = "$sentinel" ] && [ -z "$(state_left)" ]; then
             echo "- ✅ a smoke interrupted right after setting the bindings aside (exit $ri) restored them byte-for-byte" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -135,8 +135,8 @@ jobs:
           # A tree it cannot write to: the smoke must stop at its very first step, with
           # its own diagnostic and exit 1 — not earlier for some other reason.
           chmod 555 dist/server
-          bash scripts/smoke.sh > smoke-readonly.log 2>&1
-          ro=$?
+          ro=0
+          bash scripts/smoke.sh > smoke-readonly.log 2>&1 || ro=$?
           chmod 755 dist/server
           after=$(sha256sum dist/server/.dev.vars | cut -d' ' -f1)
           if [ "$ro" = 1 ] && grep -q "cannot create the smoke's state directory beside the preview config" smoke-readonly.log && ! grep -q 'UNIQUE constraint' smoke-readonly.log && [ "$after" = "$sentinel" ]; then
