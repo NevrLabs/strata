@@ -58,6 +58,10 @@
 :root .main-frame .main-pane { width: 100%; min-width: 0; flex: 1; }
 :root main .content-panel { padding: var(--opening) 32px 0 var(--gutter); border: none; }
 :root main .content-panel + .content-panel { padding-block: 24px 48px; border: none; }
+/* Strata's badge row opens the body panel, so on a Strata page the panel's
+   top padding moves below the row: the row sits 8px under the title and the body
+   24px below the row, where the title furniture puts them. */
+:root main .content-panel + .content-panel:has(.strata-page__meta) { padding-block: 0 48px; }
 :root main .content-panel .sl-container { max-width: var(--sl-content-width); margin: 0; }
 :root .sidebar-pane { border: none; background: var(--paper); scrollbar-gutter: auto; }
 :root .sidebar-content { padding: calc(var(--opening) - 8px) 16px 16px; }
@@ -137,6 +141,8 @@
 /* Title and classification */
 :root main h1 { font: 600 32px/40px var(--sl-font); letter-spacing: -.02em; margin: 0; color: var(--ink); }
 :root main .strata-page__meta, :root main h1 + .strata-badge { margin: 8px 0 0; }
+/* The body starts 24px below the row (the content-panel rule above carries the other half). */
+:root main .strata-page__meta { margin-bottom: 24px; }
 :root main .strata-page__meta { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 :root main .strata-badge, :root main .strata-page__meta a {
   display: inline-flex; align-items: center; gap: 7px; color: var(--secondary);
