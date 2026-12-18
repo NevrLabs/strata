@@ -89,153 +89,215 @@ jobs:
       - name: Smoke test the built Worker
         run: |
           set -o pipefail
-          # The property under test: the smoke changes nothing in the checkout. A
-          # developer-shaped bindings file the build may have emitted stands in for
-          # the tree's most fragile file; the whole of dist is hashed around every
-          # run. Every proof starts from a known state, every shim matches the exact
-          # command it stands in for, passes the rest through and marks that it
-          # fired under its own name, and every proof requires the smoke's own
-          # probes to have passed (so an exit code means what the proof says).
+          # The property under test: the smoke changes nothing in the checkout — not dist, not a
+          # scratch file at its root, not the file a link in the tree points at. A developer-shaped
+          # bindings file the build may have emitted stands in for the tree's most fragile file; the
+          # whole of dist is hashed and the checkout root listed around every run. Every proof
+          # starts from a known state inside a parent private to this step (it is the step's
+          # TMPDIR, so the smoke's own directories land there); residue is reported, never deleted.
+          # Every shim matches the exact command it stands in for, passes the rest through and
+          # marks that it fired under its own name; every proof requires the smoke's own probes to
+          # have passed on a readable log, so an exit code means what the proof says.
+          smoke_tmp=$(mktemp -d /tmp/strata-ci.XXXXXX) || exit 1
+          export TMPDIR="$smoke_tmp"
+          trap 'rm -rf "$smoke_tmp"' EXIT
+          SHIM="$smoke_tmp/shims"
+          PROOF="$smoke_tmp/proof"
+          mkdir -p "$SHIM" "$PROOF" || exit 1
           printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\n' > dist/server/.dev.vars
-          sentinel=$(sha256sum dist/server/.dev.vars | cut -d' ' -f1) || exit 1
           tree_hash() { find dist -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1; }
           sha_now() { { sha256sum dist/server/.dev.vars 2>/dev/null || echo "MISSING  dev.vars"; } | cut -d' ' -f1; }
-          state_left() { ls -d "${TMPDIR:-/tmp}"/strata-smoke.* dist/server/.strata-smoke.* 2>/dev/null || true; }  # never fails: the step runs under -e
-          start_clean() { # every proof starts from: no private directory left behind by an earlier run, the sentinel bindings
-            [ -z "$(state_left)" ] || rm -rf $(state_left) || return 1
+          root_list() { ls -A | sort; }  # the checkout's root, before and after: no scratch file may appear or change
+          state_left() { find "$smoke_tmp" -mindepth 1 -maxdepth 1 ! -name shims ! -name proof; }  # never fails: the step runs under -e
+          start_clean() { # every proof starts from: no private directory left by an earlier run (reported, never deleted), the sentinel bindings
+            [ -z "$(state_left)" ] || { echo "residue from an earlier proof, not deleted: $(state_left)"; return 1; }
             rm -f dist/server/.dev.vars || return 1
             printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\n' > dist/server/.dev.vars || return 1
           }
-          smoke_passed() { ! grep -q '^- ❌' "$1"; }  # the smoke's own probes all passed
+          smoke_passed() { [ -r "$1" ] && [ -s "$1" ] && ! grep -q '^- ❌' "$1"; }  # a readable run whose own probes all passed
           proof_fail=0
           proof_done=0
-          # 1. The normal run: dist byte-for-byte as it was, the emitted bindings included, and the
-          #    smoke's private directory (its copy of the output, its local D1 and R2 state) gone.
+          # 1. The normal run: dist byte-for-byte as it was, the emitted bindings included; the
+          #    checkout root as it was; the smoke's private directory (its copy of the output, its
+          #    local D1 and R2 state) gone.
           start_clean || { echo "::error::the proof's starting state could not be prepared (a leftover private directory, or the sentinel bindings); the proofs below were not run"; exit 1; }
           before_tree=$(tree_hash) || exit 1
+          before_root=$(root_list) || exit 1
           bash scripts/smoke.sh | tee -a "$GITHUB_STEP_SUMMARY"
-          after=$(sha_now); after_tree=$(tree_hash) || { echo "::error::dist could not be hashed after the run"; exit 1; }
-          if [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
-            echo "- ✅ a normal smoke leaves dist byte-for-byte as it found it (the emitted .dev.vars included) and no private directory behind" | tee -a "$GITHUB_STEP_SUMMARY"
+          after_tree=$(tree_hash) || { echo "::error::dist could not be hashed after the run"; exit 1; }
+          after_root=$(root_list) || { echo "::error::the checkout root could not be listed after the run"; exit 1; }
+          if [ "$after_tree" = "$before_tree" ] && [ "$after_root" = "$before_root" ] && [ -z "$(state_left)" ]; then
+            echo "- ✅ a normal smoke leaves dist byte-for-byte as it found it (the emitted .dev.vars included), the checkout root as it was, and no private directory behind" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "- ❌ the normal run changed dist (before $before_tree, after $after_tree; .dev.vars sha $after) or left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- ❌ the normal run changed dist ($([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), .dev.vars sha $(sha_now)), the checkout root ($([ "$after_root" = "$before_root" ] && echo unchanged || printf 'new or gone: %s' "$(diff <(printf '%s\n' "$before_root") <(printf '%s\n' "$after_root"))")) or left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
             proof_fail=1
           fi
           proof_done=$((proof_done + 1))
           # Shims. Each matches the exact command it stands in for, passes everything else
-          # through, and marks that it fired under its own name.
-          rm -rf /tmp/b2-shim; mkdir -p /tmp/b2-shim || exit 1
-          cat > /tmp/b2-shim/curl-append <<'SHIM'
+          # through, and marks that it fired under its own name. The smoke runs from a directory
+          # of its own, so the shims name the checkout's bindings file by its absolute path.
+          cat > "$SHIM/curl-append" <<'SHIMSCRIPT'
           #!/usr/bin/env bash
           # An edit to the bindings mid-run that keeps the file's first line: appended, not replaced.
-          if [ ! -e /tmp/b2-shim/fired-append ]; then
-            touch /tmp/b2-shim/fired-append
-            printf 'NEW=from-an-edit\n' >> dist/server/.dev.vars
+          D=$(dirname "$(readlink -f "$0")")
+          if [ ! -e "$D/fired-append" ]; then
+            touch "$D/fired-append"
+            printf 'NEW=from-an-edit\n' >> "$GITHUB_WORKSPACE/dist/server/.dev.vars"
           fi
-          exec env PATH="${PATH#/tmp/b2-shim:}" curl "$@"
-          SHIM
-          cat > /tmp/b2-shim/curl-replace <<'SHIM'
+          exec env PATH="${PATH#$D:}" curl "$@"
+          SHIMSCRIPT
+          cat > "$SHIM/curl-replace" <<'SHIMSCRIPT'
           #!/usr/bin/env bash
-          # A rebuild's successor at the bindings pathname mid-run: a different file, no marker.
-          if [ ! -e /tmp/b2-shim/fired-replace ]; then
-            touch /tmp/b2-shim/fired-replace
-            printf '# a rebuild emitted new bindings while the smoke ran\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\nNEW=from-the-build\n' > dist/server/.dev.vars
+          # A rebuild's successor at the bindings pathname mid-run: a different file, no marker,
+          # put in place by rename as a build would.
+          D=$(dirname "$(readlink -f "$0")")
+          if [ ! -e "$D/fired-replace" ]; then
+            touch "$D/fired-replace"
+            printf '# a rebuild emitted new bindings while the smoke ran\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\nNEW=from-the-build\n' > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"
+            mv -f "$GITHUB_WORKSPACE/dist/server/.dev.vars.next" "$GITHUB_WORKSPACE/dist/server/.dev.vars"
           fi
-          exec env PATH="${PATH#/tmp/b2-shim:}" curl "$@"
-          SHIM
-          cat > /tmp/b2-shim/curl-interrupt <<'SHIM'
+          exec env PATH="${PATH#$D:}" curl "$@"
+          SHIMSCRIPT
+          cat > "$SHIM/curl-interrupt" <<'SHIMSCRIPT'
           #!/usr/bin/env bash
-          # Mid-run, after the sign-in probe has answered: the request is made, then the smoke's
+          # Mid-run, once the sign-in probe has answered 302: the request is made, then the smoke's
           # own shell is signalled (the probe calls curl inside a command substitution, so the
           # parent here is a subshell: walk up to the process whose command line is the smoke's).
-          if [ "$*" != "${*#*/_strata/login}" ] && [ ! -e /tmp/b2-shim/fired-interrupt ]; then
-            touch /tmp/b2-shim/fired-interrupt
-            env PATH="${PATH#/tmp/b2-shim:}" curl "$@"
-            rc=$?
-            p=$PPID
-            while [ "${p:-1}" -gt 1 ] && ! grep -qa 'scripts/smoke.sh' "/proc/$p/cmdline" 2>/dev/null; do
-              p=$(ps -o ppid= -p "$p" | tr -d ' ') || break
-            done
-            [ -n "${p:-}" ] && kill -TERM "$p"
-            exit $rc
+          D=$(dirname "$(readlink -f "$0")")
+          if [ "$*" != "${*#*/_strata/login}" ] && [ ! -e "$D/fired-interrupt" ]; then
+            touch "$D/fired-interrupt"
+            status=$(env PATH="${PATH#$D:}" curl -s -o /dev/null -w '%{http_code}' "$@")
+            if [ "$status" = 302 ]; then
+              p=$PPID
+              while [ "${p:-1}" -gt 1 ] && ! grep -qa 'scripts/smoke.sh' "/proc/$p/cmdline" 2>/dev/null; do
+                p=$(ps -o ppid= -p "$p" | tr -d ' ') || break
+              done
+              [ -n "${p:-}" ] && kill -TERM "$p"
+            fi
           fi
-          exec env PATH="${PATH#/tmp/b2-shim:}" curl "$@"
-          SHIM
-          cat > /tmp/b2-shim/pnpm-signal <<'SHIM'
+          exec env PATH="${PATH#$D:}" curl "$@"
+          SHIMSCRIPT
+          cat > "$SHIM/pnpm-signal" <<'SHIMSCRIPT'
           #!/usr/bin/env bash
+          # A second signal, while the cleanup's D1 drop runs.
+          D=$(dirname "$(readlink -f "$0")")
           case " $* " in
             *" DELETE FROM sessions "*)
-              if [ ! -e /tmp/b2-shim/fired-signal ]; then touch /tmp/b2-shim/fired-signal; kill -TERM "$PPID"; fi ;;
+              if [ ! -e "$D/fired-signal" ]; then touch "$D/fired-signal"; kill -TERM "$PPID"; fi ;;
           esac
-          exec env PATH="${PATH#/tmp/b2-shim:}" pnpm "$@"
-          SHIM
-          chmod +x /tmp/b2-shim/curl-append /tmp/b2-shim/curl-replace /tmp/b2-shim/curl-interrupt /tmp/b2-shim/pnpm-signal || exit 1
-          run_with() { # shim-name var-name log-name → runs the smoke with only that shim in PATH; sets the named variable to the exit
-            rm -f /tmp/b2-shim/curl /tmp/b2-shim/pnpm || return 1
-            cp "/tmp/b2-shim/$1" "/tmp/b2-shim/${1%%-*}" || return 1
-            rm -f "/tmp/b2-shim/fired-${1#*-}" || return 1
+          exec env PATH="${PATH#$D:}" pnpm "$@"
+          SHIMSCRIPT
+          chmod +x "$SHIM/curl-append" "$SHIM/curl-replace" "$SHIM/curl-interrupt" "$SHIM/pnpm-signal" || exit 1
+          run_with() { # shim [shim] var log → the smoke with only the named shims in PATH; the variable gets the exit; returns 0 when every named shim fired
+            local second=""
+            [ "$#" != 4 ] || { second="$2"; shift; }
+            local first="$1" var="$2" log="$3"
+            rm -f "$SHIM/curl" "$SHIM/pnpm" || return 1
+            cp "$SHIM/$first" "$SHIM/${first%%-*}" || return 1
+            rm -f "$SHIM/fired-${first#*-}" || return 1
+            [ -z "$second" ] || { cp "$SHIM/$second" "$SHIM/${second%%-*}" || return 1; rm -f "$SHIM/fired-${second#*-}" || return 1; }
             local rc=0
-            timeout -k 5 240 env PATH="/tmp/b2-shim:$PATH" bash scripts/smoke.sh > "$3" 2>&1 || rc=$?
-            printf -v "$2" '%s' "$rc"
-            [ -e "/tmp/b2-shim/fired-${1#*-}" ]
+            timeout -k 5 240 env PATH="$SHIM:$PATH" bash scripts/smoke.sh > "$PROOF/$log" 2>&1 || rc=$?
+            printf -v "$var" '%s' "$rc"
+            [ -e "$SHIM/fired-${first#*-}" ] && { [ -z "$second" ] || [ -e "$SHIM/fired-${second#*-}" ]; }
           }
-          # 2. Interrupted mid-run (after the sign-in probe answered): dist byte-for-byte, nothing left.
+          # 2. Interrupted mid-run (after the sign-in probe answered 302): dist byte-for-byte, nothing left.
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
           before_tree=$(tree_hash) || exit 1
-          run_with curl-interrupt ri smoke-interrupted.log; ri_fired=$?
+          ri_fired=0; run_with curl-interrupt ri smoke-interrupted.log || ri_fired=$?
           after_tree=$(tree_hash) || { echo "::error::dist could not be hashed after the run"; exit 1; }
           if [ "$ri_fired" = 0 ] && [ "$ri" = 143 ] && [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
-            echo "- ✅ a smoke interrupted mid-run (exit $ri, after the sign-in probe) leaves dist byte-for-byte as it found it and nothing behind" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- ✅ a smoke interrupted mid-run (exit $ri, after the sign-in probe answered 302) leaves dist byte-for-byte as it found it and nothing behind" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             echo "- ❌ the interrupted run: exit $ri, shim fired: $([ "$ri_fired" = 0 ] && echo yes || echo no), dist $([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
-            tail -5 smoke-interrupted.log
+            tail -5 "$PROOF/smoke-interrupted.log"
             proof_fail=1
           fi
           proof_done=$((proof_done + 1))
-          # 3. Signalled again while its cleanup runs (the pnpm shim, during the D1 drop): the cleanup
-          #    runs to its end.
+          # 3. Interrupted, then signalled again while its cleanup runs (the pnpm shim, during the
+          #    D1 drop): the cleanup runs to its end and nothing is left.
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
           before_tree=$(tree_hash) || exit 1
-          run_with pnpm-signal sg smoke-signalled.log; sg_fired=$?
+          sg_fired=0; run_with curl-interrupt pnpm-signal sg smoke-signalled.log || sg_fired=$?
           after_tree=$(tree_hash) || { echo "::error::dist could not be hashed after the run"; exit 1; }
-          if [ "$sg_fired" = 0 ] && [ "$sg" = 0 ] && smoke_passed smoke-signalled.log && [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
-            echo "- ✅ a smoke signalled again while its cleanup runs finishes the cleanup (its probes passed, dist unchanged, nothing behind)" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$sg_fired" = 0 ] && [ "$sg" = 143 ] && smoke_passed "$PROOF/smoke-signalled.log" && [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
+            echo "- ✅ a smoke interrupted, then signalled again while its cleanup runs, finishes the cleanup (no failed probe before the interrupt, dist unchanged, nothing behind)" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "- ❌ the run signalled during cleanup: exit $sg, shim fired: $([ "$sg_fired" = 0 ] && echo yes || echo no), own probes passed: $(smoke_passed smoke-signalled.log && echo yes || echo no), dist $([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
-            tail -5 smoke-signalled.log
+            echo "- ❌ the run interrupted and signalled during cleanup: exit $sg, both shims fired: $([ "$sg_fired" = 0 ] && echo yes || echo no), no failed probe: $(smoke_passed "$PROOF/smoke-signalled.log" && echo yes || echo no), dist $([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            tail -5 "$PROOF/smoke-signalled.log"
             proof_fail=1
           fi
           proof_done=$((proof_done + 1))
-          # 4. An edit to the bindings mid-run that keeps the file's first line (the marker, if the
-          #    smoke's own throwaway is what sits there) must survive: appended bytes are the
-          #    developer's, not the smoke's to undo.
+          # 4. An edit to the bindings mid-run that keeps the file's first line must survive:
+          #    appended bytes are the developer's, not the smoke's to undo.
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
-          run_with curl-append ap smoke-appended.log; ap_fired=$?
+          before_tree=$(tree_hash) || exit 1
+          ap_fired=0; run_with curl-append ap smoke-appended.log || ap_fired=$?
           edited=$(printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\nNEW=from-an-edit\n' | sha256sum | cut -d' ' -f1) || exit 1
+          after_tree=$(tree_hash) || exit 1
           after=$(sha_now)
-          if [ "$ap_fired" = 0 ] && smoke_passed smoke-appended.log && [ "$after" = "$edited" ]; then
-            echo "- ✅ an edit to the bindings during the run (first line kept, a line appended) is the developer's: still there after the smoke" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$ap_fired" = 0 ] && [ "$ap" = 0 ] && smoke_passed "$PROOF/smoke-appended.log" && [ "$after" = "$edited" ] && [ "$after_tree" != "$before_tree" ] && [ -z "$(state_left)" ]; then
+            echo "- ✅ an edit to the bindings during the run (first line kept, a line appended) is the developer's: still there after the smoke, nothing left behind" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "- ❌ the run with an edit arriving mid-run: shim fired: $([ "$ap_fired" = 0 ] && echo yes || echo no), own probes passed: $(smoke_passed smoke-appended.log && echo yes || echo no), the bindings are $([ "$after" = "$edited" ] && echo 'the edited file' || { [ "$after" = "$sentinel" ] && echo 'back to the pre-edit file (the edit was lost)'; } || echo "something else (sha $after)")" | tee -a "$GITHUB_STEP_SUMMARY"
-            tail -5 smoke-appended.log
+            echo "- ❌ the run with an edit arriving mid-run: exit $ap, shim fired: $([ "$ap_fired" = 0 ] && echo yes || echo no), no failed probe: $(smoke_passed "$PROOF/smoke-appended.log" && echo yes || echo no), the bindings are $([ "$after" = "$edited" ] && echo 'the edited file' || { [ "$after" = "$(printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\n' | sha256sum | cut -d' ' -f1)" ] && echo 'back to the pre-edit file (the edit was lost)'; } || echo "something else (sha $after)"), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            tail -5 "$PROOF/smoke-appended.log"
             proof_fail=1
           fi
           proof_done=$((proof_done + 1))
-          # 5. A rebuild's successor at the pathname mid-run (a different file, no marker) is left alone.
+          # 5. A rebuild's successor at the pathname mid-run (a different file, no marker, put in
+          #    place by rename) is left alone.
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
-          run_with curl-replace rp smoke-replaced.log; rp_fired=$?
+          rp_fired=0; run_with curl-replace rp smoke-replaced.log || rp_fired=$?
           successor=$(printf '# a rebuild emitted new bindings while the smoke ran\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\nNEW=from-the-build\n' | sha256sum | cut -d' ' -f1) || exit 1
           after=$(sha_now)
-          if [ "$rp_fired" = 0 ] && smoke_passed smoke-replaced.log && [ "$after" = "$successor" ] && [ -z "$(state_left)" ]; then
+          if [ "$rp_fired" = 0 ] && [ "$rp" = 0 ] && smoke_passed "$PROOF/smoke-replaced.log" && [ "$after" = "$successor" ] && [ -z "$(state_left)" ]; then
             echo "- ✅ a rebuild's successor written mid-run is left alone, nothing left behind" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "- ❌ the run with a successor arriving mid-run: shim fired: $([ "$rp_fired" = 0 ] && echo yes || echo no), own probes passed: $(smoke_passed smoke-replaced.log && echo yes || echo no), the bindings are $([ "$after" = "$successor" ] && echo 'the successor' || echo "something else (sha $after)"), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
-            tail -5 smoke-replaced.log
+            echo "- ❌ the run with a successor arriving mid-run: exit $rp, shim fired: $([ "$rp_fired" = 0 ] && echo yes || echo no), no failed probe: $(smoke_passed "$PROOF/smoke-replaced.log" && echo yes || echo no), the bindings are $([ "$after" = "$successor" ] && echo 'the successor' || echo "something else (sha $after)"), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            tail -5 "$PROOF/smoke-replaced.log"
+            proof_fail=1
+          fi
+          proof_done=$((proof_done + 1))
+          # 6. A link at the bindings pathname in the tree, pointing at a file outside it: the
+          #    file it points at is never written through, and the link is left as it was.
+          start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
+          printf 'the developer keeps real secrets here\n' > "$PROOF/outside.txt"
+          outside_before=$(sha256sum "$PROOF/outside.txt" | cut -d' ' -f1) || exit 1
+          rm -f dist/server/.dev.vars && ln -s "$PROOF/outside.txt" dist/server/.dev.vars || exit 1
+          before_tree=$(tree_hash) || exit 1
+          lk_fired=0; bash scripts/smoke.sh > "$PROOF/smoke-linked.log" 2>&1 || lk_fired=$?
+          outside_after=$(sha256sum "$PROOF/outside.txt" | cut -d' ' -f1) || exit 1
+          after_tree=$(tree_hash) || exit 1
+          if [ "$outside_after" = "$outside_before" ] && [ -L dist/server/.dev.vars ] && [ "$after_tree" = "$before_tree" ] && [ "$lk_fired" = 0 ] && smoke_passed "$PROOF/smoke-linked.log" && [ -z "$(state_left)" ]; then
+            echo "- ✅ a link at the bindings pathname, pointing outside the tree, is never written through: the file it points at is byte-for-byte as it was, the link kept, the smoke's own probes passed" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the run with a linked bindings pathname: the file it points at $([ "$outside_after" = "$outside_before" ] && echo unchanged || echo 'WAS WRITTEN THROUGH'), the link $([ -L dist/server/.dev.vars ] && echo kept || echo gone), exit $lk_fired, no failed probe: $(smoke_passed "$PROOF/smoke-linked.log" && echo yes || echo no), dist $([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            tail -5 "$PROOF/smoke-linked.log"
+            proof_fail=1
+          fi
+          proof_done=$((proof_done + 1))
+          # 7. A developer's file at the checkout root under a name the smoke uses for scratch
+          #    is not overwritten, and no scratch file appears at the root.
+          start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
+          before_tree=$(tree_hash) || exit 1
+          printf 'the developer keeps notes here\n' > page.html
+          before_root=$(root_list) || exit 1
+          scratch_before=$(sha256sum page.html | cut -d' ' -f1) || exit 1
+          sc_fired=0; bash scripts/smoke.sh > "$PROOF/smoke-scratch.log" 2>&1 || sc_fired=$?
+          scratch_after=$(sha256sum page.html 2>/dev/null | cut -d' ' -f1 || echo MISSING)
+          after_tree=$(tree_hash) || exit 1
+          after_root=$(root_list) || exit 1
+          rm -f page.html
+          if [ "$sc_fired" = 0 ] && smoke_passed "$PROOF/smoke-scratch.log" && [ "$scratch_after" = "$scratch_before" ] && [ "$after_tree" = "$before_tree" ] && [ "$after_root" = "$before_root" ] && [ -z "$(state_left)" ]; then
+            echo "- ✅ a developer's file at the checkout root under a scratch name (page.html) is byte-for-byte as it was, no scratch file appeared at the root, nothing left behind" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the run with a developer's page.html at the root: the file $([ "$scratch_after" = "$scratch_before" ] && echo unchanged || echo "WAS OVERWRITTEN (sha $scratch_after)"), the checkout root $([ "$after_root" = "$before_root" ] && echo unchanged || printf 'gained or lost: %s' "$(diff <(printf '%s\n' "$before_root") <(printf '%s\n' "$after_root"))"), exit $sc_fired, left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            tail -5 "$PROOF/smoke-scratch.log"
             proof_fail=1
           fi
           proof_done=$((proof_done + 1))
           rm -f dist/server/.dev.vars
-          [ "$proof_done" = 5 ] || { echo "::error::only $proof_done of 5 proofs ran; see above"; exit 1; }
+          [ "$proof_done" = 7 ] || { echo "::error::only $proof_done of 7 proofs ran; see above"; exit 1; }
           [ "$proof_fail" = 0 ] || { echo "::error::a smoke proof failed; see the ❌ lines above"; exit 1; }
 
       - name: Worker bundle size
