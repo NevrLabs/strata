@@ -120,10 +120,11 @@ export function pageLinks(body: string, currentPath: string, fromIndex = false):
  * markup (K4).
  *
  * `title` is the page's own title, which Starlight draws above the body. A
- * leading h1 with that same text would be a second title, so it becomes an
- * empty anchor instead: the fragment still resolves, the slug stays reserved
- * for later headings, and the heading is not listed in `headings`. Any other
- * h1 renders as before.
+ * leading h1 whose visible text equals it would be a second title, so it
+ * becomes an empty anchor instead: the fragment still resolves, the slug (from
+ * the heading's source, so it is the id the heading had) stays reserved for
+ * later headings, and the heading is not listed in `headings`. Any other h1
+ * renders as before.
  */
 export function renderMarkdown(
   body: string,
@@ -134,15 +135,19 @@ export function renderMarkdown(
   const slug = createSlugger();
 
   const head = tokens[0];
-  const headInline = tokens[1];
+  // The reader sees the heading's text, not its Markdown: `# *Welcome*` and
+  // `# A &amp; B` are the duplicates of the titles `Welcome` and `A & B`.
+  const first = tokens[1]?.type === 'inline' ? tokens[1] : undefined;
+  const visible = first ? md.renderer.renderInlineAsText(first.children ?? [], md.options, {}) : '';
   if (
     options.title !== undefined &&
     head?.type === 'heading_open' &&
     head.tag === 'h1' &&
-    headInline?.type === 'inline' &&
-    headInline.content.trim() === options.title.trim()
+    first !== undefined &&
+    visible.trim() === options.title.trim()
   ) {
-    const id = slug(headInline.content);
+    // The id comes from the heading's source: it is the id the heading had.
+    const id = slug(first.content);
     head.type = 'html_block';
     head.tag = '';
     head.nesting = 0;
@@ -198,7 +203,9 @@ const ENTITIES: Record<string, string> = {
  * A search snippet (§3) is a window of stored Markdown. Render it with the same
  * markdown-it, strip the tags and decode what the renderer escaped, so a reader
  * sees text and not `**`, backticks or a link's bare address. A window cut
- * mid-marker may keep a stray character; that is accepted.
+ * mid-marker may keep a stray character, and a window cut inside a link may keep
+ * its address: this is clipping for display, not redaction — the SQL decides
+ * what may be read (K3).
  */
 export function plainText(markdown: string): string {
   return md

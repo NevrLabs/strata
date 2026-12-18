@@ -176,7 +176,8 @@
   border: 1px solid transparent; border-radius: 8px; padding: 16px 16px 8px; color: var(--ink); font: 400 16px/24px var(--sl-font);
 }
 :root .sl-markdown-content blockquote > * { margin: 0 0 8px; }
-:root .sl-markdown-content pre {
+/* The editor's conflict display is a `pre` with its own orange border (R1 §3). */
+:root .sl-markdown-content pre:not(.strata-editor__conflict) {
   padding: 16px 24px; background: var(--panel); color: var(--ink); overflow-x: auto;
   font: 400 14px/23.8px var(--sl-font-mono); border: 0; border-radius: 8px;
 }
