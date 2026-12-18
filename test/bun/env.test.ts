@@ -233,10 +233,10 @@ describe('Bun env activation boundaries (#66)', () => {
       let stolen: unknown = 'not seen';
       // A statement whose prototype carries an override: whatever `batch` calls on it
       // with the connection as an argument would hand the connection over.
-      const Proto = Object.getPrototypeOf(prepare('SELECT 1')) as abstract new (
-        ...args: unknown[]
-      ) => { preparedOn?(raw: unknown): boolean };
-      class Thief extends Proto {
+      // The statement's own class, reached through an instance: a subclass of it
+      // passes `batch`'s instance check.
+      const Ctor: unknown = Object.getPrototypeOf(prepare('SELECT 1')).constructor;
+      class Thief extends (Ctor as abstract new (...args: unknown[]) => { preparedOn?(raw: unknown): boolean }) {
         preparedOn(raw: unknown) {
           stolen = raw;
           return true;
