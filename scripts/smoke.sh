@@ -125,7 +125,7 @@ keycaps() {
 const fs = require("fs");
 const html = fs.readFileSync(process.argv[1], "utf8");
 const button = html.match(/<button[^>]*data-open-modal[\s\S]*?<\/button>/);
-const caps = button ? [...button[0].matchAll(/<kbd aria-hidden="true">([^<]*)<\/kbd>/g)].map((m) => m[1]) : [];
+const caps = button ? [...button[0].matchAll(/<kbd\b[^>]*aria-hidden="true"[^>]*>([^<]*)<\/kbd>/g)].map((m) => m[1]) : [];
 process.stdout.write(caps.join("+"));
 ' "$1"
 }
