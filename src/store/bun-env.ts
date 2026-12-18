@@ -8,11 +8,13 @@
  *
  * #66: the runtime binding exposes only `prepare` and `batch`; the owner handle
  * (`raw`, `close`) stays module-private here, and storage opens only under a
- * private, service-owned, non-symlink tree.
+ * private, service-owned, non-symlink tree. The ancestors of that tree must be
+ * service-controlled too: these checks are by path, so a parent another account
+ * can rename could swap the tree after them (provisioning owns the location).
  */
 import { closeSync, lstatSync, mkdirSync, openSync } from 'node:fs';
 import type { Stats } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { openBunDb, type BunD1Database, type BunDb } from './bun-db';
 import { createFileStore, type BunFileStore } from './bun-files';
@@ -90,9 +92,12 @@ function validateDatabaseFile(path: string, info: Stats): void {
 
 export function initBunEnv(dataDir: string, migrationsDir = 'migrations'): BunEnv {
   if (!dataDir) throw new Error('STRATA_DATA_DIR is required (the directory holding db.sqlite and files/)');
-  validateDirectory(dataDir, 'data directory');
-  const filesDir = join(dataDir, 'files');
-  const dbPath = join(dataDir, 'db.sqlite');
+  // One spelling of the root for every check and every path built from it: a
+  // trailing separator would make `lstat` report a link's target instead of the link.
+  const root = resolve(dataDir);
+  validateDirectory(root, 'data directory');
+  const filesDir = join(root, 'files');
+  const dbPath = join(root, 'db.sqlite');
 
   // Validate everything present before creating or opening anything, so an
   // unsafe member refuses the whole initialisation with nothing left behind.

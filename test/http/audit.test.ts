@@ -13,6 +13,8 @@ describe('read audit fails closed on every runtime (K12, O13)', () => {
     const handed: Promise<unknown>[] = [];
     const locals = {
       reader: readerAt(TOP),
+      // Deliberately cast: `cfContext` is no longer part of `App.Locals`; a
+      // reintroduced background audit would hand its promise to this recorder.
       cfContext: {
         waitUntil(promise: Promise<unknown>) {
           handed.push(promise.catch(() => {}));

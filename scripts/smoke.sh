@@ -290,6 +290,15 @@ fi
 # wrangler against the same local D1 the preview serves.
 smoke_token='smoke-reader-token-0123456789abcdefghijklmn'
 smoke_hash=$(printf '%s' "$smoke_token" | sha256sum | cut -d' ' -f1)
+# Leave the local preview as it was found, on success and on interrupt: the
+# trigger dropped, the smoke's session gone, the throwaway secret removed.
+cleanup() {
+  kill "$SERVER" 2>/dev/null
+  pnpm exec wrangler d1 execute strata-wiki --local --yes \
+    --command "DROP TRIGGER IF EXISTS smoke_fail_audit; DELETE FROM sessions WHERE id_hash = '$smoke_hash';" > cleanup.log 2>&1
+  rm -f dist/server/.dev.vars
+}
+trap cleanup EXIT
 smoke_expires=$(($(date +%s) + 3600))
 if pnpm exec wrangler d1 execute strata-wiki --local --yes \
   --command "INSERT INTO sessions (id_hash, sub, clearance, perms_json, access_exp, expires_at) VALUES ('$smoke_hash', 'smoke-reader', 4, '[]', $smoke_expires, $smoke_expires)" > session.log 2>&1; then

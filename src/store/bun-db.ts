@@ -89,25 +89,31 @@ export function ensureForeignKeys(sqlite: SqliteDatabase): void {
 const isInsert = (sql: string): boolean => ['INSERT', 'REPLACE'].includes(firstKeyword(sql));
 
 class BunStatement implements BunPreparedStatement {
-  constructor(
-    private readonly sqlite: SqliteDatabase,
-    private readonly sql: string,
-    private readonly params: readonly unknown[] = [],
-  ) {}
+  // `#private`, not a parameter property: the owner connection must not be a
+  // reachable property of a statement (#66).
+  #sqlite: SqliteDatabase;
+  #sql: string;
+  #params: readonly unknown[];
+
+  constructor(sqlite: SqliteDatabase, sql: string, params: readonly unknown[] = []) {
+    this.#sqlite = sqlite;
+    this.#sql = sql;
+    this.#params = params;
+  }
 
   /** Batch identity: only the connection that prepared the statement may run it. */
   preparedOn(raw: SqliteDatabase): boolean {
-    return this.sqlite === raw;
+    return this.#sqlite === raw;
   }
 
   bind(...values: unknown[]): BunPreparedStatement {
-    return new BunStatement(this.sqlite, this.sql, values);
+    return new BunStatement(this.#sqlite, this.#sql, values);
   }
 
   async first<T>(): Promise<T | null> {
-    const statement = this.sqlite.prepare(this.sql);
+    const statement = this.#sqlite.prepare(this.#sql);
     try {
-      const row = statement.get(...this.params) as Record<string, unknown> | null | undefined;
+      const row = statement.get(...this.#params) as Record<string, unknown> | null | undefined;
       return row == null ? null : ({ ...row } as T);
     } catch (error) {
       throw translate(error);
@@ -127,16 +133,16 @@ class BunStatement implements BunPreparedStatement {
   }
 
   executeSync(): { rows: unknown[]; changes: number; lastRowId: number } {
-    const statement = this.sqlite.prepare(this.sql);
+    const statement = this.#sqlite.prepare(this.#sql);
     try {
-      const kind = statementKind(this.sql);
+      const kind = statementKind(this.#sql);
       if (kind.read || kind.returning) {
-        const raw = (statement.all(...this.params) as Record<string, unknown>[] | null) ?? [];
+        const raw = (statement.all(...this.#params) as Record<string, unknown>[] | null) ?? [];
         const rows = raw.map((row) => ({ ...row }));
         if (!kind.returning) return { rows, changes: 0, lastRowId: 0 };
         return { rows, ...this.writeMeta() };
       }
-      statement.run(...this.params);
+      statement.run(...this.#params);
       return { rows: [], ...this.writeMeta() };
     } catch (error) {
       throw translate(error);
@@ -147,7 +153,7 @@ class BunStatement implements BunPreparedStatement {
 
   /** Read changes()/last_insert_rowid() on this connection immediately after the write. */
   private writeMeta(): { changes: number; lastRowId: number } {
-    const statement = this.sqlite.prepare(
+    const statement = this.#sqlite.prepare(
       'SELECT changes() AS changes, last_insert_rowid() AS last_row_id',
     );
     try {
@@ -157,7 +163,7 @@ class BunStatement implements BunPreparedStatement {
       if (!Number.isSafeInteger(changes) || !Number.isSafeInteger(lastRowId)) {
         throw new Error('sqlite returned an unsafe change count or row id');
       }
-      return { changes, lastRowId: isInsert(this.sql) && changes > 0 ? lastRowId : 0 };
+      return { changes, lastRowId: isInsert(this.#sql) && changes > 0 ? lastRowId : 0 };
     } finally {
       statement.finalize?.();
     }

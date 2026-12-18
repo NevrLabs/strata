@@ -50,8 +50,11 @@ function parseHeaders(text: string): HeaderRule[] {
 function loadHeaderRules(): HeaderRule[] {
   try {
     return parseHeaders(readFileSync(join(clientDir, '_headers'), 'utf8'));
-  } catch {
-    return [];
+  } catch (error) {
+    // No policy file: nothing to apply. One that exists but cannot be read is a
+    // broken install — fail closed at boot, never serve assets without it.
+    if ((error as { code?: unknown } | null)?.code === 'ENOENT') return [];
+    throw error;
   }
 }
 
