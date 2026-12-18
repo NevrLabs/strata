@@ -148,13 +148,15 @@ export function renderMarkdown(
   // never the duplicate, whatever its alt text says.
   const carriesImage = first?.children?.some((token) => token.type === 'image') ?? false;
   const visible = first ? md.renderer.renderInlineAsText(first.children ?? [], md.options, {}) : '';
+  // A soft line break inside the heading is a space to the reader.
+  const squeeze = (text: string): string => text.trim().replace(/\s+/g, ' ');
   if (
     options.title !== undefined &&
     head?.type === 'heading_open' &&
     head.tag === 'h1' &&
     first !== undefined &&
     !carriesImage &&
-    visible.trim() === options.title.trim()
+    squeeze(visible) === squeeze(options.title)
   ) {
     // The id comes from the heading's source: it is the id the heading had.
     const id = slug(first.content);
