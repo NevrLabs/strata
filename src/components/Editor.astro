@@ -115,6 +115,8 @@ const { html } = renderMarkdown(bodyMd, { currentPath: path, visible, fromIndex 
     border: 1px dashed var(--sl-color-gray-5);
     border-radius: 0.25rem;
     min-height: 10rem;
+    /* A wide table in the preview scrolls inside its box instead of widening this track. */
+    min-width: 0;
   }
   .strata-editor__actions {
     display: flex;
