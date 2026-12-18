@@ -252,28 +252,23 @@ the built Worker. They prove different things.
    `OIDC_CLIENT_ID` and a `SESSION_SECRET` of 32 or more characters (`src/auth/index.ts:164-165`,
    `src/auth/config.ts:33-37`), and the smoke preview lacks `SESSION_SECRET` alone
    (`wrangler.jsonc:7-8` already sets the other two; `scripts/smoke.sh:229`,
-   `.github/workflows/ci.yml:50-53`). A1 sets the three **before the build**. CI builds first and
-   runs the smoke on the built Worker afterwards (`.github/workflows/ci.yml:44-53`), and the
-   Cloudflare Vite plugin takes the local variables file into the build output, which the preview
-   then reads. So A1 gives `scripts/smoke.sh` a `prepare` step that runs before the build: in CI as
-   a job step ahead of the Build step (`.github/workflows/ci.yml:44-45`), and by hand first. It
-   stops when the checkout has a `.dev.vars` that does not carry the marker, because that file is a
-   developer's own: it names the file and neither overwrites nor removes it. Otherwise it writes the
-   throwaway `.dev.vars` holding the three values, whose first line is the marker
-   `# strata-smoke-throwaway`, whether there is no file or a marked one left by an earlier run that
-   stopped before `run` installed its trap: a failed build, or a failed seed (`scripts/smoke.sh:23`
-   runs before the trap at `:27`). The check and the write live in that step and not in the script's
-   present body, because that body starts after the build (`.github/workflows/ci.yml:50-53`), too
-   late to write a file the build reads. That body is `run`, and it is what the script does when no
-   step is named. A third step, `clean`, removes a marked `.dev.vars` and nothing else. A build that
-   fails never reaches `run`, so the throwaway would stay for a later build to read; two things
-   prevent that. CI runs `clean` in a step with `if: always()` after its smoke step, and that step
-   fails if a marked file is still there. By hand the sequence is one command,
-   `scripts/smoke.sh all`, which installs a marker-checked cleanup trap before `prepare`, runs
-   `prepare`, then `pnpm build`, then `run`, and stops on the first failure, so a failed build
-    leaves no marked root `.dev.vars` behind. Every `run` starts from an empty state of its own, the
-    bare script's run
-   and the one inside `all` alike, because the seed inserts fixed ids
+   `.github/workflows/ci.yml:50-53`). A1 sets the three **after the build, in a copy the smoke owns**. CI builds first and
+    runs the smoke on the built Worker afterwards (`.github/workflows/ci.yml`), and the Cloudflare
+    Vite plugin takes the local variables file into the build output (`dist/server/.dev.vars`), which
+    the preview reads beside the emitted wrangler config. The smoke never writes into the checkout:
+    `run` copies the built output into a directory private to the run (`mktemp -d` under the
+    temporary directory, outside the tree), writes the throwaway bindings there — a constant, not a
+    credential, whose first line says so — and starts the preview with `--outDir` on the copy. A
+    developer's root `.dev.vars` and an emitted `dist/server/.dev.vars` are neither read nor
+    replaced, so nothing of theirs can be lost whatever arrives at that path while the smoke runs;
+    an earlier mechanism that moved the emitted file aside and restored it by a marker could not
+    tell its own throwaway from a second run's, and is gone. Cleanup is armed before the copy is
+    made: on success, failure and interrupt it stops the preview, drops the smoke's session and
+    trigger from the local D1, removes the private directory, and ends non-zero if any of that
+    fails; INT and TERM are ignored once cleanup has its status. CI proves the property rather than
+    the mechanism: `dist` is hashed before and after every run — after an interruption, with an edit
+    and with a rebuild's successor arriving mid-run. Every `run` starts from an empty D1 state of its
+    own, because the seed inserts fixed ids
    (`test/fixtures/seed.sql:3-36`), which a database that already holds them refuses. The seed must
    not delete its rows first to make room: after A2 the publication log names the fixture's
    published revisions, and neither its rows nor the revisions they name can be deleted (§12.4), so

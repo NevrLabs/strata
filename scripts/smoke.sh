@@ -11,25 +11,22 @@ fail=0
 ok() { echo "- ✅ $1"; }
 bad() { echo "- ❌ $1"; fail=1; }
 
-# State private to this run, allocated before anything else, so that a tree the
-# smoke cannot write to stops it here with this diagnostic. A developer's
-# emitted bindings are moved into it (a rename, beside the file) and restored on
-# exit — on success, on failure and on interrupt. Cleanup is armed before
-# anything is touched; the saved copy's existence, not a variable, decides the
-# restore; a directory still holding the saved copy is never discarded; and a
-# restore or a drop that fails ends the run non-zero.
-SMOKE_STATE=$(mktemp -d dist/server/.strata-smoke.XXXXXX) || {
-  echo "cannot create the smoke's state directory beside the preview config" >&2
+# State private to this run, outside the checkout, allocated before anything
+# else. The smoke never writes into the checkout: it copies the built output
+# into this directory, writes the throwaway bindings there, and runs the
+# preview against the copy. Cleanup is armed before anything is touched; on
+# success, failure and interrupt it stops the preview, drops the smoke's
+# session and trigger from the local D1, removes the directory, and ends
+# non-zero if any of that fails. INT and TERM are ignored once cleanup has its
+# status, so a second signal cannot cut it short.
+SMOKE_STATE=$(mktemp -d "${TMPDIR:-/tmp}/strata-smoke.XXXXXX") || {
+  echo "cannot create the smoke's private directory" >&2
   exit 1
 }
-SAVED="$SMOKE_STATE/devvars.prev"
-DEVVARS=dist/server/.dev.vars
-REPLACED=no
 SERVER=""
 smoke_hash=""
 cleanup() {
   local status=$?
-  # A second INT or TERM during cleanup would cut it short: ignored from here on.
   trap '' INT TERM
   kill "$SERVER" 2>/dev/null
   if [ -n "$smoke_hash" ]; then
@@ -40,31 +37,7 @@ cleanup() {
       status=1
     fi
   fi
-  # Only a replacement this run wrote is touched: a file someone else put here
-  # meanwhile (a rebuild, another preview setup) is left alone, and this run's
-  # saved copy is kept beside it.
-  local ours=no
-  if [ ! -e "$DEVVARS" ] && [ ! -L "$DEVVARS" ]; then
-    ours=yes
-  elif [ -f "$DEVVARS" ] && [ ! -L "$DEVVARS" ] && grep -q '^# scripts/smoke.sh only: a throwaway constant' "$DEVVARS" 2>/dev/null; then
-    ours=yes
-  fi
-  if [ "$ours" = yes ]; then
-    if [ -e "$SAVED" ] || [ -L "$SAVED" ]; then
-      if mv "$SAVED" "$DEVVARS"; then :; else
-        echo "$DEVVARS could not be restored; the saved copy is kept at $SAVED" >&2
-        status=1
-      fi
-    elif [ "$REPLACED" = yes ]; then
-      rm -f "$DEVVARS" || { echo "the throwaway $DEVVARS could not be removed" >&2; status=1; }
-    fi
-  elif [ -e "$SAVED" ] || [ -L "$SAVED" ]; then
-    echo "$DEVVARS was replaced by something else during the run; this run's saved copy is kept at $SAVED" >&2
-    status=1
-  fi
-  if [ -e "$SAVED" ] || [ -L "$SAVED" ]; then :; else
-    rm -rf "$SMOKE_STATE" || { echo "the state directory $SMOKE_STATE could not be removed" >&2; status=1; }
-  fi
+  rm -rf "$SMOKE_STATE" || { echo "the smoke's private directory $SMOKE_STATE could not be removed" >&2; status=1; }
   exit "$status"
 }
 trap cleanup EXIT
@@ -82,42 +55,31 @@ seed_db() {
 }
 seed_db || exit 1
 
-# Preview reads local bindings from `dist/server/.dev.vars` beside the emitted
-# wrangler config (@cloudflare/vite-plugin copies a root `.dev.vars` there at
-# build time — this script runs after the build). A throwaway constant, not a
-# credential: it only lets authConfig() sign in the session created for the
-# fail-closed read-audit probe below. Written beside the emitted config only: a
-# developer's own root `.dev.vars` is neither read here nor overwritten.
-# The build may already have emitted a developer's own bindings here. Anything
-# that is not a regular file — a link, even a dangling one, a directory — is
-# left alone: the throwaway is never written through it. The replacement is
-# marked before it is written, so an interrupt in between removes at most a
-# file that does not exist yet.
-if [ -e "$DEVVARS" ] || [ -L "$DEVVARS" ]; then
-  if [ -L "$DEVVARS" ] || [ ! -f "$DEVVARS" ]; then
-    echo "$DEVVARS is not a regular file (a link, or something else); the smoke will not write through it" >&2
-    exit 1
-  fi
-  if ! mv "$DEVVARS" "$SAVED"; then
-    echo "could not set $DEVVARS aside; leaving it untouched" >&2
-    exit 1
-  fi
-fi
-REPLACED=yes
-if ! cat > "$DEVVARS" <<'EOF'
-# scripts/smoke.sh only: a throwaway constant, not a credential
-SESSION_SECRET=smoke-session-secret-0123456789abcdef
-EOF
-then
-  echo "the throwaway bindings could not be written to $DEVVARS" >&2
+# The preview reads local bindings from `<outDir>/server/.dev.vars` beside the
+# emitted wrangler config (@cloudflare/vite-plugin copies a root `.dev.vars`
+# there at build time — this script runs after the build). The smoke runs the
+# preview against a private copy of the built output and writes the throwaway
+# there — a constant, not a credential: it only lets authConfig() sign in the
+# session created for the fail-closed read-audit probe below. The checkout is
+# never written for it: a developer's root `.dev.vars` and an emitted
+# `dist/server/.dev.vars` are neither read nor replaced, so nothing of theirs
+# can be lost, whatever arrives at that path while the smoke runs.
+if ! cp -a dist "$SMOKE_STATE/dist"; then
+  echo "could not copy the built output into $SMOKE_STATE" >&2
   exit 1
 fi
-if ! grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$DEVVARS"; then
-  echo "the throwaway bindings were not written to $DEVVARS" >&2
+THROWAWAY="$SMOKE_STATE/dist/server/.dev.vars"
+if ! printf '# scripts/smoke.sh only: a throwaway constant, not a credential\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\n' > "$THROWAWAY"; then
+  echo "the throwaway bindings could not be written to $THROWAWAY" >&2
   exit 1
 fi
+grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$THROWAWAY" || {
+  echo "the throwaway bindings were not written to $THROWAWAY" >&2
+  exit 1
+}
 
-pnpm exec astro preview --port "$PORT" > preview.log 2>&1 &
+
+pnpm exec astro preview --outDir "$SMOKE_STATE/dist" --port "$PORT" > preview.log 2>&1 &
 SERVER=$!
 
 for _ in $(seq 1 60); do
