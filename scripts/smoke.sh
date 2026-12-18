@@ -176,7 +176,9 @@ while IFS= read -r href; do
     /*) ;;
     *) continue ;;
   esac
-  code=$(curl -s -o sheet.css -w '%{http_code}' "$BASE$href")
+  # `-f` and the exit status, as for the fonts below: a 200 whose body is cut short is
+  # not a delivered sheet (it would hide every font named after the cut).
+  code=$(curl -sS -f -o sheet.css -w '%{http_code}' "$BASE$href") || code="curl exit $?"
   if [ "$code" = 200 ] && grep -q '@font-face' sheet.css && grep -q 'Inter' sheet.css; then
     sheet="$href"
     break
