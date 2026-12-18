@@ -90,7 +90,7 @@ jobs:
         run: |
           set -o pipefail
           # A developer-shaped bindings file the smoke must put back byte-for-byte.
-          printf '# ci: stands in for a developer\'s emitted bindings\nSENTINEL=keep-me\n' > dist/server/.dev.vars
+          printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\n' > dist/server/.dev.vars
           sentinel=$(sha256sum dist/server/.dev.vars | cut -d' ' -f1)
           bash scripts/smoke.sh | tee -a "$GITHUB_STEP_SUMMARY"
           after=$(sha256sum dist/server/.dev.vars | cut -d' ' -f1)
@@ -590,6 +590,7 @@ jobs:
           log=/tmp/b2-seed-test.log
           bun test ./test/bun/http-seed.test.ts 2>&1 | tee "$log"
           grep -q '^B2_RESULT label=seed rc=0' "$log" || { echo "::error::the seed test reported no rc=0 line"; exit 1; }
+          grep '^B2_RESULT label=seed ' "$log" | tee -a /tmp/b2-results.txt
 
       - name: Build the repository site with STRATA_ADAPTER=bun
         if: ${{ !cancelled() }}
