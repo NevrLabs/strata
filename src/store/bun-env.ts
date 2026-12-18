@@ -1,12 +1,17 @@
 /**
  * The Bun runtime bindings behind the `cloudflare:workers` shim (design v0.8
- * §2.1, §11 B2). One install per process: `initBunEnv()` opens
- * `<STRATA_DATA_DIR>/db.sqlite`, applies the migrations once before the
- * listener starts, and assembles the `env` object the store modules read.
- * Strings come from the process environment under the same names the Worker
- * uses.
+ * §2.1, §11 B2; #66). One install per process: `initBunEnv()` validates the
+ * private site tree, opens `<STRATA_DATA_DIR>/db.sqlite`, applies the
+ * migrations once before the listener starts, and assembles the `env` object
+ * the store modules read. Strings come from the process environment under the
+ * same names the Worker uses.
+ *
+ * #66: the runtime binding exposes only `prepare` and `batch`; the owner handle
+ * (`raw`, `close`) stays module-private here, and storage opens only under a
+ * private, service-owned, non-symlink tree.
  */
-import { mkdirSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, openSync } from 'node:fs';
+import type { Stats } from 'node:fs';
 import { join } from 'node:path';
 
 import { openBunDb, type BunD1Database, type BunDb } from './bun-db';
@@ -30,6 +35,7 @@ export interface BunEnv {
 }
 
 const read = (name: string): string | undefined => process.env[name];
+const runningUid = (): number => (process.getuid ? process.getuid() : -1);
 
 /** §8: `STRATA_GH_*` → `GH_*` → `GITHUB_*`, first non-empty name wins. */
 function readSecret(name: 'APP_ID' | 'APP_PRIVATE_KEY' | 'INSTALLATION_ID'): string | undefined {
@@ -43,13 +49,71 @@ function readSecret(name: 'APP_ID' | 'APP_PRIVATE_KEY' | 'INSTALLATION_ID'): str
 let current: BunEnv | null = null;
 let currentDb: BunDb | null = null;
 
+const ENOENT = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'ENOENT';
+
+function inspect(path: string): Stats | null {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if (ENOENT(error)) return null;
+    throw error;
+  }
+}
+
+const modeOf = (info: Stats): string => `0${(info.mode & 0o777).toString(8).padStart(3, '0')}`;
+
+/** #66: a directory must exist, not be a symlink, be ours with no group/other bits. */
+function validateDirectory(path: string, label: string): void {
+  const info = inspect(path);
+  if (!info) throw new Error(`bun-env: refusing ${label} ${path}: does not exist`);
+  if (info.isSymbolicLink()) throw new Error(`bun-env: refusing ${label} ${path}: is a symlink`);
+  if (!info.isDirectory()) throw new Error(`bun-env: refusing ${label} ${path}: is not a directory`);
+  if (info.uid !== runningUid()) {
+    throw new Error(`bun-env: refusing ${label} ${path}: is owned by uid ${info.uid}, not ${runningUid()}`);
+  }
+  if ((info.mode & 0o077) !== 0) {
+    throw new Error(`bun-env: refusing ${label} ${path}: has group/other permissions (${modeOf(info)})`);
+  }
+}
+
+/** #66: an existing database file must be a regular, non-symlink, private file of ours. */
+function validateDatabaseFile(path: string, info: Stats): void {
+  if (info.isSymbolicLink()) throw new Error(`bun-env: refusing database file ${path}: is a symlink`);
+  if (!info.isFile()) throw new Error(`bun-env: refusing database file ${path}: is not a regular file`);
+  if (info.uid !== runningUid()) {
+    throw new Error(`bun-env: refusing database file ${path}: is owned by uid ${info.uid}, not ${runningUid()}`);
+  }
+  if ((info.mode & 0o077) !== 0) {
+    throw new Error(`bun-env: refusing database file ${path}: has group/other permissions (${modeOf(info)})`);
+  }
+}
+
 export function initBunEnv(dataDir: string, migrationsDir = 'migrations'): BunEnv {
   if (!dataDir) throw new Error('STRATA_DATA_DIR is required (the directory holding db.sqlite and files/)');
+  validateDirectory(dataDir, 'data directory');
   const filesDir = join(dataDir, 'files');
-  mkdirSync(filesDir, { recursive: true });
+  const dbPath = join(dataDir, 'db.sqlite');
+
+  // Validate everything present before creating or opening anything, so an
+  // unsafe member refuses the whole initialisation with nothing left behind.
+  const existingFiles = inspect(filesDir);
+  if (existingFiles) validateDirectory(filesDir, 'files directory');
+  const existingDb = inspect(dbPath);
+  if (existingDb) validateDatabaseFile(dbPath, existingDb);
+
+  if (!existingFiles) {
+    mkdirSync(filesDir, { mode: 0o700 });
+    validateDirectory(filesDir, 'files directory');
+  }
+  if (!existingDb) {
+    const fd = openSync(dbPath, 'wx', 0o600);
+    closeSync(fd);
+    validateDatabaseFile(dbPath, lstatSync(dbPath));
+  }
+
   // A repeated initialisation releases the previous environment; a failed one releases its own.
   if (current) closeBunEnv();
-  const db = openBunDb(join(dataDir, 'db.sqlite'));
+  const db = openBunDb(dbPath);
   try {
     migrate(db.raw, migrationsDir);
   } catch (error) {
@@ -57,8 +121,9 @@ export function initBunEnv(dataDir: string, migrationsDir = 'migrations'): BunEn
     throw error;
   }
   currentDb = db;
+  const { prepare, batch } = db;
   current = {
-    DB: db,
+    DB: { prepare, batch },
     FILES: createFileStore(filesDir),
     OIDC_ISSUER: read('OIDC_ISSUER'),
     OIDC_CLIENT_ID: read('OIDC_CLIENT_ID'),

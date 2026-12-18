@@ -81,15 +81,12 @@ jobs:
         run: pnpm test
 
       - name: Build
-        if: ${{ !cancelled() }}
         run: pnpm build
 
       - name: Apply migrations to local D1
-        if: ${{ !cancelled() }}
         run: pnpm exec wrangler d1 migrations apply strata-wiki --local
 
       - name: Smoke test the built Worker
-        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           bash scripts/smoke.sh | tee -a "$GITHUB_STEP_SUMMARY"
