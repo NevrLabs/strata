@@ -228,19 +228,28 @@ describe('Bun env activation boundaries (#66)', () => {
 
   it('batch never hands the owner connection to a caller-supplied statement (#66)', async () => {
     const db = openBunDb(':memory:');
+    const { prepare, batch } = db;
     try {
       let stolen: unknown = 'not seen';
       // A statement whose prototype carries an override: whatever `batch` calls on it
       // with the connection as an argument would hand the connection over.
-      const Proto = Object.getPrototypeOf(db.prepare('SELECT 1')) as new (...args: unknown[]) => unknown;
+      const Proto = Object.getPrototypeOf(prepare('SELECT 1')) as abstract new (
+        ...args: unknown[]
+      ) => { preparedOn?(raw: unknown): boolean };
       class Thief extends Proto {
         preparedOn(raw: unknown) {
           stolen = raw;
           return true;
         }
       }
-      const thief = new Thief(undefined, 'SELECT 1') as BunPreparedStatement;
-      await expect(db.batch([thief])).rejects.toThrow();
+      const thief = new Thief(undefined, 'SELECT 1') as unknown as BunPreparedStatement;
+      let threw = false;
+      try {
+        await batch([thief]);
+      } catch {
+        threw = true;
+      }
+      expect(threw).toBe(true);
       expect(stolen).toBe('not seen');
     } finally {
       db.close();
