@@ -119,12 +119,37 @@ else
 fi
 
 # --- Handbook theme: the plugin's stylesheet, keycaps and fonts ship with the page ---
-node -e '
+# The pair of keycaps the search button carries, joined with `+`, as rendered for one request.
+keycaps() {
+  node -e '
 const fs = require("fs");
-const html = fs.readFileSync("page.html", "utf8");
+const html = fs.readFileSync(process.argv[1], "utf8");
 const button = html.match(/<button[^>]*data-open-modal[\s\S]*?<\/button>/);
-if (!button || !button[0].includes("<kbd")) process.exit(1);
-' && ok "the search button carries its <kbd> keycaps" || bad "/docs/ has no <kbd> inside the search button"
+const caps = button ? [...button[0].matchAll(/<kbd aria-hidden="true">([^<]*)<\/kbd>/g)].map((m) => m[1]) : [];
+process.stdout.write(caps.join("+"));
+' "$1"
+}
+MAC_UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'
+caps=$(keycaps page.html)
+if [ "$caps" = "Ctrl+K" ]; then
+  ok "the search button carries exactly the Ctrl K keycaps (no platform hint)"
+else
+  bad "the search button's keycaps are '$caps', expected 'Ctrl+K'"
+fi
+curl -s -H 'Sec-CH-UA-Platform: "macOS"' "$BASE/docs/" -o page-mac.html
+caps=$(keycaps page-mac.html)
+if [ "$caps" = "⌘+K" ]; then
+  ok "a macOS platform hint renders the ⌘ K keycaps"
+else
+  bad "with a macOS platform hint the keycaps are '$caps', expected '⌘+K'"
+fi
+curl -s -A "$MAC_UA" "$BASE/docs/" -o page-mac-ua.html
+caps=$(keycaps page-mac-ua.html)
+if [ "$caps" = "⌘+K" ]; then
+  ok "a Mac user agent without a platform hint renders the ⌘ K keycaps"
+else
+  bad "with a Mac user agent the keycaps are '$caps', expected '⌘+K'"
+fi
 
 node -e '
 const fs = require("fs");
