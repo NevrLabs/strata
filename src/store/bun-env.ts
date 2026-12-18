@@ -1,20 +1,20 @@
 /**
- * Spike #46b-2: the Bun runtime bindings behind the `cloudflare:workers`
- * shim (research #51 §8, adapter design item 5). One Project per process:
- * `initBunEnv()` opens `<STRATA_DATA_DIR>/db.sqlite`, applies the migrations
- * once before the listener starts, and assembles the `env` object the store
- * modules read. Strings come from the process environment under the same
- * names the Worker uses.
+ * The Bun runtime bindings behind the `cloudflare:workers` shim (design v0.8
+ * §2.1, §11 B2). One install per process: `initBunEnv()` opens
+ * `<STRATA_DATA_DIR>/db.sqlite`, applies the migrations once before the
+ * listener starts, and assembles the `env` object the store modules read.
+ * Strings come from the process environment under the same names the Worker
+ * uses.
  */
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { openBunDb, type BunDb } from './bun-db';
+import { openBunDb, type BunD1Database, type BunDb } from './bun-db';
 import { createFileStore, type BunFileStore } from './bun-files';
 import { migrate } from './bun-migrate';
 
 export interface BunEnv {
-  DB: BunDb;
+  DB: BunD1Database;
   FILES: BunFileStore;
   OIDC_ISSUER?: string;
   OIDC_CLIENT_ID?: string;
@@ -41,6 +41,7 @@ function readSecret(name: 'APP_ID' | 'APP_PRIVATE_KEY' | 'INSTALLATION_ID'): str
 }
 
 let current: BunEnv | null = null;
+let currentDb: BunDb | null = null;
 
 export function initBunEnv(dataDir: string, migrationsDir = 'migrations'): BunEnv {
   if (!dataDir) throw new Error('STRATA_DATA_DIR is required (the directory holding db.sqlite and files/)');
@@ -55,6 +56,7 @@ export function initBunEnv(dataDir: string, migrationsDir = 'migrations'): BunEn
     db.close();
     throw error;
   }
+  currentDb = db;
   current = {
     DB: db,
     FILES: createFileStore(filesDir),
@@ -74,7 +76,8 @@ export function initBunEnv(dataDir: string, migrationsDir = 'migrations'): BunEn
 }
 
 export function closeBunEnv(): void {
-  current?.DB.close();
+  currentDb?.close();
+  currentDb = null;
   current = null;
 }
 

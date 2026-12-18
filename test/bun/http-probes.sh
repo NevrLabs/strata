@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# B2: HTTP probes for the Bun server (design v0.8 §11): the Worker smoke's
+# assertions (K2, K5, §8 headers, login, manifest-only assets, SIGTERM) plus
+# the _headers rule on /_astro/* (K4), the never-served /_headers, fail-closed
+# read audit (K12), attachments over HTTP (K10/K13) and HEAD parity.
+#
+# Run from the repository root. Environment: BASE (http://127.0.0.1:4599),
+# DATA_DIR (the seeded data directory), OIDC_ISSUER, OIDC_CLIENT_ID, ASSET
+# (a built /_astro/ path).
+set -uo pipefail
+
+BASE=${BASE:?BASE url}
+DATA_DIR=${DATA_DIR:?DATA_DIR}
+ISSUER=${OIDC_ISSUER:?OIDC_ISSUER}
+CLIENT_ID=${OIDC_CLIENT_ID:?OIDC_CLIENT_ID}
+ASSET=${ASSET:?ASSET path}
+HEADERS_FILE=${HEADERS_FILE:-public/_headers}
+
+COOKIE=$(cat "$DATA_DIR/session-cookie.txt")
+PUBLIC_ATTACHMENT=$(cat "$DATA_DIR/attachment-public-id.txt")
+HIDDEN_ATTACHMENT=$(cat "$DATA_DIR/attachment-hidden-id.txt")
+fail=0
+
+result() {
+  local label=$1 rc=$2
+  shift 2
+  echo "B2_RESULT label=$label rc=$rc $*"
+  [ "$rc" = 0 ] || fail=1
+}
+
+hval() { # file header-name
+  tr -d '\r' <"$1" | grep -i "^$2:" | head -1 | sed 's/^[^:]*: *//' || true
+}
+
+audit_count() {
+  DB_FILE="$DATA_DIR/db.sqlite" bun -e '
+    import { openBunDb } from "./src/store/bun-db";
+    const db = openBunDb(process.env.DB_FILE);
+    try {
+      const row = db.raw.prepare("SELECT count(*) AS n FROM audit WHERE action = ?").get("read");
+      console.log(Number(row.n));
+    } finally {
+      db.close();
+    }
+  '
+}
+
+run_sql() { # sql-file
+  DB_FILE="$DATA_DIR/db.sqlite" SQL_FILE="$1" bun -e '
+    import { openBunDb } from "./src/store/bun-db";
+    import { readFileSync } from "node:fs";
+    const db = openBunDb(process.env.DB_FILE);
+    try {
+      db.raw.run(readFileSync(process.env.SQL_FILE, "utf8"));
+    } finally {
+      db.close();
+    }
+  '
+}
+
+# --- GET / : 302 to /docs/, middleware headers (K2, K5, §8) --------------------
+code=$(curl -s -o /dev/null -D /tmp/b2-root.hdr -w '%{http_code}' "$BASE/")
+root_loc=$(hval /tmp/b2-root.hdr location)
+root_cc=$(hval /tmp/b2-root.hdr cache-control | tr '[:upper:]' '[:lower:]')
+root_csp=$(hval /tmp/b2-root.hdr content-security-policy)
+root_ref=$(hval /tmp/b2-root.hdr referrer-policy)
+if [ "$code" = 302 ] && [ "$root_loc" = /docs/ ] && [ "$root_cc" = "private, no-store" ] &&
+  [ -n "$root_csp" ] && [ "$root_ref" = same-origin ]; then
+  result root 0 "status=$code location=$root_loc cache_control='$root_cc' referrer_policy=$root_ref csp_bytes=${#root_csp}"
+else
+  result root 1 "status=$code location=${root_loc:-none} cache_control='${root_cc:-none}' referrer_policy=${root_ref:-none} csp_bytes=${#root_csp}"
+  cat /tmp/b2-root.hdr
+fi
+
+# --- GET /docs/ : 200, the seeded page rendered, same headers -------------------
+code=$(curl -s -o /tmp/b2-docs.html -D /tmp/b2-docs.hdr -w '%{http_code}' "$BASE/docs/")
+docs_cc=$(hval /tmp/b2-docs.hdr cache-control)
+docs_csp=$(hval /tmp/b2-docs.hdr content-security-policy)
+docs_ref=$(hval /tmp/b2-docs.hdr referrer-policy)
+docs_nosniff=$(hval /tmp/b2-docs.hdr x-content-type-options)
+sentence='rendered through Starlight'
+if [ "$code" = 200 ] && grep -q "$sentence" /tmp/b2-docs.html && grep -q 'sl-markdown-content' /tmp/b2-docs.html &&
+  [ "$docs_cc" = "private, no-store" ] && [ "$docs_ref" = same-origin ] && [ "$docs_nosniff" = nosniff ] &&
+  [ -n "$docs_csp" ] && [ "$root_csp" = "$docs_csp" ]; then
+  result docs 0 "status=$code bytes=$(wc -c </tmp/b2-docs.html) cache_control='$docs_cc' csp_equals_root=true referrer_policy=$docs_ref x_content_type_options=$docs_nosniff"
+else
+  result docs 1 "status=$code bytes=$(wc -c </tmp/b2-docs.html) cache_control='${docs_cc:-none}' csp_equals_root=$([ "$root_csp" = "$docs_csp" ] && echo true || echo false) referrer_policy=${docs_ref:-none} x_content_type_options=${docs_nosniff:-none} sentence=$(grep -q "$sentence" /tmp/b2-docs.html && echo yes || echo no)"
+  head -40 /tmp/b2-docs.hdr
+fi
+
+# --- K2: hidden level-2 page and a missing page are byte-identical --------------
+identical() { # label hidden-url missing-url
+  local label=$1 hidden=$2 missing=$3
+  local ch cm
+  ch=$(curl -s -o /tmp/b2-hidden.out -D /tmp/b2-hidden.hdr -w '%{http_code}' "$hidden")
+  cm=$(curl -s -o /tmp/b2-missing.out -D /tmp/b2-missing.hdr -w '%{http_code}' "$missing")
+  tr -d '\r' </tmp/b2-hidden.hdr | grep -vi '^date:' | sort >/tmp/b2-hidden.hdr.n
+  tr -d '\r' </tmp/b2-missing.hdr | grep -vi '^date:' | sort >/tmp/b2-missing.hdr.n
+  local body_same hdr_same
+  body_same=$(cmp -s /tmp/b2-hidden.out /tmp/b2-missing.out && echo true || echo false)
+  hdr_same=$(cmp -s /tmp/b2-hidden.hdr.n /tmp/b2-missing.hdr.n && echo true || echo false)
+  if [ "$ch" = 404 ] && [ "$cm" = 404 ] && [ "$body_same" = true ] && [ "$hdr_same" = true ]; then
+    result "$label" 0 "status=$ch body_bytes=$(wc -c </tmp/b2-hidden.out) body_identical=$body_same headers_identical=$hdr_same"
+  else
+    result "$label" 1 "hidden_status=$ch missing_status=$cm body_identical=$body_same headers_identical=$hdr_same"
+    diff /tmp/b2-hidden.hdr.n /tmp/b2-missing.hdr.n | head -10
+    diff /tmp/b2-hidden.out /tmp/b2-missing.out | head -5
+  fi
+}
+
+identical k2-page-hidden-vs-missing "$BASE/docs/internal" "$BASE/docs/nothing-here"
+identical k2-api-hidden-vs-missing "$BASE/_strata/api/pages/internal" "$BASE/_strata/api/pages/nothing-here"
+
+# --- HEAD hidden-vs-missing on the HTML page (shape of smoke.sh:93-99) ----------
+head_page() { curl -sI "$1" | tr -d '\r' | grep -vi '^date:' | sort; }
+hidden_head=$(head_page "$BASE/docs/internal")
+missing_head=$(head_page "$BASE/docs/nothing-here")
+head_body=$(curl -s -I -o /dev/null -w '%{size_download}' "$BASE/docs/internal")
+if [ -n "$hidden_head" ] && [ "$hidden_head" = "$missing_head" ] &&
+  echo "$hidden_head" | grep -q '^HTTP/' && [ "$head_body" = 0 ]; then
+  result head-page-hidden-vs-missing 0 "headers_identical=true body_bytes=$head_body"
+else
+  result head-page-hidden-vs-missing 1 "body_bytes=$head_body"
+  diff <(echo "$hidden_head") <(echo "$missing_head") | head -10
+fi
+
+# --- HEAD /_astro/<asset>: 200, no body, immutable; GET equals dist/client -----
+head_code=$(curl -s -I -o /tmp/b2-asset.hdr -w '%{http_code}' "$BASE$ASSET")
+head_body=$(curl -s -I -o /dev/null -w '%{size_download}' "$BASE$ASSET")
+head_cc=$(hval /tmp/b2-asset.hdr cache-control)
+head_ct=$(hval /tmp/b2-asset.hdr content-type)
+if [ "$head_code" = 200 ] && [ "$head_body" = 0 ] && [ "$head_cc" = "public, max-age=31536000, immutable" ] && [ -n "$head_ct" ]; then
+  result asset-head 0 "status=$head_code body_bytes=$head_body cache_control='$head_cc' content_type=$head_ct asset=$ASSET"
+else
+  result asset-head 1 "status=$head_code body_bytes=$head_body cache_control='${head_cc:-none}' content_type=${head_ct:-none} asset=$ASSET"
+  cat /tmp/b2-asset.hdr
+fi
+get_code=$(curl -s -o /tmp/b2-asset.get -w '%{http_code}' "$BASE$ASSET")
+if [ "$get_code" = 200 ] && cmp -s /tmp/b2-asset.get "dist/client$ASSET"; then
+  result asset-get 0 "status=$get_code bytes=$(wc -c </tmp/b2-asset.get) equals_dist_client=true"
+else
+  result asset-get 1 "status=$get_code bytes=$(wc -c </tmp/b2-asset.get) equals_dist_client=$(cmp -s /tmp/b2-asset.get "dist/client$ASSET" && echo true || echo false)"
+fi
+
+# --- K4: _headers rules reach /_astro/*, and _headers itself is never served ---
+expected_csp=$(grep -i '^[[:space:]]*content-security-policy:' "$HEADERS_FILE" | head -1 | sed 's/^[^:]*: *//' | tr -d '\r')
+expected_nosniff=$(grep -i '^[[:space:]]*x-content-type-options:' "$HEADERS_FILE" | head -1 | sed 's/^[^:]*: *//' | tr -d '\r')
+expected_ref=$(grep -i '^[[:space:]]*referrer-policy:' "$HEADERS_FILE" | head -1 | sed 's/^[^:]*: *//' | tr -d '\r')
+asset_csp=$(hval /tmp/b2-asset.hdr content-security-policy)
+asset_nosniff=$(hval /tmp/b2-asset.hdr x-content-type-options)
+asset_ref=$(hval /tmp/b2-asset.hdr referrer-policy)
+if [ -n "$expected_csp" ] && [ "$asset_csp" = "$expected_csp" ] &&
+  [ "$asset_nosniff" = "$expected_nosniff" ] && [ "$asset_ref" = "$expected_ref" ]; then
+  result k4-asset-headers 0 "csp_bytes=${#asset_csp} x_content_type_options=$asset_nosniff referrer_policy=$asset_ref equals_public_headers=true"
+else
+  result k4-asset-headers 1 "csp=$([ "$asset_csp" = "$expected_csp" ] && echo ok || echo missing) x_content_type_options=${asset_nosniff:-none} referrer_policy=${asset_ref:-none} expected_nosniff=${expected_nosniff:-none} expected_referrer=${expected_ref:-none}"
+  cat /tmp/b2-asset.hdr
+fi
+
+headers_code=$(curl -s -o /tmp/b2-headers.out -w '%{http_code}' "$BASE/_headers")
+if [ "$headers_code" = 404 ] && grep -q 'This page could not be found' /tmp/b2-headers.out &&
+  ! grep -q '/_astro/\*' /tmp/b2-headers.out; then
+  result k21-headers-not-served 0 "status=$headers_code bytes=$(wc -c </tmp/b2-headers.out) served_as_asset=false"
+else
+  result k21-headers-not-served 1 "status=$headers_code bytes=$(wc -c </tmp/b2-headers.out)"
+  head -c 160 /tmp/b2-headers.out
+fi
+
+# --- GET /_strata/login : 302 to the configured issuer, PKCE + tx cookie --------
+code=$(curl -s -o /dev/null -D /tmp/b2-login.hdr -w '%{http_code}' "$BASE/_strata/login")
+login_loc=$(hval /tmp/b2-login.hdr location)
+login_cookie=$(hval /tmp/b2-login.hdr set-cookie)
+case "$login_loc" in
+  "$ISSUER"*) prefix_ok=yes ;;
+  *) prefix_ok=no ;;
+esac
+if [ "$code" = 302 ] && [ "$prefix_ok" = yes ] && printf '%s' "$login_loc" | grep -q "client_id=$CLIENT_ID" &&
+  printf '%s' "$login_loc" | grep -q 'code_challenge_method=S256' &&
+  printf '%s' "$login_loc" | grep -q 'redirect_uri=' && printf '%s' "$login_cookie" | grep -q '__Host-strata-tx='; then
+  result login 0 "status=$code location_prefix_ok=$prefix_ok issuer_prefix_ok=$prefix_ok location_bytes=${#login_loc} tx_cookie=true"
+else
+  result login 1 "status=$code location='${login_loc:0:120}' issuer_prefix_ok=$prefix_ok tx_cookie=$(printf '%s' "$login_cookie" | grep -q '__Host-strata-tx=' && echo true || echo false)"
+  cat /tmp/b2-login.hdr
+fi
+
+# --- A file on disk that is not in the asset manifest reaches app.render --------
+code=$(curl -s -o /tmp/b2-nonmanifest.out -w '%{http_code}' "$BASE/not-in-manifest.txt")
+if [ "$code" = 404 ] && grep -q 'This page could not be found' /tmp/b2-nonmanifest.out &&
+  ! grep -q 'b2-not-an-asset' /tmp/b2-nonmanifest.out; then
+  result non-manifest 0 "status=$code rendered_by=app_render file_bytes_served=false body_bytes=$(wc -c </tmp/b2-nonmanifest.out)"
+else
+  result non-manifest 1 "status=$code body='$(head -c 120 /tmp/b2-nonmanifest.out)'"
+fi
+
+# --- K12: the read audit row is visible immediately after the response ----------
+before=$(audit_count)
+code=$(curl -s -o /tmp/b2-secret.html -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
+after=$(audit_count)
+delta=$((after - before))
+if [ "$code" = 200 ] && grep -q 'Level 4 body' /tmp/b2-secret.html && [ "$delta" = 1 ]; then
+  result k12-read-audit-row 0 "status=$code audit_delta=$delta (row visible immediately after the response)"
+else
+  result k12-read-audit-row 1 "status=$code audit_before=$before audit_after=$after delta=$delta"
+fi
+
+# --- K12: a failing audit trigger refuses the top-level read (inline await) -----
+before_fail=$(audit_count)
+cat >/tmp/b2-fail-audit.sql <<'SQL'
+CREATE TRIGGER b2_fail_audit BEFORE INSERT ON audit
+BEGIN
+  SELECT RAISE(ABORT, 'b2 audit failure');
+END;
+SQL
+run_sql /tmp/b2-fail-audit.sql
+fail_code=$(curl -s -o /tmp/b2-auditfail.out -D /tmp/b2-auditfail.hdr -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
+fail_cc=$(hval /tmp/b2-auditfail.hdr cache-control)
+printf 'DROP TRIGGER b2_fail_audit;\n' >/tmp/b2-drop-audit.sql
+run_sql /tmp/b2-drop-audit.sql
+after_drop=$(audit_count)
+recover_code=$(curl -s -o /tmp/b2-recover.html -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret")
+after_recover=$(audit_count)
+refused_body=no
+grep -q 'This page could not be found' /tmp/b2-auditfail.out && refused_body=yes
+leaked=no
+grep -q 'Level 4 body' /tmp/b2-auditfail.out && leaked=yes
+if [ "$fail_code" = 404 ] && [ "$refused_body" = yes ] && [ "$leaked" = no ] &&
+  [ "$after_drop" = "$before_fail" ] && [ "$recover_code" = 200 ] &&
+  grep -q 'Level 4 body' /tmp/b2-recover.html && [ "$after_recover" = "$((after_drop + 1))" ]; then
+  result k12-audit-fails-closed 0 "audit_insert_failure_status=$fail_code (404, the one 404 renderer; cache_control='$fail_cc') refused_body=$refused_body leaked=$leaked recovered_status=$recover_code rows_before=$before_fail rows_after=$after_recover"
+else
+  result k12-audit-fails-closed 1 "audit_insert_failure_status=$fail_code body_404=$refused_body leaked=$leaked rows_before_fail=$before_fail rows_after_fail=$after_drop recovered_status=$recover_code rows_after_recover=$after_recover"
+  head -c 200 /tmp/b2-auditfail.out
+fi
+
+# --- cleared reader sees the level-2 page --------------------------------------
+hidden_with_cookie=$(curl -s -o /tmp/b2-internal.html -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/internal")
+if [ "$hidden_with_cookie" = 200 ] && grep -q 'Hidden at level 2' /tmp/b2-internal.html; then
+  result cleared-reader-level2 0 "status=$hidden_with_cookie body_has_level2_page=true"
+else
+  result cleared-reader-level2 1 "status=$hidden_with_cookie"
+fi
+
+# --- K10/K13: attachments over HTTP --------------------------------------------
+expected_bytes=$(wc -c <"$DATA_DIR/attachment-body.txt" | tr -d ' ')
+file_code=$(curl -s -D /tmp/b2-file.hdr -o /tmp/b2-file.body -w '%{http_code}' "$BASE/_strata/files/$PUBLIC_ATTACHMENT")
+file_ct=$(hval /tmp/b2-file.hdr content-type)
+file_cd=$(hval /tmp/b2-file.hdr content-disposition)
+file_csp=$(hval /tmp/b2-file.hdr content-security-policy)
+file_nosniff=$(hval /tmp/b2-file.hdr x-content-type-options)
+file_cc=$(hval /tmp/b2-file.hdr cache-control)
+inline_ok=no
+case "$file_cd" in inline\;*) inline_ok=yes ;; esac
+if [ "$file_code" = 200 ] && [ "$file_ct" = image/png ] && [ "$inline_ok" = yes ] &&
+  [ "$file_csp" = "sandbox; default-src 'none'" ] && [ "$file_nosniff" = nosniff ] &&
+  [ "$file_cc" = "private, no-store" ] && cmp -s /tmp/b2-file.body "$DATA_DIR/attachment-body.txt"; then
+  result k10-file-get 0 "status=$file_code content_type=$file_ct disposition='$file_cd' csp='$file_csp' nosniff=$file_nosniff bytes=$(wc -c </tmp/b2-file.body)"
+else
+  result k10-file-get 1 "status=$file_code content_type=${file_ct:-none} disposition='${file_cd:-none}' csp='${file_csp:-none}' nosniff=${file_nosniff:-none} body_matches=$(cmp -s /tmp/b2-file.body "$DATA_DIR/attachment-body.txt" && echo yes || echo no)"
+  cat /tmp/b2-file.hdr
+fi
+
+file_head_code=$(curl -s -I -o /tmp/b2-file-head.hdr -w '%{http_code}' "$BASE/_strata/files/$PUBLIC_ATTACHMENT")
+file_head_size=$(curl -s -I -o /dev/null -w '%{size_download}' "$BASE/_strata/files/$PUBLIC_ATTACHMENT")
+file_head_ct=$(hval /tmp/b2-file-head.hdr content-type)
+file_head_len=$(hval /tmp/b2-file-head.hdr content-length)
+file_head_cd=$(hval /tmp/b2-file-head.hdr content-disposition)
+file_head_inline=no
+case "$file_head_cd" in inline\;*) file_head_inline=yes ;; esac
+if [ "$file_head_code" = 200 ] && [ "$file_head_size" = 0 ] && [ "$file_head_ct" = image/png ] &&
+  [ "$file_head_len" = "$expected_bytes" ] && [ "$file_head_inline" = yes ]; then
+  result k10-file-head 0 "status=$file_head_code body_bytes=$file_head_size content_type=$file_head_ct content_length=$file_head_len disposition_inline=$file_head_inline"
+else
+  result k10-file-head 1 "status=$file_head_code body_bytes=$file_head_size content_type=${file_head_ct:-none} content_length=${file_head_len:-none} expected_length=$expected_bytes disposition_inline=$file_head_inline"
+  cat /tmp/b2-file-head.hdr
+fi
+
+identical k13-file-hidden-vs-missing "$BASE/_strata/files/$HIDDEN_ATTACHMENT" "$BASE/_strata/files/999999"
+
+exit $fail

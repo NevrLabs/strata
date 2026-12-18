@@ -22,6 +22,14 @@ seed_db() {
 }
 seed_db || exit 1
 
+# Preview reads local bindings from `.dev.vars` (wrangler's convention). A
+# throwaway constant, not a credential: it only lets authConfig() sign in the
+# session created for the fail-closed read-audit probe below.
+cat > .dev.vars <<'EOF'
+# scripts/smoke.sh only: a throwaway constant, not a credential
+SESSION_SECRET=smoke-session-secret-0123456789abcdef
+EOF
+
 pnpm exec astro preview --port "$PORT" > preview.log 2>&1 &
 SERVER=$!
 trap 'kill "$SERVER" 2>/dev/null' EXIT
@@ -273,6 +281,70 @@ else
   cat html.hdr
 fi
 
+# --- K12 (O13): the Worker refuses a read whose audit row cannot be written ----
+# Only a cleared session can see the level-4 `/secret` fixture; the row stores
+# only the sha256 of a fixed 43-char token. `audit` rows are counted through
+# wrangler against the same local D1 the preview serves.
+smoke_token='smoke-reader-token-0123456789abcdefghijklmn'
+smoke_hash=$(printf '%s' "$smoke_token" | sha256sum | cut -d' ' -f1)
+smoke_expires=$(($(date +%s) + 3600))
+if pnpm exec wrangler d1 execute strata-wiki --local --yes \
+  --command "INSERT INTO sessions (id_hash, sub, clearance, perms_json, access_exp, expires_at) VALUES ('$smoke_hash', 'smoke-reader', 4, '[]', $smoke_expires, $smoke_expires)" > session.log 2>&1; then
+  ok "seeded a level-4 session for the fail-closed read-audit probe"
+else
+  bad "could not seed the cleared session"
+  tail -10 session.log
+fi
+
+audit_count() {
+  pnpm exec wrangler d1 execute strata-wiki --local --yes --json \
+    --command 'SELECT count(*) AS n FROM audit' > audit-count.log 2>&1 || {
+    echo -1
+    return
+  }
+  node -e '
+const fs = require("fs");
+const raw = fs.readFileSync("audit-count.log", "utf8");
+const match = raw.match(/\[[\s\S]*\]/);
+if (!match) { console.error(raw); process.exit(1); }
+const data = JSON.parse(match[0]);
+process.stdout.write(String(data[0].results[0].n));
+'
+}
+
+audit_before=$(audit_count)
+if pnpm exec wrangler d1 execute strata-wiki --local --yes \
+  --command "CREATE TRIGGER smoke_fail_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'smoke audit failure'); END;" > trigger.log 2>&1; then
+  :
+else
+  bad "could not create the failing audit trigger"
+  tail -10 trigger.log
+fi
+fail_code=$(curl -s -o audit-refused.html -D audit-refused.hdr -H "Cookie: __Host-strata=$smoke_token" -w '%{http_code}' "$BASE/docs/secret")
+fail_cache=$(tr -d '\r' < audit-refused.hdr | grep -i '^cache-control:' | sed 's/^[^:]*: *//' | tr '[:upper:]' '[:lower:]')
+if pnpm exec wrangler d1 execute strata-wiki --local --yes \
+  --command "DROP TRIGGER smoke_fail_audit;" > trigger.log 2>&1; then
+  :
+else
+  bad "could not drop the failing audit trigger"
+  tail -10 trigger.log
+fi
+# The refused read wrote no row; the same read after the drop writes exactly one.
+audit_mid=$(audit_count)
+recover_code=$(curl -s -o audit-recovered.html -H "Cookie: __Host-strata=$smoke_token" -w '%{http_code}' "$BASE/docs/secret")
+audit_after=$(audit_count)
+if [ "$fail_code" = 404 ] && grep -q 'Secret needle body' audit-recovered.html &&
+  grep -q 'This page could not be found' audit-refused.html &&
+  ! grep -q 'Secret needle body' audit-refused.html &&
+  [ "$fail_cache" = "private, no-store" ] && [ "$recover_code" = 200 ] &&
+  [ "$audit_mid" = "$audit_before" ] && [ "$audit_after" = "$((audit_mid + 1))" ]; then
+  ok "a failing audit trigger refuses the level-4 read (404, no page); dropped, it serves 200 with one audit row"
+else
+  bad "failing audit: status=$fail_code cache='${fail_cache:-none}' body_404=$(grep -q 'This page could not be found' audit-refused.html && echo yes || echo no) leaked=$(grep -q 'Secret needle body' audit-refused.html && echo yes || echo no) recovered=$recover_code audit_before=$audit_before audit_mid=$audit_mid audit_after=$audit_after"
+  head -20 audit-refused.hdr
+  tail -20 preview.log
+fi
+
 # --- K15: the operator route, with the secret unset -----------------------------
 # The preview runs without OPERATOR_TOKEN, which is exactly K15's "unset" case:
 # the route must be indistinguishable from a missing one, and write nothing.
@@ -352,9 +424,21 @@ else
   bad "HTML is not private, no-store"
 fi
 
-# --- P2 wiring: sign-in routes exist (503 without OIDC secrets, never 404) ----
-code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/_strata/login")
-[ "$code" != 404 ] && ok "/_strata/login is routed ($code)" || bad "/_strata/login is not routed"
+# --- P2 wiring: sign-in routes exist and reach the issuer (never 404) ----------
+# The preview reads wrangler.jsonc's vars and `.dev.vars`; with SESSION_SECRET
+# set, authConfig() is non-null and the login route starts PKCE discovery.
+issuer=$(grep -o '"OIDC_ISSUER"[[:space:]]*:[[:space:]]*"[^"]*"' wrangler.jsonc | sed 's/.*"\([^"]*\)"$/\1/')
+login_code=$(curl -s -o /dev/null -D login.hdr -w '%{http_code}' "$BASE/_strata/login")
+login_location=$(tr -d '\r' < login.hdr | grep -i '^location:' | sed 's/^[^:]*: *//')
+case "$login_location" in
+  "$issuer"/*) login_issuer=yes ;;
+  *) login_issuer=no ;;
+esac
+if [ "$login_code" = 302 ] && [ "$login_issuer" = yes ]; then
+  ok "/_strata/login is routed (302 toward $issuer)"
+else
+  bad "/_strata/login answered $login_code with Location '${login_location:-none}', expected 302 toward $issuer"
+fi
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/_strata/logout")
 [ "$code" = 403 ] && ok "/_strata/logout refuses a cross-origin POST (K8)" || bad "/_strata/logout answered $code"
 # A same-origin sign-out hands off by meta refresh, not a 302 that the page's

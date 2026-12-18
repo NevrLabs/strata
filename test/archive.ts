@@ -26,3 +26,15 @@ export async function setRevisionLevel(path: string, level: number): Promise<voi
     .bind(level, path)
     .run();
 }
+
+/**
+ * K12: make every audit INSERT abort, so a test can prove a read is refused
+ * when its audit row cannot be written (`auditTopRead` awaits inline).
+ */
+export async function failAuditInserts(failing: boolean): Promise<void> {
+  await env.DB.prepare(
+    failing
+      ? `CREATE TRIGGER test_fail_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'test audit failure'); END;`
+      : `DROP TRIGGER IF EXISTS test_fail_audit`,
+  ).run();
+}

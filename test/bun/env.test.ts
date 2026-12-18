@@ -1,0 +1,220 @@
+/**
+ * B2 (#66): the Bun activation boundaries on the storage tree and the runtime
+ * binding. A private site tree opens and migrates; unsafe roots, links and
+ * members are refused with the path and the reason, and the published `DB`
+ * exposes only `prepare` and `batch`.
+ */
+import { describe, expect, it } from 'bun:test';
+import {
+  chmodSync,
+  chownSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { closeBunEnv, env, initBunEnv } from '../../src/store/bun-env';
+
+const temp = (): string => mkdtempSync(join(tmpdir(), 'strata-b2-env-'));
+
+function refusal(path: string): string {
+  try {
+    initBunEnv(path);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  throw new Error(`expected initBunEnv to refuse ${path}`);
+}
+
+describe('Bun env activation boundaries (#66)', () => {
+  it('opens a private tree 0700/0600, migrates, and publishes only prepare and batch', async () => {
+    const dir = temp();
+    try {
+      const bindings = initBunEnv(dir);
+      expect('raw' in bindings.DB).toBe(false);
+      expect('close' in bindings.DB).toBe(false);
+      const { DB } = env;
+      expect('raw' in DB).toBe(false);
+      expect('close' in DB).toBe(false);
+      const { prepare, batch } = bindings.DB;
+      expect(typeof prepare).toBe('function');
+      expect(typeof batch).toBe('function');
+      const row = await prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
+      expect(row?.n).toBe(8);
+      expect(lstatSync(join(dir, 'db.sqlite')).mode & 0o777).toBe(0o600);
+      const files = lstatSync(join(dir, 'files'));
+      expect(files.mode & 0o777).toBe(0o700);
+      expect(files.uid).toBe(process.getuid());
+    } finally {
+      closeBunEnv();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a missing, non-directory or symlinked data directory and opens nothing', () => {
+    const parent = temp();
+    try {
+      const missing = join(parent, 'absent');
+      const missingMessage = refusal(missing);
+      expect(missingMessage).toContain(missing);
+      expect(missingMessage).toContain('does not exist');
+
+      const file = join(parent, 'data-file');
+      writeFileSync(file, 'not a directory', { mode: 0o600 });
+      const fileMessage = refusal(file);
+      expect(fileMessage).toContain(file);
+      expect(fileMessage).toContain('not a directory');
+      expect(readFileSync(file, 'utf8')).toBe('not a directory');
+
+      const real = join(parent, 'real');
+      mkdirSync(real, { mode: 0o700 });
+      const link = join(parent, 'link');
+      symlinkSync(real, link);
+      const linkMessage = refusal(link);
+      expect(linkMessage).toContain(link);
+      expect(linkMessage).toContain('symlink');
+      expect(existsSync(join(real, 'db.sqlite'))).toBe(false);
+      expect(existsSync(join(real, 'files'))).toBe(false);
+    } finally {
+      closeBunEnv();
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a data directory with group or other permission bits', () => {
+    for (const mode of [0o750, 0o704]) {
+      const dir = temp();
+      try {
+        chmodSync(dir, mode);
+        const message = refusal(dir);
+        expect(message).toContain(dir);
+        expect(message).toContain('group/other permissions');
+        expect(existsSync(join(dir, 'db.sqlite'))).toBe(false);
+        expect(existsSync(join(dir, 'files'))).toBe(false);
+      } finally {
+        closeBunEnv();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('refuses an unsafe files directory: a symlink or group-readable one', () => {
+    const dir = temp();
+    const target = temp();
+    try {
+      symlinkSync(target, join(dir, 'files'));
+      const message = refusal(dir);
+      expect(message).toContain(join(dir, 'files'));
+      expect(message).toContain('symlink');
+      expect(existsSync(join(dir, 'db.sqlite'))).toBe(false);
+      expect(existsSync(join(target, 'db.sqlite'))).toBe(false);
+    } finally {
+      closeBunEnv();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(target, { recursive: true, force: true });
+    }
+
+    const privateDir = temp();
+    try {
+      const files = join(privateDir, 'files');
+      mkdirSync(files, { mode: 0o750 });
+      chmodSync(files, 0o750);
+      const message = refusal(privateDir);
+      expect(message).toContain(files);
+      expect(message).toContain('group/other permissions');
+      expect(existsSync(join(privateDir, 'db.sqlite'))).toBe(false);
+    } finally {
+      closeBunEnv();
+      rmSync(privateDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses an unsafe db.sqlite: a symlink, a directory or a group-readable file', () => {
+    const linked = temp();
+    try {
+      const target = join(linked, 'target.sqlite');
+      writeFileSync(target, '', { mode: 0o600 });
+      symlinkSync(target, join(linked, 'db.sqlite'));
+      const message = refusal(linked);
+      expect(message).toContain(join(linked, 'db.sqlite'));
+      expect(message).toContain('symlink');
+      // Validation happens before anything is created.
+      expect(existsSync(join(linked, 'files'))).toBe(false);
+    } finally {
+      closeBunEnv();
+      rmSync(linked, { recursive: true, force: true });
+    }
+
+    const directory = temp();
+    try {
+      mkdirSync(join(directory, 'db.sqlite'), { mode: 0o700 });
+      const message = refusal(directory);
+      expect(message).toContain(join(directory, 'db.sqlite'));
+      expect(message).toContain('not a regular file');
+    } finally {
+      closeBunEnv();
+      rmSync(directory, { recursive: true, force: true });
+    }
+
+    const readable = temp();
+    try {
+      const file = join(readable, 'db.sqlite');
+      writeFileSync(file, 'stub', { mode: 0o640 });
+      chmodSync(file, 0o640);
+      const message = refusal(readable);
+      expect(message).toContain(file);
+      expect(message).toContain('group/other permissions');
+      expect(readFileSync(file, 'utf8')).toBe('stub');
+    } finally {
+      closeBunEnv();
+      rmSync(readable, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a tree owned by another uid when the runner allows one', () => {
+    if (process.getuid() !== 0) return;
+    const otherUid = 65534;
+    const dir = temp();
+    try {
+      chownSync(dir, otherUid, otherUid);
+      const message = refusal(dir);
+      expect(message).toContain(dir);
+      expect(message).toContain('owned by uid');
+      expect(existsSync(join(dir, 'db.sqlite'))).toBe(false);
+    } finally {
+      closeBunEnv();
+      try {
+        chownSync(dir, process.getuid(), process.getuid());
+      } catch {
+        // The parent /tmp lets root remove it regardless.
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    const dbDir = temp();
+    try {
+      mkdirSync(join(dbDir, 'files'), { mode: 0o700 });
+      const file = join(dbDir, 'db.sqlite');
+      writeFileSync(file, '', { mode: 0o600 });
+      chownSync(file, otherUid, otherUid);
+      const message = refusal(dbDir);
+      expect(message).toContain(file);
+      expect(message).toContain('owned by uid');
+    } finally {
+      closeBunEnv();
+      try {
+        chownSync(join(dbDir, 'db.sqlite'), process.getuid(), process.getuid());
+      } catch {
+        // Already removed or not owned.
+      }
+      rmSync(dbDir, { recursive: true, force: true });
+    }
+  });
+});

@@ -16,7 +16,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // §2: the one Reader per request; anonymous when sign-in is not configured.
   // K1: routes get the capability, never the env (which holds the secrets).
   context.locals.refreshNow = () => refreshNow(context.request, env);
-  context.locals.reader = await resolveReader(context.request, env, context.locals.cfContext as ExecutionContext);
+  context.locals.reader = await resolveReader(context.request, env);
 
   // G1: never serve pages the install's ladder can no longer classify.
   const response = (await levelsReady())
