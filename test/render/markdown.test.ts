@@ -230,4 +230,19 @@ describe('one title: a leading body h1 equal to the page title (Handbook)', () =
     expect(html).not.toContain('<img');
     expect(html.match(/<span id="([^"]*)"><\/span>/)?.[1]).toMatch(/^[\p{L}\p{N}_-]+$/u);
   });
+
+  it('never treats a heading that carries an image as the duplicate: the image is content the title cannot repeat', () => {
+    const { html, headings } = renderTitled('# ![Welcome](/logo.png)\n\nText', 'Welcome');
+
+    expect(html).toContain('<h1');
+    expect(html).toContain('<img src="/logo.png"');
+    expect(headings.map((heading) => heading.depth)).toEqual([1]);
+  });
+
+  it('keeps a heading whose image sits beside the title text', () => {
+    const { html } = renderTitled('# ![Logo](/logo.png) Welcome\n\nText', 'Welcome');
+
+    expect(html).toContain('<h1');
+    expect(html).toContain('<img src="/logo.png"');
+  });
 });
