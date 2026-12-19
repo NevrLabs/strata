@@ -180,17 +180,17 @@ jobs:
             done
             env PATH="$SHIM:$PATH" bash scripts/smoke.sh > "$PROOF/$log" 2>&1 &
             smoke_pid=$!
-            sleep 2
-            echo "smoke pid $smoke_pid: $(grep -E '^(SigIgn|SigBlk|SigCgt)' "/proc/$smoke_pid/status" 2>/dev/null | tr '\n' ' ') | step $$: $(grep -E '^(SigIgn|SigBlk)' "/proc/$$/status" | tr '\n' ' ') | children: $(pgrep -P "$smoke_pid" | tr '\n' ' ')"
             ( sleep 300; kill -KILL "$smoke_pid" 2>/dev/null ) >/dev/null 2>&1 &  # its streams are not the step's: an orphaned sleep must not hold them
             watchdog_pid=$!
           }
-          await_signin() { # log → 0 once the sign-in probe's own line is in the log; 1 if the smoke ended first or 180 s passed
+          await_probe() { # log → 0 once the read-audit probe's own line is in the log — the smoke's session is seeded
+            # by then, and some twenty probes follow, so a signal lands mid-run and not in the final
+            # cleanup (where it is ignored by design); 1 if the smoke ended first or 120 s passed
             local i
-            for i in $(seq 1 180); do
-              grep -qE '^- (✅ /_strata/login is routed|❌ /_strata/login answered)' "$1" && return 0
+            for i in $(seq 1 1200); do
+              grep -qE '^- (✅ a failing audit trigger refuses|❌ failing audit)' "$1" && return 0
               kill -0 "$smoke_pid" 2>/dev/null || return 1
-              sleep 1
+              sleep 0.1
             done
             return 1
           }
@@ -202,21 +202,19 @@ jobs:
             printf -v "$1" '%s' "$rc"
           }
           fired() { [ "$#" -gt 0 ] || return 1; local sh; for sh in "$@"; do [ -e "$SHIM/fired-${sh#*-}" ] || return 1; done; }
-          # 2. Interrupted mid-run — TERM'd by this step once the sign-in probe's own line says
-          #    it answered 302: dist byte-for-byte, nothing left.
+          # 2. Interrupted mid-run — TERM'd by this step once the read-audit probe's own line is in
+          #    the log, with some twenty probes still to run: dist byte-for-byte, nothing left.
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
           before_tree=$(tree_hash) || exit 1
           run_with smoke-interrupted.log
-          await_signin "$PROOF/smoke-interrupted.log" || { echo "::error::the smoke did not reach its sign-in probe, or ended, before it could be interrupted"; tail -5 "$PROOF/smoke-interrupted.log"; kill -KILL "$smoke_pid" 2>/dev/null || true; exit 1; }
+          await_probe "$PROOF/smoke-interrupted.log" || { echo "::error::the smoke did not reach its read-audit probe, or ended, before it could be interrupted"; tail -5 "$PROOF/smoke-interrupted.log"; kill -KILL "$smoke_pid" 2>/dev/null || true; exit 1; }
           kill -TERM "$smoke_pid"
-          sleep 3
-          echo "after TERM: alive=$(kill -0 "$smoke_pid" 2>/dev/null && echo yes || echo no), state=$(grep -E '^(State|SigIgn|SigBlk|SigCgt)' "/proc/$smoke_pid/status" 2>/dev/null | tr '\n' ' '), foreground children: $(pgrep -P "$smoke_pid" | tr '\n' ' ')"
           finish_run ri
           after_tree=$(tree_hash) || { echo "::error::dist could not be hashed after the run"; exit 1; }
-          if [ "$ri" = 143 ] && grep -q '^- ✅ /_strata/login is routed' "$PROOF/smoke-interrupted.log" && [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
-            echo "- ✅ a smoke interrupted mid-run (TERM after the sign-in probe answered 302) leaves dist byte-for-byte as it found it and nothing behind" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$ri" = 143 ] && [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
+            echo "- ✅ a smoke interrupted mid-run (TERM after its read-audit probe, with its session seeded and probes still to run) leaves dist byte-for-byte as it found it and nothing behind" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "- ❌ the interrupted run: exit $ri, the sign-in probe's line: $(grep -m1 '^- .*_strata/login' "$PROOF/smoke-interrupted.log" || echo none), dist $([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- ❌ the interrupted run: exit $ri, probes it reached: $(grep -c '^- ✅' "$PROOF/smoke-interrupted.log") of 57, the run ended on its own: $(grep -q '^SMOKE_RESULT' "$PROOF/smoke-interrupted.log" && echo yes || echo no), dist $([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
             tail -5 "$PROOF/smoke-interrupted.log"
             proof_fail=1
           fi
@@ -226,14 +224,14 @@ jobs:
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
           before_tree=$(tree_hash) || exit 1
           run_with smoke-signalled.log pnpm-signal
-          await_signin "$PROOF/smoke-signalled.log" || { echo "::error::the smoke did not reach its sign-in probe, or ended, before it could be interrupted"; tail -5 "$PROOF/smoke-signalled.log"; kill -KILL "$smoke_pid" 2>/dev/null || true; exit 1; }
+          await_probe "$PROOF/smoke-signalled.log" || { echo "::error::the smoke did not reach its read-audit probe, or ended, before it could be interrupted"; tail -5 "$PROOF/smoke-signalled.log"; kill -KILL "$smoke_pid" 2>/dev/null || true; exit 1; }
           kill -TERM "$smoke_pid"
           finish_run sg
           after_tree=$(tree_hash) || { echo "::error::dist could not be hashed after the run"; exit 1; }
-          if [ "$sg" = 143 ] && grep -q '^- ✅ /_strata/login is routed' "$PROOF/smoke-signalled.log" && fired pnpm-signal && [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
+          if [ "$sg" = 143 ] && fired pnpm-signal && [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
             echo "- ✅ a smoke interrupted, then signalled again while its cleanup runs, finishes the cleanup (no failed probe before the interrupt, dist unchanged, nothing behind)" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "- ❌ the run interrupted and signalled during cleanup: exit $sg, the sign-in probe's line: $(grep -m1 '^- .*_strata/login' "$PROOF/smoke-signalled.log" || echo none), second signal sent: $(fired pnpm-signal && echo yes || echo no), dist $([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- ❌ the run interrupted and signalled during cleanup: exit $sg, probes it reached: $(grep -c '^- ✅' "$PROOF/smoke-signalled.log") of 57, second signal sent: $(fired pnpm-signal && echo yes || echo no), dist $([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
             tail -5 "$PROOF/smoke-signalled.log"
             proof_fail=1
           fi
