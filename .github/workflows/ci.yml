@@ -1387,6 +1387,7 @@ jobs:
         run: |
           set -euo pipefail
           . /tmp/nonode.env; no_node
+          echo "node after strip: no-node"
           echo "=== all results ==="
           cat /tmp/b3-results.txt 2>/dev/null || echo "no results"
           echo "=== probe lines ==="
