@@ -41,7 +41,7 @@ export default [
   {
     // ESLint cannot parse `.astro`; `scripts/guards.mjs` scans those script blocks
     // for the same K1 patterns.
-    files: [`src/**/*.${EXT}`, `scripts/**/*.${EXT}`, `*.${EXT}`, `test/**/*.${EXT}`],
+    files: [`src/**/*.${EXT}`, `cli/**/*.${EXT}`, `scripts/**/*.${EXT}`, `*.${EXT}`, `test/**/*.${EXT}`],
     rules: {
       'no-restricted-syntax': ['error', ...D1_SYNTAX],
       'no-restricted-imports': ['error', STORE_IMPORTS],

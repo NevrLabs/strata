@@ -3,7 +3,7 @@
   // against the shapes in `src/bun/types.d.ts` (no `@types/bun`). The root
   // tsconfig excludes these files, so nothing is checked twice.
   "extends": "astro/tsconfigs/strict",
-  "include": ["src/store/bun-*.ts", "src/bun/**/*", "test/bun/**/*", "src/virtual.d.ts"],
+  "include": ["src/store/bun-*.ts", "src/bun/**/*", "cli/**/*", "test/bun/**/*", "src/virtual.d.ts"],
   "compilerOptions": {
     "skipLibCheck": true
   }
