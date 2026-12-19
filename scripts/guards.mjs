@@ -216,9 +216,9 @@ for (const fixture of fixtures) {
 
 /* 4. K1 belt and braces: no `bun:sqlite` import outside the allowlist, and no
  * D1 call outside the store. The Bun scan reads the same script roots as lint. */
-const SCRIPT_ROOTS = ['src', 'test', 'scripts'];
+const SCRIPT_ROOTS = ['src', 'cli', 'test', 'scripts'];
 const ROOT_SCRIPTS = readdirSync('.').filter((name) => SCRIPT_EXT.test(name));
-const scriptFiles = [...walk('src'), ...walk('test'), ...walk('scripts'), ...ROOT_SCRIPTS];
+const scriptFiles = [...walk('src'), ...walk('cli'), ...walk('test'), ...walk('scripts'), ...ROOT_SCRIPTS];
 /** The file selector: the lint roots' script files, never the intentional fixtures. */
 const bunScope = (file) =>
   SCRIPT_EXT.test(file) &&

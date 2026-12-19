@@ -9,7 +9,9 @@
 # (a built /_astro/ path).
 set -uo pipefail
 
-BASE=${BASE:?BASE url}
+BASE=${STRATA_PROBE_BASE:-${BASE:-}}
+[ -n "$BASE" ] || { echo "BASE or STRATA_PROBE_BASE is required" >&2; exit 1; }
+CLIENT_DIR=${STRATA_PROBE_CLIENT_DIR:-dist/client}
 DATA_DIR=${DATA_DIR:?DATA_DIR}
 ISSUER=${OIDC_ISSUER:?OIDC_ISSUER}
 CLIENT_ID=${OIDC_CLIENT_ID:?OIDC_CLIENT_ID}
@@ -169,10 +171,10 @@ else
   cat /tmp/b2-asset.hdr
 fi
 get_code=$(curl -s -o /tmp/b2-asset.get -w '%{http_code}' "$BASE$ASSET")
-if [ "$get_code" = 200 ] && cmp -s /tmp/b2-asset.get "dist/client$ASSET"; then
+if [ "$get_code" = 200 ] && cmp -s /tmp/b2-asset.get "$CLIENT_DIR$ASSET"; then
   result asset-get 0 "status=$get_code bytes=$(wc -c </tmp/b2-asset.get) equals_dist_client=true"
 else
-  result asset-get 1 "status=$get_code bytes=$(wc -c </tmp/b2-asset.get) equals_dist_client=$(cmp -s /tmp/b2-asset.get "dist/client$ASSET" && echo true || echo false)"
+  result asset-get 1 "status=$get_code bytes=$(wc -c </tmp/b2-asset.get) equals_dist_client=$(cmp -s /tmp/b2-asset.get "$CLIENT_DIR$ASSET" && echo true || echo false)"
 fi
 
 # --- K4: _headers rules reach /_astro/*, and _headers itself is never served ---

@@ -64,6 +64,24 @@ function loadHeaderRules(): HeaderRule[] {
 
 const headerRules = loadHeaderRules();
 
+/**
+ * A3: the build's version witness, read once at boot from
+ * `dist/client/_strata/build-id` (like `_headers`, absent means no witness and
+ * the one 404). Nothing else under `/_strata/*` is served from `dist/client`.
+ */
+function loadWitness(): string | null {
+  const path = join(clientDir, '_strata', 'build-id');
+  try {
+    lstatSync(path);
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'ENOENT') return null;
+    throw error;
+  }
+  return readFileSync(path, 'utf8');
+}
+
+const witness = loadWitness();
+
 /** A `_headers` path rule: exact, or a `/*` prefix. */
 function matches(pattern: string, pathname: string): boolean {
   if (pattern === pathname) return true;
@@ -84,11 +102,11 @@ function serveAsset(request: Request, url: URL): Response | null {
   if (request.method !== 'GET' && request.method !== 'HEAD') return null;
   const assets = manifest.assets;
   let pathname = url.pathname;
-  if (pathname === '/_headers') return null;
+  if (pathname === '/_headers' || pathname.startsWith('/_strata/')) return null;
   if (!assets.has(pathname)) {
     try {
       const decoded = decodeURIComponent(pathname);
-      if (decoded === '/_headers' || !assets.has(decoded)) return null;
+      if (decoded === '/_headers' || decoded.startsWith('/_strata/') || !assets.has(decoded)) return null;
       pathname = decoded;
     } catch {
       return null;
@@ -124,6 +142,9 @@ function serveAsset(request: Request, url: URL): Response | null {
 async function handle(request: Request): Promise<Response> {
   const url = new URL(request.url);
   try {
+    if (witness !== null && url.pathname === '/_strata/build-id' && (request.method === 'GET' || request.method === 'HEAD')) {
+      return new Response('Not found', { status: 404 });
+    }
     const asset = serveAsset(request, url);
     if (asset) return asset;
     return await app.render(request, { locals: {}, addCookieHeader: true });

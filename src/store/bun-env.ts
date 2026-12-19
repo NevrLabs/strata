@@ -15,10 +15,35 @@
 import { closeSync, lstatSync, mkdirSync, openSync } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { openBunDb, type BunD1Database, type BunDb } from './bun-db';
 import { createFileStore, type BunFileStore } from './bun-files';
 import { migrate } from './bun-migrate';
+
+/**
+ * The package's migrations wherever the package is installed: the site's
+ * `migrations/` or `node_modules/@nevrlabs/strata/migrations` (B3: the image
+ * runs the built entry from /app), else the module-relative locations used by
+ * the repository and its tests. The built server entry bundles this module, so
+ * its `import.meta.url` is the site's `dist/server/entry.mjs`, not this file.
+ */
+function defaultMigrations(): string {
+  const candidates = [
+    join(process.cwd(), 'migrations'),
+    join(process.cwd(), 'node_modules', '@nevrlabs', 'strata', 'migrations'),
+    fileURLToPath(new URL('../../node_modules/@nevrlabs/strata/migrations', import.meta.url)),
+    fileURLToPath(new URL('../../migrations', import.meta.url)),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (lstatSync(candidate).isDirectory()) return candidate;
+    } catch {
+      // Try the next spelling.
+    }
+  }
+  return candidates[0] as string;
+}
 
 export interface BunEnv {
   DB: BunD1Database;
@@ -90,7 +115,7 @@ function validateDatabaseFile(path: string, info: Stats): void {
   }
 }
 
-export function initBunEnv(dataDir: string, migrationsDir = 'migrations'): BunEnv {
+export function initBunEnv(dataDir: string, migrationsDir = defaultMigrations()): BunEnv {
   if (!dataDir) throw new Error('STRATA_DATA_DIR is required (the directory holding db.sqlite and files/)');
   // One spelling of the root for every check and every path built from it: a
   // trailing separator would make `lstat` report a link's target instead of the link.

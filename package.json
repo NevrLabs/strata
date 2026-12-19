@@ -4,8 +4,12 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.34.10",
+  "bin": {
+    "strata": "./cli/bin.ts"
+  },
   "exports": {
     ".": { "types": "./src/plugin/index.d.ts", "default": "./src/plugin/index.js" },
+    "./bun": "./src/bun/adapter.js",
     "./worker": "./src/push-worker.ts",
     "./worker/pull": "./src/worker.ts",
     "./components/*": "./src/components/*",
@@ -13,7 +17,16 @@
     "./eslint/k1": "./eslint.k1.mjs",
     "./package.json": "./package.json"
   },
-  "files": ["src", "migrations", "scripts/csp-hashes.mjs", "scripts/deploy-preflight.mjs", "eslint.k1.mjs"],
+  "files": [
+    "src",
+    "cli",
+    "migrations",
+    "scripts/csp-hashes.mjs",
+    "scripts/deploy-preflight.mjs",
+    "eslint.k1.mjs",
+    "Dockerfile",
+    "Dockerfile.runner"
+  ],
   "peerDependencies": {
     "astro": "^7.4.14",
     "@astrojs/starlight": "^0.43.2",

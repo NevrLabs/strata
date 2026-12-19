@@ -1,0 +1,16 @@
+# The CLI runner image (design v0.8 §7.3 step 1, §11 B3): the pinned Bun base
+# plus git, with the packed package installed from the build-arg tarball. No
+# credential is baked in; build inputs arrive as mounted checkouts.
+FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
+
+RUN apt-get update -qq \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+ARG STRATA_TARBALL
+ENV BUN_INSTALL=/opt/bun
+ENV PATH=/opt/bun/bin:$PATH
+COPY ${STRATA_TARBALL} /tmp/strata.tgz
+RUN bun add -g /tmp/strata.tgz && rm -f /tmp/strata.tgz
+
+ENTRYPOINT ["strata"]

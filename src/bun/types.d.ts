@@ -61,16 +61,33 @@ declare module 'cloudflare:workers' {
 // here; the Worker's own declarations cover the root program. `D1Database` is
 // the facade-only view (#66), never the owner handle.
 
-// The Bun runtime globals `src/bun/entry.ts` calls (no `@types/bun`).
+// The Bun runtime globals `src/bun/entry.ts` and `cli/` call (no `@types/bun`).
 declare const Bun: {
+  readonly version: string;
   file(path: string): { readonly type: string };
   serve(options: {
-    hostname: string;
+    hostname?: string;
     port: number;
     fetch: (request: Request) => Response | Promise<Response>;
   }): {
     readonly port: number;
     stop(closeActiveConnections?: boolean): Promise<void>;
+  };
+  spawn(
+    argv: readonly string[],
+    options?: {
+      cwd?: string;
+      env?: Record<string, string | undefined>;
+      stdin?: 'ignore' | 'pipe';
+      stdout?: 'ignore' | 'pipe';
+      stderr?: 'ignore' | 'pipe';
+    },
+  ): {
+    exited: Promise<number>;
+    stdout: ReadableStream<Uint8Array> | null;
+    stderr: ReadableStream<Uint8Array> | null;
+    kill(signal?: string | number): void;
+    unref(): void;
   };
 };
 
