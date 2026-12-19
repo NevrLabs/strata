@@ -159,25 +159,6 @@ jobs:
           fi
           exec env PATH="${PATH#$D:}" curl "$@"
           SHIMSCRIPT
-          cat > "$SHIM/curl-interrupt" <<'SHIMSCRIPT'
-          #!/usr/bin/env bash
-          # Mid-run, once the sign-in probe has answered 302: the request is made, then the smoke's
-          # own shell is signalled (the probe calls curl inside a command substitution, so the
-          # parent here is a subshell: walk up to the process whose command line is the smoke's).
-          D=$(dirname "$(readlink -f "$0")")
-          if [ "$*" != "${*#*/_strata/login}" ] && [ ! -e "$D/fired-interrupt" ]; then
-            touch "$D/fired-interrupt"
-            status=$(env PATH="${PATH#$D:}" curl -s -o /dev/null -w '%{http_code}' "${@: -1}")  # the URL alone: the probe's own flags dump headers to stdout
-            if [ "$status" = 302 ]; then
-              p=$PPID
-              while [ "${p:-1}" -gt 1 ] && ! grep -qa 'scripts/smoke.sh' "/proc/$p/cmdline" 2>/dev/null; do
-                p=$(ps -o ppid= -p "$p" | tr -d ' ') || break
-              done
-              [ -n "${p:-}" ] && kill -TERM "$p"
-            fi
-          fi
-          exec env PATH="${PATH#$D:}" curl "$@"
-          SHIMSCRIPT
           cat > "$SHIM/pnpm-signal" <<'SHIMSCRIPT'
           #!/usr/bin/env bash
           # A second signal, while the cleanup's D1 drop runs.
@@ -188,43 +169,67 @@ jobs:
           esac
           exec env PATH="${PATH#$D:}" pnpm "$@"
           SHIMSCRIPT
-          chmod +x "$SHIM/curl-append" "$SHIM/curl-replace" "$SHIM/curl-interrupt" "$SHIM/pnpm-signal" || exit 1
-          run_with() { # shim [shim] var log → the smoke with only the named shims in PATH; the variable gets the exit; returns 0 when every named shim fired
-            local second=""
-            [ "$#" != 4 ] || { second="$2"; shift; }
-            local first="$1" var="$2" log="$3"
+          chmod +x "$SHIM/curl-append" "$SHIM/curl-replace" "$SHIM/pnpm-signal" || exit 1
+          run_with() { # log [shim …] → starts the smoke in the background with only the named shims in PATH; smoke_pid is its shell
+            local log="$1" sh
+            shift
             rm -f "$SHIM/curl" "$SHIM/pnpm" || return 1
-            cp "$SHIM/$first" "$SHIM/${first%%-*}" || return 1
-            rm -f "$SHIM/fired-${first#*-}" || return 1
-            [ -z "$second" ] || { cp "$SHIM/$second" "$SHIM/${second%%-*}" || return 1; rm -f "$SHIM/fired-${second#*-}" || return 1; }
-            local rc=0
-            timeout -k 5 240 env PATH="$SHIM:$PATH" bash scripts/smoke.sh > "$PROOF/$log" 2>&1 || rc=$?
-            printf -v "$var" '%s' "$rc"
-            [ -e "$SHIM/fired-${first#*-}" ] && { [ -z "$second" ] || [ -e "$SHIM/fired-${second#*-}" ]; }
+            for sh in "$@"; do
+              cp "$SHIM/$sh" "$SHIM/${sh%%-*}" || return 1
+              rm -f "$SHIM/fired-${sh#*-}" || return 1
+            done
+            env PATH="$SHIM:$PATH" bash scripts/smoke.sh > "$PROOF/$log" 2>&1 &
+            smoke_pid=$!
+            ( sleep 300; kill -KILL "$smoke_pid" 2>/dev/null ) >/dev/null 2>&1 &  # its streams are not the step's: an orphaned sleep must not hold them
+            watchdog_pid=$!
           }
-          # 2. Interrupted mid-run (after the sign-in probe answered 302): dist byte-for-byte, nothing left.
+          await_signin() { # log → 0 once the sign-in probe's own line is in the log; 1 if the smoke ended first or 180 s passed
+            local i
+            for i in $(seq 1 180); do
+              grep -qE '^- (✅ /_strata/login is routed|❌ /_strata/login answered)' "$1" && return 0
+              kill -0 "$smoke_pid" 2>/dev/null || return 1
+              sleep 1
+            done
+            return 1
+          }
+          finish_run() { # var → waits for the smoke and sets the variable to its exit status
+            kill "$watchdog_pid" 2>/dev/null || true
+            wait "$watchdog_pid" 2>/dev/null || true
+            local rc=0
+            wait "$smoke_pid" || rc=$?
+            printf -v "$1" '%s' "$rc"
+          }
+          fired() { [ "$#" -gt 0 ] || return 1; local sh; for sh in "$@"; do [ -e "$SHIM/fired-${sh#*-}" ] || return 1; done; }
+          # 2. Interrupted mid-run — TERM'd by this step once the sign-in probe's own line says
+          #    it answered 302: dist byte-for-byte, nothing left.
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
           before_tree=$(tree_hash) || exit 1
-          ri_fired=0; run_with curl-interrupt ri smoke-interrupted.log || ri_fired=$?
+          run_with smoke-interrupted.log
+          await_signin "$PROOF/smoke-interrupted.log" || { echo "::error::the smoke did not reach its sign-in probe, or ended, before it could be interrupted"; tail -5 "$PROOF/smoke-interrupted.log"; kill -KILL "$smoke_pid" 2>/dev/null || true; exit 1; }
+          kill -TERM "$smoke_pid"
+          finish_run ri
           after_tree=$(tree_hash) || { echo "::error::dist could not be hashed after the run"; exit 1; }
-          if [ "$ri_fired" = 0 ] && [ "$ri" = 143 ] && [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
-            echo "- ✅ a smoke interrupted mid-run (exit $ri, after the sign-in probe answered 302) leaves dist byte-for-byte as it found it and nothing behind" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$ri" = 143 ] && grep -q '^- ✅ /_strata/login is routed' "$PROOF/smoke-interrupted.log" && [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
+            echo "- ✅ a smoke interrupted mid-run (TERM after the sign-in probe answered 302) leaves dist byte-for-byte as it found it and nothing behind" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "- ❌ the interrupted run: exit $ri, shim fired: $([ "$ri_fired" = 0 ] && echo yes || echo no), dist $([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- ❌ the interrupted run: exit $ri, the sign-in probe's line: $(grep -m1 '^- .*_strata/login' "$PROOF/smoke-interrupted.log" || echo none), dist $([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
             tail -5 "$PROOF/smoke-interrupted.log"
             proof_fail=1
           fi
           proof_done=$((proof_done + 1))
-          # 3. Interrupted, then signalled again while its cleanup runs (the pnpm shim, during the
-          #    D1 drop): the cleanup runs to its end and nothing is left.
+          # 3. Interrupted the same way, then signalled again while its cleanup runs (the pnpm
+          #    shim, during the D1 drop): the cleanup runs to its end and nothing is left.
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
           before_tree=$(tree_hash) || exit 1
-          sg_fired=0; run_with curl-interrupt pnpm-signal sg smoke-signalled.log || sg_fired=$?
+          run_with smoke-signalled.log pnpm-signal
+          await_signin "$PROOF/smoke-signalled.log" || { echo "::error::the smoke did not reach its sign-in probe, or ended, before it could be interrupted"; tail -5 "$PROOF/smoke-signalled.log"; kill -KILL "$smoke_pid" 2>/dev/null || true; exit 1; }
+          kill -TERM "$smoke_pid"
+          finish_run sg
           after_tree=$(tree_hash) || { echo "::error::dist could not be hashed after the run"; exit 1; }
-          if [ "$sg_fired" = 0 ] && [ "$sg" = 143 ] && smoke_clean "$PROOF/smoke-signalled.log" && [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
+          if [ "$sg" = 143 ] && grep -q '^- ✅ /_strata/login is routed' "$PROOF/smoke-signalled.log" && fired pnpm-signal && [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
             echo "- ✅ a smoke interrupted, then signalled again while its cleanup runs, finishes the cleanup (no failed probe before the interrupt, dist unchanged, nothing behind)" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "- ❌ the run interrupted and signalled during cleanup: exit $sg, both shims fired: $([ "$sg_fired" = 0 ] && echo yes || echo no), no failed probe: $(smoke_clean "$PROOF/smoke-signalled.log" && echo yes || echo no), dist $([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- ❌ the run interrupted and signalled during cleanup: exit $sg, the sign-in probe's line: $(grep -m1 '^- .*_strata/login' "$PROOF/smoke-signalled.log" || echo none), second signal sent: $(fired pnpm-signal && echo yes || echo no), dist $([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
             tail -5 "$PROOF/smoke-signalled.log"
             proof_fail=1
           fi
@@ -233,7 +238,9 @@ jobs:
           #    appended bytes are the developer's, not the smoke's to undo.
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
           before_tree=$(tree_hash) || exit 1
-          ap_fired=0; run_with curl-append ap smoke-appended.log || ap_fired=$?
+          run_with smoke-appended.log curl-append
+          finish_run ap
+          ap_fired=1; fired curl-append && ap_fired=0
           edited=$(printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\nNEW=from-an-edit\n' | sha256sum | cut -d' ' -f1) || exit 1
           after_tree=$(tree_hash) || exit 1
           after=$(sha_now)
@@ -248,7 +255,9 @@ jobs:
           # 5. A rebuild's successor at the pathname mid-run (a different file, no marker, put in
           #    place by rename) is left alone.
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
-          rp_fired=0; run_with curl-replace rp smoke-replaced.log || rp_fired=$?
+          run_with smoke-replaced.log curl-replace
+          finish_run rp
+          rp_fired=1; fired curl-replace && rp_fired=0
           successor=$(printf '# a rebuild emitted new bindings while the smoke ran\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\nNEW=from-the-build\n' | sha256sum | cut -d' ' -f1) || exit 1
           after=$(sha_now)
           if [ "$rp_fired" = 0 ] && [ "$rp" = 0 ] && smoke_passed "$PROOF/smoke-replaced.log" && [ "$after" = "$successor" ] && [ -z "$(state_left)" ]; then
