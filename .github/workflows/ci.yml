@@ -1144,7 +1144,7 @@ jobs:
           cd "$WS"
           bun add "$GITHUB_WORKSPACE/b3-artifacts/nevrlabs-strata-0.0.0.tgz" > /tmp/b3-cli-add.log 2>&1
           test -d node_modules/@nevrlabs/strata
-          version=$(bunx strata --version)
+          version=$(bun x strata --version)
           echo "strata --version: $version"
           [ "$version" = "0.0.0" ]
           echo "B2_RESULT label=seed-local-cli rc=0 version=$version" >> /tmp/b3-results.txt
@@ -1203,7 +1203,7 @@ jobs:
           }
           trap cleanup EXIT
 
-          (cd "$CLI_WS" && STRATA_DATA_DIR="$EMPTY_DATA" bunx strata build \
+          (cd "$CLI_WS" && STRATA_DATA_DIR="$EMPTY_DATA" bun x strata build \
             --site demo --source "$SITE" --target docker --runner local \
             --build-id "$BUILD_ID" --env-file "$ENV_FILE" \
             > /tmp/b3-cli-build.json 2> /tmp/b3-cli-build.log)
