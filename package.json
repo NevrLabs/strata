@@ -9,7 +9,7 @@
   },
   "exports": {
     ".": { "types": "./src/plugin/index.d.ts", "default": "./src/plugin/index.js" },
-    "./bun": "./src/bun/adapter.js",
+    "./bun": { "types": "./src/bun/adapter.d.ts", "default": "./src/bun/adapter.js" },
     "./worker": "./src/push-worker.ts",
     "./worker/pull": "./src/worker.ts",
     "./components/*": "./src/components/*",

@@ -936,9 +936,9 @@ jobs:
           if ! STRATA_ADAPTER=bun bun run --no-env-file ./node_modules/astro/bin/astro.mjs build > /tmp/b3-packed-build.log 2>&1; then cat /tmp/b3-packed-build.log; exit 1; fi
           test -f dist/server/entry.mjs
           echo "B3_PACKED label=packed-build rc=0 entry_exists=1 adapter=bun"
-          mkdir -p "$GITHUB_WORKSPACE/.b3-artifacts"
-          cp bun.lock "$GITHUB_WORKSPACE/.b3-artifacts/consumer.bun.lock"
-          cp nevrlabs-strata-0.0.0.tgz "$GITHUB_WORKSPACE/.b3-artifacts/nevrlabs-strata-0.0.0.tgz"
+          mkdir -p "$GITHUB_WORKSPACE/b3-artifacts"
+          cp bun.lock "$GITHUB_WORKSPACE/b3-artifacts/consumer.bun.lock"
+          cp nevrlabs-strata-0.0.0.tgz "$GITHUB_WORKSPACE/b3-artifacts/nevrlabs-strata-0.0.0.tgz"
 
       - name: Boot the packed consumer and run the probes (B3)
         if: ${{ !cancelled() }}
@@ -1028,7 +1028,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: b3-pack
-          path: .b3-artifacts/
+          path: b3-artifacts/
           if-no-files-found: error
 
       - name: Verdict
@@ -1130,7 +1130,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: b3-pack
-          path: .b3-artifacts
+          path: b3-artifacts
 
       - name: Install the packed CLI locally and prove its resolution
         run: |
@@ -1142,7 +1142,7 @@ jobs:
           mkdir -p "$WS"
           printf '{"name":"b3-cli-ws","private":true,"type":"module"}\n' > "$WS/package.json"
           cd "$WS"
-          bun add "$GITHUB_WORKSPACE/.b3-artifacts/nevrlabs-strata-0.0.0.tgz" > /tmp/b3-cli-add.log 2>&1
+          bun add "$GITHUB_WORKSPACE/b3-artifacts/nevrlabs-strata-0.0.0.tgz" > /tmp/b3-cli-add.log 2>&1
           test -d node_modules/@nevrlabs/strata
           version=$(bunx strata --version)
           echo "strata --version: $version"
@@ -1160,8 +1160,8 @@ jobs:
           cp -R test/fixtures/consumer/. "$SITE/"
           mkdir -p "$SITE/public"
           cp public/_headers "$SITE/public/_headers"
-          cp .b3-artifacts/nevrlabs-strata-0.0.0.tgz "$SITE/nevrlabs-strata-0.0.0.tgz"
-          cp .b3-artifacts/consumer.bun.lock "$SITE/bun.lock"
+          cp b3-artifacts/nevrlabs-strata-0.0.0.tgz "$SITE/nevrlabs-strata-0.0.0.tgz"
+          cp b3-artifacts/consumer.bun.lock "$SITE/bun.lock"
           printf 'node_modules/\ndist/\n.astro/\n.wrangler/\n' > "$SITE/.gitignore"
           git -C "$SITE" init -q
           git -C "$SITE" add -A
@@ -1373,7 +1373,7 @@ jobs:
           echo "node after strip: no-node"
           RUNTIME_CTX=$(mktemp -d)
           cp Dockerfile.runner "$RUNTIME_CTX/Dockerfile.runner"
-          cp .b3-artifacts/nevrlabs-strata-0.0.0.tgz "$RUNTIME_CTX/nevrlabs-strata-0.0.0.tgz"
+          cp b3-artifacts/nevrlabs-strata-0.0.0.tgz "$RUNTIME_CTX/nevrlabs-strata-0.0.0.tgz"
           docker build --build-arg STRATA_TARBALL=nevrlabs-strata-0.0.0.tgz \
             --tag strata-runner:ci --file "$RUNTIME_CTX/Dockerfile.runner" "$RUNTIME_CTX" \
             > /tmp/b3-runner-build.log 2>&1
