@@ -166,7 +166,7 @@ jobs:
           D=$(dirname "$(readlink -f "$0")")
           if [ "$*" != "${*#*/_strata/login}" ] && [ ! -e "$D/fired-interrupt" ]; then
             touch "$D/fired-interrupt"
-            status=$(env PATH="${PATH#$D:}" curl -s -o /dev/null -w '%{http_code}' "$@")
+            status=$(env PATH="${PATH#$D:}" curl -s -o /dev/null -w '%{http_code}' "${@: -1}")  # the URL alone: the probe's own flags dump headers to stdout
             if [ "$status" = 302 ]; then
               p=$PPID
               while [ "${p:-1}" -gt 1 ] && ! grep -qa 'scripts/smoke.sh' "/proc/$p/cmdline" 2>/dev/null; do

@@ -33,7 +33,7 @@ smoke_hash=""
 wrangler() { pnpm exec wrangler "$@" --local --persist-to "$STATE"; }
 cleanup() {
   local status=$?
-  trap '' INT TERM
+  :  # MUTATION (red-first probe): the signal-ignore during cleanup is removed
   kill "$SERVER" 2>/dev/null
   if [ -n "$smoke_hash" ]; then
     if ! wrangler d1 execute strata-wiki --yes \
