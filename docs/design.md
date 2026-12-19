@@ -252,30 +252,39 @@ the built Worker. They prove different things.
    `OIDC_CLIENT_ID` and a `SESSION_SECRET` of 32 or more characters (`src/auth/index.ts:164-165`,
    `src/auth/config.ts:33-37`), and the smoke preview lacks `SESSION_SECRET` alone
    (`wrangler.jsonc:7-8` already sets the other two; `scripts/smoke.sh:229`,
-   `.github/workflows/ci.yml:50-53`). A1 sets the three **after the build, in a site the smoke owns**. CI builds first and
-    runs the smoke on the built Worker afterwards (`.github/workflows/ci.yml`), and the Cloudflare
-    Vite plugin reads, at preview time, the worker config and the local bindings file from the
-    output directory the build recorded under the project root (`.wrangler/deploy/config.json`,
-    pointing at the server output's `wrangler.json`, with `.dev.vars` beside it) — neither a
-    preview flag nor the config's output paths can point it elsewhere. So the smoke never writes
-    into the checkout and gives the preview a root of its own: `run` creates one directory private
-    to the run (`mktemp -d` under the temporary directory, outside the tree), copies the built
-    output into it, rewrites a deploy record for it that points into the copy, links the
-    checkout's `node_modules`, `src` and `.cloudflare` into it to read, writes the throwaway
-    bindings beside the copy's server config — a constant, not a credential, whose first line says
-    so — and starts the preview with that site as `--root`. A developer's root `.dev.vars` and an
-    emitted `dist/server/.dev.vars` are neither read nor replaced, so nothing of theirs can be lost
-    whatever arrives at that path while the smoke runs; an earlier mechanism that moved the emitted
-    file aside and restored it by a marker could not tell its own throwaway from a second run's,
-    and is gone. The smoke's local D1 and R2 state live in the same private directory: every local
-    Wrangler command the smoke runs takes `--persist-to` it, the migrations are applied to it
-    before the seed, and the preview's persistence root is that root's `.wrangler/state`, so the
-    two read one place and a developer's `.wrangler/state` is never touched — no adapter option is
-    needed for it. Cleanup is armed before anything is made: on success, failure and interrupt it
-    stops the preview, removes the private directory, and ends non-zero if that fails; INT and
-    TERM are ignored once cleanup has its status. CI proves the property rather than the mechanism:
-    `dist` is hashed before and after every run — after an interruption, with an edit and with a
-    rebuild's successor arriving mid-run — and the private directory must be gone. Every `run` starts from an empty D1 state of its
+   `.github/workflows/ci.yml:50-53`). A1 sets the session secret **after the build, in a site the smoke owns** (the
+    issuer and the client id already come from `wrangler.jsonc`). CI builds first and runs the
+    smoke on the built Worker afterwards (`.github/workflows/ci.yml`), and the Cloudflare Vite
+    plugin reads, at preview time, the worker config and the local bindings file from the output
+    directory the build recorded under the project root (`.wrangler/deploy/config.json`, pointing
+    at the server output's `wrangler.json`, with `.dev.vars` beside it) — neither a preview flag
+    nor the config's output paths can point it elsewhere. So the smoke never writes into the
+    checkout and reads nothing of it that the run does not need. `run` creates one directory
+    private to the run (`mktemp -d` under the temporary directory, outside the tree), works from
+    it — its logs and captures land there, never at the checkout's root — and gives the preview a
+    root of its own inside it: the built output copied **without the bindings file the build may
+    have emitted** (never read; a link in the tree is refused, never followed), a deploy record
+    rewritten into the copy by relative path and checked to stay inside it, links to the
+    checkout's `astro.config.mjs`, `node_modules`, `src` and `.cloudflare` to read, and the
+    throwaway bindings created fresh beside the copy's server config — a constant, not a
+    credential, whose first line says so. A developer's root `.dev.vars`, an emitted
+    `dist/server/.dev.vars`, and anything they link to are neither read nor replaced, so nothing
+    of theirs can be lost whatever arrives at that path while the smoke runs; an earlier
+    mechanism that moved the emitted file aside and restored it by a marker could not tell its
+    own throwaway from a second run's, and is gone. The smoke's local D1 and R2 state live in the
+    same private directory: every local Wrangler command the smoke runs takes `--persist-to` it,
+    the migrations are applied to it before the seed, and the preview's persistence root is that
+    root's `.wrangler/state`, so the two read one place and a developer's `.wrangler/state` is
+    never touched — no adapter option is needed for it. Cleanup is armed before the directory
+    exists: on success, failure and interrupt it stops the preview, waits for it, removes the
+    private directory, and ends non-zero if that fails; INT and TERM are ignored once cleanup has
+    its status. CI proves the property rather than the mechanism, around seven runs: `dist` is
+    hashed and the checkout root listed before and after each; after an interruption, with an
+    edit and with a rebuild's successor arriving mid-run, the tree and the root are as they were
+    and the private directory is gone; a link at the bindings pathname pointing outside the tree
+    is never written through; a developer's file at the root under a scratch name survives. The
+    links into the checkout are writable by the same account, not read-only mounts; the preview
+    writes through none of them. Every `run` starts from an empty D1 state of its
     own, because the seed inserts fixed ids
    (`test/fixtures/seed.sql:3-36`), which a database that already holds them refuses. The seed must
    not delete its rows first to make room: after A2 the publication log names the fixture's

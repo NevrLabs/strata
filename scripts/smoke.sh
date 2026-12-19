@@ -12,29 +12,31 @@ ok() { echo "- ✅ $1"; }
 bad() { echo "- ❌ $1"; fail=1; }
 
 # Everything the smoke writes lives in one directory private to this run, under
-# the temporary directory: a copy of the built output it previews, the local D1
-# and R2 state it seeds, and its logs of its own. The checkout is never written.
-# The preview runs with that directory's site as its root — the Cloudflare Vite
-# plugin reads the worker config and the local bindings file from the output
-# directory the build recorded under the root, so only a root of the smoke's own
-# keeps those private — and every local Wrangler command the smoke runs persists
-# to the same private state. Cleanup is armed before anything is touched; on
-# success, failure and interrupt it stops the preview and removes the directory,
-# and ends non-zero if that fails. INT and TERM are ignored once cleanup has its
-# status, so a second signal cannot cut it short.
-SMOKE_STATE=$(mktemp -d "${TMPDIR:-/tmp}/strata-smoke.XXXXXX") || {
-  echo "cannot create the smoke's private directory" >&2
-  exit 1
-}
-SITE="$SMOKE_STATE/site"
-STATE="$SITE/.wrangler/state"
+# the temporary directory: the copy of the built output it previews, the local D1
+# and R2 state it seeds, and its own logs and captures — the script runs from
+# that directory, and every input it reads is named from the checkout it was
+# started in. The checkout is never written, and nothing of it is read that the
+# run does not need. The preview runs with that directory's site as its root —
+# the Cloudflare Vite plugin reads the worker config and the local bindings file
+# from the output directory the build recorded under the root, so only a root of
+# the smoke's own keeps those private — and every local Wrangler command the
+# smoke runs persists to the same private state. Cleanup is armed before the
+# directory exists: on success, failure and interrupt it stops the preview,
+# waits for it, removes the directory, and ends non-zero if that fails. INT and
+# TERM are ignored once cleanup has its status, so a second signal cannot cut
+# it short.
+PROJECT=$(pwd)
+SMOKE_STATE=""
 SERVER=""
 smoke_hash=""
-wrangler() { pnpm exec wrangler "$@" --local --persist-to "$STATE"; }
 cleanup() {
   local status=$?
-  :  # MUTATION (red-first probe): the signal-ignore during cleanup is removed
-  kill "$SERVER" 2>/dev/null
+  trap '' INT TERM
+  if [ -n "$SERVER" ]; then
+    kill "$SERVER" 2>/dev/null
+    wait "$SERVER" 2>/dev/null
+    kill -0 "$SERVER" 2>/dev/null && { echo "the preview (pid $SERVER) did not stop" >&2; status=1; }
+  fi
   if [ -n "$smoke_hash" ]; then
     if ! wrangler d1 execute strata-wiki --yes \
       --command "DROP TRIGGER IF EXISTS smoke_fail_audit; DELETE FROM sessions WHERE id_hash = '$smoke_hash';" > "$SMOKE_STATE/cleanup.log" 2>&1; then
@@ -43,19 +45,28 @@ cleanup() {
       status=1
     fi
   fi
-  rm -rf "$SMOKE_STATE" || { echo "the smoke's private directory $SMOKE_STATE could not be removed" >&2; status=1; }
+  if [ -n "$SMOKE_STATE" ]; then
+    rm -rf "$SMOKE_STATE" || { echo "the smoke's private directory $SMOKE_STATE could not be removed" >&2; status=1; }
+  fi
   exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
-
 trap 'exit 143' TERM
+SMOKE_STATE=$(mktemp -d "${TMPDIR:-/tmp}/strata-smoke.XXXXXX") || {
+  echo "cannot create the smoke's private directory" >&2
+  exit 1
+}
+cd "$SMOKE_STATE" || exit 1
+SITE="$SMOKE_STATE/site"
+STATE="$SITE/.wrangler/state"
+wrangler() { pnpm --dir "$PROJECT" exec wrangler --config "$PROJECT/wrangler.jsonc" "$@" --local --persist-to "$STATE"; }
 
 seed_db() {
   mkdir -p "$STATE" "$SITE/.wrangler/deploy" || { bad "could not create the smoke's private state"; return 1; }
   wrangler d1 migrations apply strata-wiki > seed.log 2>&1 ||
     { bad "could not apply the migrations to the smoke's local D1"; tail -20 seed.log; return 1; }
-  wrangler d1 execute strata-wiki --file=test/fixtures/seed.sql --yes > seed.log 2>&1 ||
+  wrangler d1 execute strata-wiki --file="$PROJECT/test/fixtures/seed.sql" --yes > seed.log 2>&1 ||
     { bad "could not seed the local D1"; tail -20 seed.log; return 1; }
   printf 'fake image body' > object.bin
   for key in seed/logo.png seed/hostile.html seed/secret.png; do
@@ -69,30 +80,49 @@ seed_db || exit 1
 # directory the build recorded under its root (`.wrangler/deploy/config.json`,
 # pointing at the server output's wrangler.json, with the bindings file beside
 # it). So the smoke gives the preview a root of its own: a site directory that
-# holds the copy of the built output, a deploy record rewritten to point into
-# that copy, and — to read, never to write — links to the checkout's
-# astro.config.mjs, node_modules, src and .cloudflare (Astro resolves a --config
-# path against the root, so the config is linked, not named). The throwaway
-# bindings go beside the copy's server config:
-# copy's server config: a constant, not a credential, it only lets authConfig()
-# sign in the session created for the fail-closed read-audit probe below.
-if ! cp -a dist "$SITE/dist"; then
-  echo "could not copy the built output into $SITE" >&2
+# holds a copy of the built output — without the bindings file the build may
+# have emitted, which is never read, and with no link kept, so a link in the
+# tree cannot be written through — a deploy record rewritten to point into the
+# copy, and — to read, never to write — links to the checkout's astro.config.mjs,
+# node_modules, src and .cloudflare (Astro resolves a --config path against the
+# root, so the config is linked, not named). The throwaway bindings are created
+# fresh beside the copy's server config, where nothing may exist yet: a
+# constant, not a credential, the session secret only (the issuer and the client
+# id come from wrangler.jsonc), it only lets authConfig() sign in the session
+# created for the fail-closed read-audit probe below.
+if ! mkdir -p "$SITE/dist" || ! tar -C "$PROJECT/dist" --exclude=./server/.dev.vars -cf - . | tar -C "$SITE/dist" -xf -; then
+  echo "could not copy the built output into $SITE (its bindings file left out)" >&2
+  exit 1
+fi
+links=$(find "$SITE/dist" -type l)
+if [ -n "$links" ]; then
+  echo "the built output holds links, and the smoke serves a tree of real files only:" >&2
+  printf '%s\n' "$links" >&2
   exit 1
 fi
 for link in astro.config.mjs node_modules src .cloudflare; do
-  [ -e "$link" ] || continue
-  ln -s "$PWD/$link" "$SITE/$link" || { echo "could not link $link into $SITE" >&2; exit 1; }
+  [ -e "$PROJECT/$link" ] || continue
+  ln -s "$PROJECT/$link" "$SITE/$link" || { echo "could not link $link into $SITE" >&2; exit 1; }
 done
-if ! node - "$PWD/.wrangler/deploy/config.json" "$PWD" "$SITE" "$SITE/.wrangler/deploy/config.json" <<'JS'
+if ! node - "$PROJECT/.wrangler/deploy/config.json" "$PROJECT" "$SITE" "$SITE/.wrangler/deploy/config.json" <<'JS'
 const fs = require('node:fs'), path = require('node:path');
 const [src, checkout, site, out] = process.argv.slice(2);
+// Every recorded path is resolved against the record, must lie inside the
+// checkout's build output, and is rebased into the copy by its relative path;
+// the copy must hold a real file there.
 const dir = path.dirname(path.resolve(src));
-const moved = (p) => path.resolve(dir, p).replace(checkout, site);
+const moved = (p) => {
+  const rel = path.relative(path.resolve(checkout), path.resolve(dir, p));
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`a recorded path outside the checkout: ${p}`);
+  const target = path.join(site, rel);
+  if (!fs.statSync(target).isFile()) throw new Error(`the copy has no file at ${rel}`);
+  return target;
+};
 const c = JSON.parse(fs.readFileSync(src, 'utf8'));
 c.configPath = moved(c.configPath);
 c.auxiliaryWorkers = (c.auxiliaryWorkers ?? []).map((w) => ({ configPath: moved(w.configPath) }));
 if (c.prerenderWorkerConfigPath) c.prerenderWorkerConfigPath = moved(c.prerenderWorkerConfigPath);
+fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, JSON.stringify(c));
 JS
 then
@@ -100,8 +130,16 @@ then
   exit 1
 fi
 THROWAWAY="$SITE/dist/server/.dev.vars"
-if ! printf '# scripts/smoke.sh only: a throwaway constant, not a credential\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\n' > "$THROWAWAY"; then
-  echo "the throwaway bindings could not be written to $THROWAWAY" >&2
+if [ ! -d "$SITE/dist/server" ] || [ -L "$SITE/dist/server" ]; then
+  echo "the copy has no real server output directory at $SITE/dist/server" >&2
+  exit 1
+fi
+if [ -e "$THROWAWAY" ] || [ -L "$THROWAWAY" ]; then
+  echo "the copy already holds something at $THROWAWAY; refusing to replace it" >&2
+  exit 1
+fi
+if ! (set -o noclobber; printf '# scripts/smoke.sh only: a throwaway constant, not a credential\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\n' > "$THROWAWAY"); then
+  echo "the throwaway bindings could not be created at $THROWAWAY" >&2
   exit 1
 fi
 grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$THROWAWAY" || {
@@ -109,7 +147,7 @@ grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$THROWAWAY" ||
   exit 1
 }
 
-pnpm exec astro preview --root "$SITE" --port "$PORT" > preview.log 2>&1 &
+pnpm --dir "$PROJECT" exec astro preview --root "$SITE" --port "$PORT" > preview.log 2>&1 &
 SERVER=$!
 
 for _ in $(seq 1 60); do
@@ -500,7 +538,7 @@ if echo "$csp_header" | grep -q "script-src 'self'" && echo "$csp_header" | grep
 else
   bad "CSP is incomplete: ${csp_header:-none}"
 fi
-node scripts/csp-hashes.mjs "$csp_header" page.html page404.html public.html && ok "every inline script is in the fixed CSP list" || bad "an inline script is not in src/csp.ts"
+node "$PROJECT/scripts/csp-hashes.mjs" "$csp_header" page.html page404.html public.html && ok "every inline script is in the fixed CSP list" || bad "an inline script is not in src/csp.ts"
 csp_404=$(curl -s -o /dev/null -D - "$BASE/docs/nothing-here" | tr -d '\r' | grep -i '^content-security-policy:' | sed 's/^[^:]*: //')
 [ "$csp_404" = "$csp_header" ] && ok "the CSP is the same fixed policy on every page" || bad "the CSP differs between pages"
 
@@ -519,7 +557,7 @@ fi
 # --- P2 wiring: sign-in routes exist and reach the issuer (never 404) ----------
 # The preview reads wrangler.jsonc's vars and `.dev.vars`; with SESSION_SECRET
 # set, authConfig() is non-null and the login route starts PKCE discovery.
-issuer=$(grep -o '"OIDC_ISSUER"[[:space:]]*:[[:space:]]*"[^"]*"' wrangler.jsonc | sed 's/.*"\([^"]*\)"$/\1/')
+issuer=$(grep -o '"OIDC_ISSUER"[[:space:]]*:[[:space:]]*"[^"]*"' "$PROJECT/wrangler.jsonc" | sed 's/.*"\([^"]*\)"$/\1/')
 login_code=$(curl -s -o /dev/null -D login.hdr -w '%{http_code}' "$BASE/_strata/login")
 login_location=$(tr -d '\r' < login.hdr | grep -i '^location:' | sed 's/^[^:]*: *//')
 case "$login_location" in
@@ -578,4 +616,5 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: applicat
 [ "$code" = 403 ] && ok "/_strata/edit/write needs page:write" || bad "editor write answered $code without a session"
 
 rm -f object.bin
+echo "SMOKE_RESULT rc=$fail"  # the run reached its end; the CI proofs read this
 exit $fail

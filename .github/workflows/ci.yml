@@ -114,7 +114,8 @@ jobs:
             rm -f dist/server/.dev.vars || return 1
             printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\n' > dist/server/.dev.vars || return 1
           }
-          smoke_passed() { [ -r "$1" ] && [ -s "$1" ] && ! grep -q '^- ❌' "$1"; }  # a readable run whose own probes all passed
+          smoke_clean() { [ -r "$1" ] && [ -s "$1" ] && ! grep -q '^- ❌' "$1"; }  # a readable run with no failed probe in it
+          smoke_passed() { smoke_clean "$1" && grep -q '^SMOKE_RESULT rc=0$' "$1"; }  # … that reached its end
           proof_fail=0
           proof_done=0
           # 1. The normal run: dist byte-for-byte as it was, the emitted bindings included; the
@@ -220,10 +221,10 @@ jobs:
           before_tree=$(tree_hash) || exit 1
           sg_fired=0; run_with curl-interrupt pnpm-signal sg smoke-signalled.log || sg_fired=$?
           after_tree=$(tree_hash) || { echo "::error::dist could not be hashed after the run"; exit 1; }
-          if [ "$sg_fired" = 0 ] && [ "$sg" = 143 ] && smoke_passed "$PROOF/smoke-signalled.log" && [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
+          if [ "$sg_fired" = 0 ] && [ "$sg" = 143 ] && smoke_clean "$PROOF/smoke-signalled.log" && [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
             echo "- ✅ a smoke interrupted, then signalled again while its cleanup runs, finishes the cleanup (no failed probe before the interrupt, dist unchanged, nothing behind)" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "- ❌ the run interrupted and signalled during cleanup: exit $sg, both shims fired: $([ "$sg_fired" = 0 ] && echo yes || echo no), no failed probe: $(smoke_passed "$PROOF/smoke-signalled.log" && echo yes || echo no), dist $([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- ❌ the run interrupted and signalled during cleanup: exit $sg, both shims fired: $([ "$sg_fired" = 0 ] && echo yes || echo no), no failed probe: $(smoke_clean "$PROOF/smoke-signalled.log" && echo yes || echo no), dist $([ "$after_tree" = "$before_tree" ] && echo unchanged || echo changed), left: $(state_left)" | tee -a "$GITHUB_STEP_SUMMARY"
             tail -5 "$PROOF/smoke-signalled.log"
             proof_fail=1
           fi
