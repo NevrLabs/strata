@@ -100,17 +100,17 @@ function commonProblem(rel: string, info: Stats): string | null {
  */
 function parseObjectAt(text: string, start: number): string | null {
   let depth = 0;
-  let inString = false;
+  let quote: string | null = null;
   let escaped = false;
   for (let i = start; i < text.length; i += 1) {
     const ch = text[i];
-    if (inString) {
+    if (quote !== null) {
       if (escaped) escaped = false;
       else if (ch === '\\') escaped = true;
-      else if (ch === '"' || ch === "'") inString = false;
+      else if (ch === quote) quote = null;
       continue;
     }
-    if (ch === '"' || ch === "'") inString = true;
+    if (ch === '"' || ch === "'") quote = ch;
     else if (ch === '{') depth += 1;
     else if (ch === '}') {
       depth -= 1;
@@ -132,9 +132,24 @@ function decodeLiteral(quote: string, raw: string): string {
 }
 
 /** Tolerant reader for a minified object literal (unquoted keys, single quotes). */
-function looseManifest(slice: string): { assets: string[]; base: string; adapterName: string } | null {
-  const assetsMatch = /(?:["']?assets["']?\s*:\s*)\[/.exec(slice);
-  if (!assetsMatch) return null;
+function collectRefs(value: unknown, out: string[], depth = 0): void {
+  if (depth > 8 || out.length > 5000) return;
+  if (typeof value === 'string') {
+    out.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectRefs(item, out, depth + 1);
+    return;
+  }
+  if (typeof value === 'object' && value !== null) {
+    for (const item of Object.values(value)) collectRefs(item, out, depth + 1);
+  }
+}
+
+function looseManifest(slice: string): { assets: string[]; base: string; adapterName: string; refs: string[] } | null {
+  const assetsMatch = slice.match(/(?:["']?assets["']?\s*:\s*)\[/);
+  if (!assetsMatch || assetsMatch.index === undefined) return null;
   const open = assetsMatch.index + assetsMatch[0].length - 1;
   let depth = 0;
   let inString: string | null = null;
@@ -169,16 +184,17 @@ function looseManifest(slice: string): { assets: string[]; base: string; adapter
   }
   const strip = arrayText.replace(literal, '').replace(/[\s,]/g, '');
   if (strip !== '') return null;
-  const adapter = /["']?adapterName["']?\s*:\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/.exec(slice);
-  const base = /["']?base["']?\s*:\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/.exec(slice);
+  const adapter = slice.match(/["']?adapterName["']?\s*:\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/);
+  const base = slice.match(/["']?base["']?\s*:\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/);
   return {
     assets,
     adapterName: adapter ? decodeLiteral(adapter[1] as string, `${adapter[1] as string}${adapter[2] as string}${adapter[1] as string}`) : '',
     base: base ? decodeLiteral(base[1] as string, `${base[1] as string}${base[2] as string}${base[1] as string}`) : '/',
+    refs: [...assets],
   };
 }
 
-function extractManifest(files: Entry[]): { assets: string[]; base: string; adapterName: string } | null {
+function extractManifest(files: Entry[]): { assets: string[]; base: string; adapterName: string; refs: string[] } | null {
   for (const file of files) {
     if (!file.info.isFile()) continue;
     const text = readFileSync(file.abs, 'utf8');
@@ -202,15 +218,34 @@ function extractManifest(files: Entry[]): { assets: string[]; base: string; adap
       if (typeof parsed !== 'object' || parsed === null) continue;
       const manifest = parsed as { assets?: unknown; base?: unknown; adapterName?: unknown };
       if (Array.isArray(manifest.assets) && manifest.assets.every((item) => typeof item === 'string')) {
+        const refs: string[] = [];
+        collectRefs(parsed, refs);
         return {
           assets: manifest.assets,
           base: typeof manifest.base === 'string' ? manifest.base : '/',
           adapterName: typeof manifest.adapterName === 'string' ? manifest.adapterName : '',
+          refs,
         };
       }
     }
   }
   return null;
+}
+
+/** A manifest string that names a file under the server output, if it does. */
+function serverRef(raw: string, base: string): string | null {
+  let path = raw.split(/[?#]/)[0] ?? raw;
+  if (path === '' || path.includes('://') || /[\s\\\u0000-\u001f]/.test(path)) return null;
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    return null;
+  }
+  if (path.startsWith(base)) path = path.slice(base.length);
+  while (path.startsWith('./')) path = path.slice(2);
+  path = path.replace(/^\/+/, '');
+  if (path === '' || path.split('/').some((part) => part === '..' || part === '.')) return null;
+  return path;
 }
 
 function assetPath(asset: string, base: string): string {
@@ -224,17 +259,210 @@ function assetPath(asset: string, base: string): string {
   return path.replace(/^\/+/, '');
 }
 
-const IMPORT_PATTERNS = [
-  /\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g,
-  /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-];
+interface Token {
+  kind: 'ident' | 'string' | 'punct';
+  value: string;
+}
+
+/**
+ * A small JS lexer for import discovery: strings, templates, comments and
+ * regex literals are skipped, so documentation and code embedded in strings
+ * never look like imports (a real server bundle contains both).
+ */
+function tokenize(code: string): Token[] {
+  const tokens: Token[] = [];
+  const identChar = /[A-Za-z0-9_$]/;
+  let i = 0;
+  const skipString = (start: number, quote: string): { next: number; value: string } => {
+    let j = start + 1;
+    let value = '';
+    while (j < code.length) {
+      const ch = code[j];
+      if (ch === '\\') {
+        const next = code[j + 1] ?? '';
+        value += next === 'n' ? '\n' : next === 't' ? '\t' : next === 'r' ? '\r' : next;
+        j += 2;
+        continue;
+      }
+      if (ch === quote) return { next: j + 1, value };
+      value += ch;
+      j += 1;
+    }
+    return { next: code.length, value };
+  };
+  const skipTemplate = (start: number): number => {
+    let j = start + 1;
+    while (j < code.length) {
+      const ch = code[j];
+      if (ch === '\\') {
+        j += 2;
+        continue;
+      }
+      if (ch === '`') return j + 1;
+      if (ch === '$' && code[j + 1] === '{') {
+        let depth = 1;
+        j += 2;
+        while (j < code.length && depth > 0) {
+          const inner = code[j] as string;
+          if (inner === '"' || inner === "'") {
+            j = skipString(j, inner).next;
+            continue;
+          }
+          if (inner === '`') {
+            j = skipTemplate(j);
+            continue;
+          }
+          if (inner === '/' && code[j + 1] === '/') {
+            while (j < code.length && code[j] !== '\n') j += 1;
+            continue;
+          }
+          if (inner === '/' && code[j + 1] === '*') {
+            j += 2;
+            while (j < code.length && !(code[j] === '*' && code[j + 1] === '/')) j += 1;
+            j += 2;
+            continue;
+          }
+          if (inner === '{') depth += 1;
+          else if (inner === '}') depth -= 1;
+          j += 1;
+        }
+        continue;
+      }
+      j += 1;
+    }
+    return code.length;
+  };
+  const previous = (): Token | undefined => tokens[tokens.length - 1];
+  const regexAllowed = (): boolean => {
+    const prev = previous();
+    if (!prev) return true;
+    if (prev.kind === 'ident') {
+      return ['return', 'case', 'throw', 'typeof', 'instanceof', 'in', 'of', 'void', 'delete', 'new', 'yield', 'await'].includes(prev.value);
+    }
+    if (prev.kind === 'punct') return ![')', ']', '}', '++', '--'].includes(prev.value);
+    return false;
+  };
+  while (i < code.length) {
+    const ch = code[i] as string;
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '/') {
+      i += 2;
+      while (i < code.length && code[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '*') {
+      i += 2;
+      while (i < code.length && !(code[i] === '*' && code[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const read = skipString(i, ch);
+      tokens.push({ kind: 'string', value: read.value });
+      i = read.next;
+      continue;
+    }
+    if (ch === '`') {
+      i = skipTemplate(i);
+      continue;
+    }
+    if (ch === '/' && regexAllowed()) {
+      let j = i + 1;
+      let inClass = false;
+      while (j < code.length) {
+        const cur = code[j];
+        if (cur === '\\') {
+          j += 2;
+          continue;
+        }
+        if (cur === '[') inClass = true;
+        else if (cur === ']') inClass = false;
+        else if (cur === '/' && !inClass) {
+          j += 1;
+          while (j < code.length && /[A-Za-z]/.test(code[j] as string)) j += 1;
+          break;
+        } else if (cur === '\n') {
+          break;
+        }
+        j += 1;
+      }
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < code.length && identChar.test(code[j] as string)) j += 1;
+      tokens.push({ kind: 'ident', value: code.slice(i, j) });
+      i = j;
+      continue;
+    }
+    tokens.push({ kind: 'punct', value: ch });
+    i += 1;
+  }
+  return tokens;
+}
 
 function localImports(code: string): string[] {
+  const tokens = tokenize(code);
   const specs = new Set<string>();
-  for (const pattern of IMPORT_PATTERNS) {
-    for (const match of code.matchAll(pattern)) {
-      const spec = match[1];
-      if (spec !== undefined && (spec.startsWith('./') || spec.startsWith('../'))) specs.add(spec);
+  const add = (spec: string | undefined): void => {
+    if (spec !== undefined && (spec.startsWith('./') || spec.startsWith('../'))) specs.add(spec);
+  };
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i] as Token;
+    if (token.kind !== 'ident') continue;
+    if (token.value === 'import') {
+      const next = tokens[i + 1];
+      if (next === undefined || next.value === '.') continue;
+      if (next.value === '(') {
+        const arg = tokens[i + 2];
+        if (arg?.kind === 'string' && tokens[i + 3]?.value === ')') add(arg.value);
+        continue;
+      }
+      if (next.kind === 'string') {
+        add(next.value);
+        continue;
+      }
+      for (let k = i + 1; k < tokens.length && k < i + 200; k += 1) {
+        const cur = tokens[k] as Token;
+        if (cur.kind === 'ident' && cur.value === 'from') {
+          const target = tokens[k + 1];
+          if (target?.kind === 'string') add(target.value);
+          break;
+        }
+        if (cur.value === ';' || (cur.kind === 'ident' && cur.value === 'import')) break;
+      }
+      continue;
+    }
+    if (token.value === 'export') {
+      let j = i + 1;
+      const first = tokens[j];
+      if (first?.value === '*') {
+        j += 1;
+        if (tokens[j]?.value === 'as') j += 2;
+      } else if (first?.value === '{') {
+        let depth = 1;
+        j += 1;
+        while (j < tokens.length && depth > 0) {
+          const cur = tokens[j] as Token;
+          if (cur.value === '{') depth += 1;
+          else if (cur.value === '}') depth -= 1;
+          j += 1;
+        }
+      } else {
+        continue;
+      }
+      if (tokens[j]?.value === 'from' && tokens[j + 1]?.kind === 'string') {
+        add((tokens[j + 1] as Token).value);
+      }
+      continue;
+    }
+    if (token.value === 'require' && tokens[i + 1]?.value === '(') {
+      const arg = tokens[i + 2];
+      if (arg?.kind === 'string' && tokens[i + 3]?.value === ')') add(arg.value);
     }
   }
   return [...specs].sort();
@@ -316,6 +544,13 @@ export function verify(dist: string, mode: Mode): Refusal[] {
       allowedClient.add(`client/${assetPath(asset, manifest.base)}`);
     }
   }
+  const manifestRefs = new Set<string>();
+  if (manifest) {
+    for (const raw of manifest.refs) {
+      const ref = serverRef(raw, manifest.base);
+      if (ref !== null) manifestRefs.add(ref);
+    }
+  }
   for (const [rel] of clientFiles) {
     const publicPath = rel.slice('client/'.length);
     if (publicPath === '_strata' || publicPath.startsWith('_strata/')) {
@@ -329,9 +564,9 @@ export function verify(dist: string, mode: Mode): Refusal[] {
 
   const allowedServer = manifest ? serverAllowlist(root, serverFiles, refusals) : new Set<string>();
   for (const [rel] of serverFiles) {
-    if (!allowedServer.has(rel)) {
-      refusals.push({ path: rel, reason: 'not accounted for by the build manifest' });
-    }
+    if (allowedServer.has(rel)) continue;
+    if (manifestRefs.has(rel.slice('server/'.length))) continue;
+    refusals.push({ path: rel, reason: 'not accounted for by the build manifest' });
   }
 
   const seen = new Set<string>();
