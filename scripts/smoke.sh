@@ -68,9 +68,9 @@ seed_db() {
     { bad "could not apply the migrations to the smoke's local D1"; tail -20 seed.log; return 1; }
   wrangler d1 execute strata-wiki --file="$PROJECT/test/fixtures/seed.sql" --yes > seed.log 2>&1 ||
     { bad "could not seed the local D1"; tail -20 seed.log; return 1; }
-  printf 'fake image body' > object.bin
+  printf 'fake image body' > object.bin  # here, in the private directory: Wrangler itself runs from the checkout
   for key in seed/logo.png seed/hostile.html seed/secret.png; do
-    wrangler r2 object put "strata-wiki-files/$key" --file=object.bin > seed.log 2>&1 ||
+    wrangler r2 object put "strata-wiki-files/$key" --file="$SMOKE_STATE/object.bin" > seed.log 2>&1 ||
       { bad "could not seed R2 object $key"; tail -20 seed.log; return 1; }
   done
 }
