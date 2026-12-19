@@ -277,14 +277,19 @@ the built Worker. They prove different things.
     root's `.wrangler/state`, so the two read one place and a developer's `.wrangler/state` is
     never touched — no adapter option is needed for it. Cleanup is armed before the directory
     exists: on success, failure and interrupt it stops the preview and waits for it with a bound
-    (TERM, ten seconds, KILL, five more), judging by the port and not by a process it holds. The
+    (TERM, ten seconds; KILL, five more), judging by the port and not by a process it holds — the
+    bound is on the stop, and a child that outlives a KILL is reported rather than hidden. The
     preview is the installed Astro CLI started in the foreground (`--ignore-lock`; left to itself
-    it backgrounds a listener when an agent runs it), whatever still answers on the port when the
-    wait ends keeps its site, ends the run non-zero and is said, and the smoke refuses to start
-    while the port already answers, so it never probes another server
-    (`scripts/smoke.sh:37-60`, `:173`). INT and TERM are ignored once cleanup has its status. CI
-    proves the property rather than the mechanism, around seven runs: `dist` is
-    hashed and the checkout root listed before and after each; after an interruption, with an
+    it backgrounds a listener when an agent runs it) on `127.0.0.1`, the address the port check
+    dials and the requests use, so the two speak to one socket. Whatever still answers on the
+    port when the wait ends keeps its site, ends the run non-zero and is said; so does a port that
+    answers again before the directory is removed. The smoke refuses to start while the port
+    already answers — it will not probe a server that was there first; a listener that takes the
+    port between that check and the preview's own bind is not excluded
+    (`scripts/smoke.sh:37-68`, `:178-179`). INT and TERM are ignored once cleanup has its status.
+    CI proves the property rather than the mechanism, around seven runs: the regular files of
+    `dist` are hashed (an edited or replaced bindings file by its own exact hash) and the
+    checkout's top-level names listed before and after each; after an interruption, with an
     edit and with a rebuild's successor arriving mid-run, the tree and the root are as they were
     and the private directory is gone; a link at the bindings pathname pointing outside the tree
     is never written through; a developer's file at the root under a scratch name survives. What
@@ -300,7 +305,7 @@ the built Worker. They prove different things.
    published revisions, and neither its rows nor the revisions they name can be deleted (§12.4), so
    under D1's foreign-key enforcement that seed fails. What follows describes the A1 amendment as it was planned (its line numbers refer to the script as of `fd9fa65`, before the private root) — `prepare`, `run` and `clean` steps around a marked root `.dev.vars`, a `.wrangler/smoke` state exported as `STRATA_LOCAL_STATE` and handed to the adapter as `persistState`; where it differs from the paragraph above, that paragraph is what the script does (raised in the PR that changed it, for the design's own lane to settle). Nor does the smoke touch a developer's state.
    Today its Wrangler commands and its preview share `.wrangler/state` with `astro dev`
-   (`scripts/smoke.sh:15`, `:19`, `:25`; `astro.config.mjs:14` passes the adapter no option), so
+   (`scripts/smoke.sh:75`, `:79`, `:120`; `astro.config.mjs:14` passes the adapter no option), so
    clearing that directory would take a developer's pages and attachments with it. So the smoke
    keeps its state in a directory of its own, `.wrangler/smoke`, which `.gitignore:4` already
    covers. `run` deletes that directory alone, exports `STRATA_LOCAL_STATE=.wrangler/smoke`, applies
@@ -308,8 +313,8 @@ the built Worker. They prove different things.
    (`pnpm exec wrangler d1 migrations apply strata-wiki --local --persist-to "$STRATA_LOCAL_STATE"`,
    the job's command of `.github/workflows/ci.yml:48` with one flag more), and every Wrangler
    command the script runs from there on takes the same flag: the seed's D1 and R2 commands
-   (`scripts/smoke.sh:15`, `:19`), and also the K5 update that raises revision 103 to level 4 while
-   the preview is up (`scripts/smoke.sh:194-195`). `run` also applies the new
+   (`scripts/smoke.sh:75`, `:79`), and also the K5 update that raises revision 103 to level 4 while
+   the preview is up (`scripts/smoke.sh:492-493`). `run` also applies the new
    `test/fixtures/session-manager.sql` fixture to that same smoke D1 before the preview starts, and
    that Wrangler call takes the flag too. Pointed at the default directory, that update would leave
    the smoke's own revision at level 1, so K5 would fail, and it would raise the level of a revision
@@ -322,9 +327,9 @@ the built Worker. They prove different things.
    `run` does not use. If `prepare` has been run on its own and a build fails, run
    `scripts/smoke.sh clean` before a plain build; `prepare` prints that instruction when it writes
    or replaces the throwaway. `run` uses one exit trap that stops and reaps its preview when it was
-    started and calls `clean` (`scripts/smoke.sh:27`); it is installed before `run`'s first fallible
+    started and calls `clean` (`scripts/smoke.sh:70`); it is installed before `run`'s first fallible
     step, the reset of the smoke state, and not after the seed as the script stands
-    (`scripts/smoke.sh:25-27`), and removes the file only when its first line
+   , and removes the file only when its first line
    is the marker; a later `prepare` can replace a marked leftover after an interruption. The file is
     git-ignored (`.gitignore:7`). The marked file and `.wrangler/smoke` belong to a checkout, not to
     an invocation: the marker names smoke data, not the invocation that owns it, so a second
@@ -333,7 +338,7 @@ the built Worker. They prove different things.
     a time; two at once use two checkouts and two ports. `run` takes its port from
     `STRATA_SMOKE_PORT` (default 4321, `scripts/smoke.sh:8`), refuses to start its preview while
     that port already answers, and probes only that port, so a readiness check cannot reach another
-    checkout's Worker (`scripts/smoke.sh:25-30`). The port alone does not prove who answers: a
+    checkout's Worker. The port alone does not prove who answers: a
     process that takes it between that refusal and the preview's own bind, another checkout's
     preview included, would answer the readiness request, and would accept the fixed-session checks
     below as well. So `run` proves the responder's identity before any check runs: before the

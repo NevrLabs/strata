@@ -6,7 +6,7 @@
 set -uo pipefail
 
 PORT=4321
-BASE="http://localhost:$PORT"
+BASE="http://127.0.0.1:$PORT"  # the address the preview is told to bind and the port check dials: one loopback, not a name with two
 fail=0
 ok() { echo "- ✅ $1"; }
 bad() { echo "- ❌ $1"; fail=1; }
@@ -30,7 +30,7 @@ bad() { echo "- ❌ $1"; fail=1; }
 # directory. INT and TERM are ignored once cleanup has its status, so a second
 # signal cannot cut it short.
 PROJECT=$(pwd)
-PATH="$PROJECT/node_modules/.bin:$PATH"  # the installed tools, as package scripts see them
+PATH="${SMOKE_SHIM:+$SMOKE_SHIM:}$PROJECT/node_modules/.bin:$PATH"  # the installed tools, as package scripts see them; a harness that sets SMOKE_SHIM puts its shims first
 SMOKE_STATE=""
 SERVER=""
 smoke_hash=""
@@ -49,15 +49,20 @@ cleanup() {
   trap '' INT TERM
   stop_preview
   if ! port_closed; then
-    echo "something still answers on port $PORT — the smoke's preview, or another server: the site is kept at $SITE, and no later run can use the port until it is stopped" >&2
+    echo "something still answers on port $PORT — the smoke's preview, or another server: the site is kept at ${SITE:-$SMOKE_STATE}, and no later run can use the port until it is stopped" >&2
     status=1
   elif [ -n "$smoke_hash" ]; then
     wr d1 execute strata-wiki --yes \
       --command "DROP TRIGGER IF EXISTS smoke_fail_audit; DELETE FROM sessions WHERE id_hash = '$smoke_hash';" > "$SMOKE_STATE/cleanup.log" 2>&1 ||
       { echo "the smoke's trigger or session could not be dropped from its local D1:" >&2; tail -5 "$SMOKE_STATE/cleanup.log" >&2; status=1; }
   fi
-  if [ -n "$SMOKE_STATE" ] && port_closed; then
-    rm -rf "$SMOKE_STATE" || { echo "the smoke's private directory $SMOKE_STATE could not be removed" >&2; status=1; }
+  if [ -n "$SMOKE_STATE" ]; then
+    if port_closed; then
+      rm -rf "$SMOKE_STATE" || { echo "the smoke's private directory $SMOKE_STATE could not be removed" >&2; status=1; }
+    else
+      echo "the port answered again before the directory was removed; it is kept at $SMOKE_STATE" >&2
+      status=1
+    fi
   fi
   exit "$status"
 }
@@ -171,7 +176,7 @@ grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$THROWAWAY" ||
 }
 
 port_closed || { echo "port $PORT already answers: another server is listening there, and the smoke will not probe it" >&2; exit 1; }
-astro preview --root "$SITE" --port "$PORT" --ignore-lock > preview.log 2>&1 &  # foreground: an agent-run preview would otherwise background itself
+astro preview --root "$SITE" --host 127.0.0.1 --port "$PORT" --ignore-lock > preview.log 2>&1 &  # foreground: an agent-run preview would otherwise background itself
 SERVER=$!
 
 for _ in $(seq 1 60); do

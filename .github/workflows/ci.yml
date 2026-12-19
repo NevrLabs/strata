@@ -129,7 +129,7 @@ jobs:
             done
             : > "$PROOF/$log" || return 1
             { run_before=$(tree_hash) && run_before_stable=$(stable_hash) && run_before_root=$(root_list); } || return 1
-            env PATH="$SHIM:$PATH" bash scripts/smoke.sh >> "$PROOF/$log" 2>&1 &
+            env SMOKE_SHIM="$SHIM" bash scripts/smoke.sh >> "$PROOF/$log" 2>&1 &
             smoke_pid=$!
           }
           await_probe() { # log → 0 once the read-audit probe's own ✅ line is in the log — the smoke's session is seeded
