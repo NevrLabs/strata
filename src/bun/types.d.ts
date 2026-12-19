@@ -44,6 +44,7 @@ declare module 'bun:test' {
     toThrow(expected?: unknown): void;
     toBeGreaterThan(expected: number): void;
     toBeGreaterThanOrEqual(expected: number): void;
+    toBeLessThan(expected: number): void;
   }
 
   export function expect<T = unknown>(actual: T): Matcher;

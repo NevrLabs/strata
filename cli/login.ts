@@ -150,6 +150,9 @@ export async function login(options: LoginOptions = {}): Promise<LoginResult> {
     resolveCode = resolve;
     rejectCode = reject;
   });
+  // A callback rejection before the race attaches must not surface as an
+  // unhandled rejection; the race still sees it.
+  void codePromise.catch(() => undefined);
   let settled = false;
 
   const server = Bun.serve({

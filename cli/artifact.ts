@@ -178,6 +178,7 @@ export function verify(dist: string, mode: Mode): Refusal[] {
   const refusals: Refusal[] = [];
   const entries = walk(root);
   const account = readAccount(root, refusals);
+  void account;
 
   for (const entry of entries) {
     const problem = commonProblem(entry.rel, entry.info);

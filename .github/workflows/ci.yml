@@ -965,6 +965,9 @@ jobs:
           echo "SPIKE_LOCK consumer: frozen install verified"
           if ! STRATA_ADAPTER=bun bun run --no-env-file ./node_modules/astro/bin/astro.mjs build > /tmp/b3-packed-build.log 2>&1; then cat /tmp/b3-packed-build.log; exit 1; fi
           test -f dist/server/entry.mjs
+          mkdir -p "$GITHUB_WORKSPACE/b3-artifacts"
+          cp bun.lock "$GITHUB_WORKSPACE/b3-artifacts/consumer.bun.lock"
+          cp nevrlabs-strata-0.0.0.tgz "$GITHUB_WORKSPACE/b3-artifacts/nevrlabs-strata-0.0.0.tgz"
           # F2: the packed build at Astro 7.5.2 has its own account; a clean
           # build verifies and a planted stray is refused on its own line.
           STRATA_DIST="$PACK/site/dist" STRATA_CLI="$GITHUB_WORKSPACE/cli/artifact.ts" bun -e '
@@ -973,6 +976,7 @@ jobs:
             if (refusals.length > 0) { console.error(JSON.stringify(refusals)); process.exit(1); }
             console.log("verify: ok (Astro 7.5.2 packed build account)");
           '
+          echo "B3_PACKED label=packed-build rc=0 entry_exists=1 adapter=bun verify=ok" | tee -a /tmp/b3-packed-results.txt
           printf 'b3-not-an-asset\n' > dist/client/not-in-manifest.txt
           STRATA_DIST="$PACK/site/dist" STRATA_CLI="$GITHUB_WORKSPACE/cli/artifact.ts" bun -e '
             const { verify } = await import(process.env.STRATA_CLI);
@@ -980,12 +984,8 @@ jobs:
             const hit = refusals.find((r) => r.path === "client/not-in-manifest.txt" && /build account/.test(r.reason));
             if (!hit) { console.error("stray not refused: " + JSON.stringify(refusals)); process.exit(1); }
             console.log("verify stray refused: client/not-in-manifest.txt (Astro 7.5.2)");
-          '
+          ' || { rm -f dist/client/not-in-manifest.txt; exit 1; }
           rm -f dist/client/not-in-manifest.txt
-          echo "B3_PACKED label=packed-build rc=0 entry_exists=1 adapter=bun verify=ok stray_refused=client/not-in-manifest.txt" | tee -a /tmp/b3-packed-results.txt
-          mkdir -p "$GITHUB_WORKSPACE/b3-artifacts"
-          cp bun.lock "$GITHUB_WORKSPACE/b3-artifacts/consumer.bun.lock"
-          cp nevrlabs-strata-0.0.0.tgz "$GITHUB_WORKSPACE/b3-artifacts/nevrlabs-strata-0.0.0.tgz"
 
       - name: Boot the packed consumer and run the probes (B3)
         if: ${{ !cancelled() }}
