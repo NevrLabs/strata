@@ -129,6 +129,10 @@ function parseControlPlane(configured: string): string {
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
     throw new Error('the control plane URL must use https (plain http is allowed only on loopback)');
   }
+  const loopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '[::1]';
+  if (url.protocol === 'http:' && !loopback) {
+    throw new Error('the control plane URL must use https (plain http is allowed only on loopback)');
+  }
   return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
 }
 

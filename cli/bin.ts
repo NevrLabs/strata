@@ -173,10 +173,10 @@ async function finish(code: number): Promise<never> {
 }
 
 process.on('SIGINT', () => {
-  process.exit(130);
+  void finish(130);
 });
 process.on('SIGTERM', () => {
-  process.exit(143);
+  void finish(143);
 });
 
 const code = await main(process.argv.slice(2));

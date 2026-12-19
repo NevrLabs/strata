@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { receipt, verify, witness, type Mode, type Receipt } from './artifact';
+import { BUILD_ID_RE, receipt, verify, witness, type Mode, type Receipt } from './artifact';
 import { deployDocker, type DockerDeployResult } from './deploy-docker';
 import { addCleanup, runCleanup, runCommand, tmpBase } from './proc';
 import { archiveSource, checkSource } from './source';
@@ -44,7 +44,8 @@ export function defaultBuildId(): string {
   const stamp = new Date()
     .toISOString()
     .replace(/[-:]/g, '')
-    .replace(/\.\d+Z$/, 'Z');
+    .replace(/\.\d+Z$/, 'Z')
+    .toLowerCase();
   return `local-${stamp}-${randomBytes(4).toString('hex')}`;
 }
 
@@ -67,6 +68,11 @@ export function prepareRow(row: BuildRow): PreparedRow {
     throw new Error(`mode '${mode}' is not implemented in B3; static mode arrives in ST1/ST2`);
   }
   const buildId = row.build_id ?? defaultBuildId();
+  if (!BUILD_ID_RE.test(buildId)) {
+    throw new Error(
+      `unsafe --build-id ${JSON.stringify(buildId)} (lowercase letters, digits, dot and dash; must start with a letter or digit; at most 111 characters)`,
+    );
+  }
   return {
     site: row.site,
     source: row.source,
@@ -81,7 +87,7 @@ export function prepareRow(row: BuildRow): PreparedRow {
 
 /** A4: one private scratch `${TMPDIR:-/tmp}/strata-build.<build-id>.<8 hex>/`, mode 0700. */
 export function createScratch(buildId: string): string {
-  if (!/^[A-Za-z0-9._-]{1,120}$/.test(buildId)) throw new Error(`scratch: unsafe build id ${JSON.stringify(buildId)}`);
+  if (!BUILD_ID_RE.test(buildId)) throw new Error(`scratch: unsafe build id ${JSON.stringify(buildId)}`);
   const base = tmpBase();
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const path = join(base, `strata-build.${buildId}.${randomBytes(4).toString('hex')}`);
@@ -144,7 +150,7 @@ export async function buildStep(scratch: string, adapter: string, log: Logger = 
     ['bun', 'run', '--no-env-file', './node_modules/astro/bin/astro.mjs', 'build'],
     {
       cwd: scratch,
-      env: { ...process.env, ...buildEnvironment(scratch, adapter) },
+      env: buildEnvironment(scratch, adapter),
     },
   );
   if (buildResult.code !== 0) {

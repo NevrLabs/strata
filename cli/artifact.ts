@@ -178,7 +178,6 @@ export function verify(dist: string, mode: Mode): Refusal[] {
   const refusals: Refusal[] = [];
   const entries = walk(root);
   const account = readAccount(root, refusals);
-  void account;
 
   for (const entry of entries) {
     const problem = commonProblem(entry.rel, entry.info);
@@ -193,6 +192,9 @@ export function verify(dist: string, mode: Mode): Refusal[] {
         refusals.push({ path: entry.rel, reason: 'reserved /_strata/* path before the witness' });
         continue;
       }
+    }
+    if (account !== null && !account.has(entry.rel)) {
+      refusals.push({ path: entry.rel, reason: 'not accounted for by the build account' });
     }
   }
 
@@ -246,7 +248,7 @@ function assertInside(path: string, base: string): void {
  * inside the scratch.
  */
 export function witness(dist: string, buildId: string, scratch: string): string {
-  if (!/^[A-Za-z0-9._-]+$/.test(buildId)) throw new Error(`witness: unsafe build id ${JSON.stringify(buildId)}`);
+  if (!BUILD_ID_RE.test(buildId)) throw new Error(`witness: unsafe build id ${JSON.stringify(buildId)}`);
   const root = resolve(dist);
   assertRealDirectory(root, 'artifact root');
   assertRealDirectory(scratch, 'scratch');

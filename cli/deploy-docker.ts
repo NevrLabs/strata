@@ -308,6 +308,7 @@ export async function deployDocker(input: DockerDeployInput): Promise<DockerDepl
       'docker',
       'run',
       '-d',
+      '--pull=never',
       '--name',
       name,
       '--user',
@@ -318,9 +319,11 @@ export async function deployDocker(input: DockerDeployInput): Promise<DockerDepl
       `${dataDir}:/data`,
     ];
     if (input.envFile !== undefined) runArgs.push('--env-file', resolve(input.envFile));
-    runArgs.push(`strata:strata-${input.buildId}`);
-    log(`run by image name: strata:strata-${input.buildId}`);
-    log('pull policy: allowed');
+    // Run by the immutable id from --iidfile, never by tag: a missing image
+    // fails instead of being pulled from a registry.
+    runArgs.push(imageId);
+    log('run by image id: yes');
+    log('pull policy: never');
     const started = await runCommand(runArgs);
     if (started.code !== 0) {
       throw new Error(`docker run failed (rc=${started.code}): ${lastLine(started.stderr) || lastLine(started.stdout)}`);
