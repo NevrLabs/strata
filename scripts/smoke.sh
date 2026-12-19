@@ -112,10 +112,13 @@ const [src, checkout, site, out] = process.argv.slice(2);
 // the copy must hold a real file there.
 const dir = path.dirname(path.resolve(src));
 const moved = (p) => {
-  const rel = path.relative(path.resolve(checkout), path.resolve(dir, p));
+  const abs = path.resolve(dir, p);
+  const rel = path.relative(path.resolve(checkout), abs);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`a recorded path outside the checkout: ${p}`);
   const target = path.join(site, rel);
-  if (!fs.statSync(target).isFile()) throw new Error(`the copy has no file at ${rel}`);
+  // The copy must hold what the checkout holds; a path the build only recorded (an unbuilt
+  // auxiliary worker) is carried rebased, as the build left it.
+  if (fs.existsSync(abs) && !fs.statSync(target).isFile()) throw new Error(`the copy has no file at ${rel}`);
   return target;
 };
 const c = JSON.parse(fs.readFileSync(src, 'utf8'));
