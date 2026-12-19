@@ -3,7 +3,8 @@
  * the pinned commit, with a tracked `bun.lock` and no tracked credential file;
  * the source tree enters the scratch only through `git archive <commit>`.
  */
-import { unlinkSync } from 'node:fs';
+import { lstatSync, unlinkSync } from 'node:fs';
+import type { Stats } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { runCommand } from './proc';
@@ -14,6 +15,16 @@ export interface SourceCheck {
 }
 
 const CREDENTIAL_FILE = /^(?:\.env|\.dev\.vars)/;
+const CREDENTIAL_CONFIGS = new Set([
+  '.npmrc',
+  '.yarnrc',
+  '.yarnrc.yml',
+  '.netrc',
+  '.git-credentials',
+  '.gitconfig',
+  'bunfig.toml',
+]);
+const FULL_SHA = /^[0-9a-f]{40}$/;
 
 async function git(source: string, args: readonly string[]): Promise<string> {
   const result = await runCommand(['git', '-C', source, ...args]);
@@ -28,7 +39,7 @@ async function git(source: string, args: readonly string[]): Promise<string> {
 export async function resolveHead(source: string): Promise<string> {
   const root = resolve(source);
   const head = (await git(root, ['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
-  if (!/^[0-9a-f]{40}$/.test(head)) throw new Error(`not a git checkout at ${root}: no HEAD commit`);
+  if (!FULL_SHA.test(head)) throw new Error(`not a git checkout at ${root}: no HEAD commit`);
   return head;
 }
 
@@ -42,8 +53,11 @@ export async function checkSource(source: string, expectedCommit?: string): Prom
   if (top !== root) throw new Error(`the source must be the repository root, not ${root} inside ${top}`);
 
   const head = (await git(root, ['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
-  if (!/^[0-9a-f]{40}$/.test(head)) throw new Error(`not a git checkout at ${root}: no HEAD commit`);
+  if (!FULL_SHA.test(head)) throw new Error(`not a git checkout at ${root}: no HEAD commit`);
   if (expectedCommit !== undefined) {
+    if (!FULL_SHA.test(expectedCommit)) {
+      throw new Error(`expected commit ${JSON.stringify(expectedCommit)} is not a full 40-hex SHA`);
+    }
     let resolved: string;
     try {
       resolved = (await git(root, ['rev-parse', '--verify', `${expectedCommit}^{commit}`])).trim();
@@ -61,14 +75,21 @@ export async function checkSource(source: string, expectedCommit?: string): Prom
     throw new Error(`the checkout is dirty (${first}); commit or stash before building`);
   }
 
-  const lock = (await git(root, ['ls-tree', '-r', '--name-only', head, '--', 'bun.lock'])).trim();
-  if (lock !== 'bun.lock') throw new Error(`bun.lock is not tracked at commit ${head}`);
+  // NUL-delimited records: a quoted name is never split.
+  const lockEntry = (await git(root, ['ls-tree', '-z', head, '--', 'bun.lock'])).split('\0').filter(Boolean)[0];
+  if (lockEntry === undefined) throw new Error(`bun.lock is not tracked at commit ${head}`);
+  const lockMode = lockEntry.split(' ')[0] ?? '';
+  if (lockMode === '120000') throw new Error(`bun.lock is a symlink at commit ${head}`);
+  if (!lockMode.startsWith('100')) throw new Error(`bun.lock is not a regular file at commit ${head}`);
 
-  const files = (await git(root, ['ls-tree', '-r', '--name-only', head])).split('\n').filter(Boolean);
+  const files = (await git(root, ['ls-tree', '-r', '-z', '--name-only', head])).split('\0').filter(Boolean);
   for (const file of files) {
     const base = file.split('/').pop() ?? file;
     if (CREDENTIAL_FILE.test(base)) {
       throw new Error(`tracked credential file ${file} at commit ${head} is not allowed in a build source`);
+    }
+    if (CREDENTIAL_CONFIGS.has(base)) {
+      throw new Error(`tracked credential config ${file} at commit ${head} is not allowed in a build source`);
     }
   }
   return { source: root, commit: head };
@@ -103,4 +124,16 @@ export async function archiveSource(check: SourceCheck, scratch: string): Promis
       // Already absent after a failed archive.
     }
   }
+  // A tracked name proves nothing: export-ignore, a symlink or an empty file
+  // must stop the build before the install.
+  const lockPath = join(scratch, 'bun.lock');
+  let info: Stats;
+  try {
+    info = lstatSync(lockPath);
+  } catch {
+    throw new Error(`bun.lock is missing after git archive (export-ignore?) at ${check.commit}`);
+  }
+  if (info.isSymbolicLink()) throw new Error(`the extracted bun.lock is a symlink at ${check.commit}`);
+  if (!info.isFile()) throw new Error(`the extracted bun.lock is not a regular file at ${check.commit}`);
+  if (info.size === 0) throw new Error(`the extracted bun.lock is empty at ${check.commit}`);
 }

@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 import { CSP } from '../csp';
 import { closeBunEnv, initBunEnv } from '../store/bun-env';
+import { loadWitness } from './witness';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 const NO_STORE = 'private, no-store';
@@ -69,18 +70,7 @@ const headerRules = loadHeaderRules();
  * `dist/client/_strata/build-id` (like `_headers`, absent means no witness and
  * the one 404). Nothing else under `/_strata/*` is served from `dist/client`.
  */
-function loadWitness(): string | null {
-  const path = join(clientDir, '_strata', 'build-id');
-  try {
-    lstatSync(path);
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'ENOENT') return null;
-    throw error;
-  }
-  return readFileSync(path, 'utf8');
-}
-
-const witness = loadWitness();
+const witness = loadWitness(clientDir);
 
 /** A `_headers` path rule: exact, or a `/*` prefix. */
 function matches(pattern: string, pathname: string): boolean {

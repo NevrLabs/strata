@@ -10,6 +10,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { join, dirname } from 'node:path';
 
 export const LOGIN_TIMEOUT_MS = 60_000;
+export const TOKEN_EXCHANGE_TIMEOUT_MS = 15_000;
 
 export interface LoginOptions {
   controlPlane?: string | undefined;
@@ -44,24 +45,23 @@ function executable(name: string): boolean {
   return false;
 }
 
-/** Open the browser through the platform opener, or print the public URL. */
-function openBrowser(url: string): void {
-  const argv =
-    process.platform === 'darwin'
-      ? ['open', url]
-      : process.platform === 'win32'
-        ? ['cmd', '/c', 'start', '', url]
-        : ['xdg-open', url];
-  if (executable(argv[0] as string)) {
+/**
+ * F6: open the browser through `open` (darwin) or `xdg-open` (linux) with a
+ * fixed argv — never a shell. When no opener exists the public URL is printed.
+ */
+export function openBrowser(url: string): boolean {
+  const opener = process.platform === 'darwin' ? 'open' : process.platform === 'linux' ? 'xdg-open' : null;
+  if (opener !== null && executable(opener)) {
     try {
-      const proc = Bun.spawn(argv, { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+      const proc = Bun.spawn([opener, url], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
       proc.unref();
-      return;
+      return true;
     } catch {
       // Fall through to printing the URL.
     }
   }
   console.error(`open this URL to sign in: ${url}`);
+  return false;
 }
 
 function configPath(): string {
@@ -118,17 +118,24 @@ function parseToken(body: unknown): { access_token: string; token_type: string; 
   return { access_token: record.access_token, token_type: 'Bearer', expires_in: expiresIn };
 }
 
+/** F6: https everywhere except loopback; the refusal never echoes the configured value. */
+function parseControlPlane(configured: string): string {
+  let url: URL;
+  try {
+    url = new URL(configured);
+  } catch {
+    throw new Error('invalid control plane URL (set https://, or http:// on loopback only)');
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new Error('the control plane URL must use https (plain http is allowed only on loopback)');
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+}
+
 export async function login(options: LoginOptions = {}): Promise<LoginResult> {
   const configured = options.controlPlane ?? process.env.STRATA_CONTROL_PLANE;
   if (!configured) throw new Error('no control plane: pass --control-plane <url> or set STRATA_CONTROL_PLANE');
-  let controlPlane: string;
-  try {
-    const url = new URL(configured);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('unsupported scheme');
-    controlPlane = `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
-  } catch {
-    throw new Error(`invalid control plane URL: ${configured}`);
-  }
+  const controlPlane = parseControlPlane(configured);
 
   const verifier = options.codeVerifier ?? randomBytes(32).toString('base64url');
   if (!/^[A-Za-z0-9_-]{43,128}$/.test(verifier)) {
@@ -150,13 +157,19 @@ export async function login(options: LoginOptions = {}): Promise<LoginResult> {
     port: 0,
     fetch(request) {
       const url = new URL(request.url);
-      // The loopback answers only /callback; anything else is ignored while
-      // the login waits for its deadline.
+      // The loopback answers only /callback and consumes the first GET; any
+      // other path is ignored while the login waits for its deadline.
       if (url.pathname !== '/callback') return new Response('Not found', { status: 404 });
-      if (settled) return new Response('Ignored', { status: 404 });
-      const code = url.searchParams.get('code');
-      if (code === null || code === '') return new Response('Missing code', { status: 400 });
+      if (request.method !== 'GET') {
+        return new Response('Method not allowed', { status: 405, headers: { allow: 'GET' } });
+      }
+      if (settled) return new Response('Ignored', { status: 410 });
       settled = true;
+      const code = url.searchParams.get('code');
+      if (code === null || code === '') {
+        rejectCode(new Error('the login callback carried no code'));
+        return new Response('Missing code', { status: 400, headers: { 'cache-control': 'no-store' } });
+      }
       resolveCode(code);
       return new Response('<!doctype html><title>Strata</title><p>You may close this window.</p>', {
         status: 200,
@@ -199,11 +212,24 @@ export async function login(options: LoginOptions = {}): Promise<LoginResult> {
   });
   await server.stop(true);
 
-  const response = await fetch(`${controlPlane}/_strata/c/cli/token`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ code, code_verifier: verifier }),
-  });
+  // R2 contract (A2): POST /_strata/c/cli/token with {code, code_verifier}.
+  // A wrong verifier answers 400 AND the code is spent; a replay answers 400.
+  // Redirects are refused and the exchange is bounded.
+  let response: Response;
+  try {
+    response = await fetch(`${controlPlane}/_strata/c/cli/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code, code_verifier: verifier }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS),
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `the token exchange failed (redirects are refused, bounded at ${TOKEN_EXCHANGE_TIMEOUT_MS} ms): ${detail}`,
+    );
+  }
   if (!response.ok) {
     throw new Error(`the control plane refused the token exchange (HTTP ${response.status})`);
   }

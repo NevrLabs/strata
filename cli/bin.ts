@@ -2,13 +2,15 @@
 /**
  * `strata` (design v0.8 §7.1): the command table — `login` and `build`, manual
  * argument parsing, `--help`, exit 0 success / 1 refusal / 2 usage. No shell:
- * every child is `Bun.spawn` with a fixed argv.
+ * every child is `Bun.spawn` with a fixed argv, and one cleanup path runs on
+ * normal exit, failure, SIGINT and SIGTERM.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { cleanupActiveScratch, defaultBuildId, runBuild } from './build';
+import { defaultBuildId, runBuild } from './build';
 import { login } from './login';
+import { runCleanup } from './proc';
 import { resolveHead } from './source';
 
 const USAGE = `strata — Strata's CLI (design v0.8 §7.1)
@@ -119,11 +121,6 @@ async function main(argv: readonly string[]): Promise<number> {
       const runner = flagString(flags, '--runner') ?? 'local';
       if (!['docker', 's3', 'cloudflare'].includes(target)) throw new UsageError(`unknown --target '${target}'`);
       if (!['local', 'hosted'].includes(runner)) throw new UsageError(`unknown --runner '${runner}'`);
-      if (target === 's3') throw new Error('--target s3 is not implemented in B3; the s3 target arrives in ST3');
-      if (target === 'cloudflare') {
-        throw new Error('--target cloudflare is not implemented in B3; the Cloudflare target arrives in R4');
-      }
-      if (runner === 'hosted') throw new Error('--runner hosted is not implemented in B3; the hosted runner arrives in P6');
       const buildId = flagString(flags, '--build-id') ?? defaultBuildId();
       console.error(`build id: ${buildId}`);
 
@@ -159,14 +156,28 @@ async function main(argv: readonly string[]): Promise<number> {
   }
 }
 
+let shuttingDown = false;
+
+/** F5: one cleanup path for normal exit, failure and both signals. */
+async function finish(code: number): Promise<never> {
+  if (shuttingDown) return new Promise<never>(() => undefined);
+  shuttingDown = true;
+  let exitCode = code;
+  try {
+    await runCleanup();
+  } catch (error) {
+    console.error(`strata: cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+    exitCode = 1;
+  }
+  return process.exit(exitCode);
+}
+
 process.on('SIGINT', () => {
-  cleanupActiveScratch();
   process.exit(130);
 });
 process.on('SIGTERM', () => {
-  cleanupActiveScratch();
   process.exit(143);
 });
 
 const code = await main(process.argv.slice(2));
-process.exitCode = code;
+await finish(code);

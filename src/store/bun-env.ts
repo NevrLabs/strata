@@ -22,27 +22,36 @@ import { createFileStore, type BunFileStore } from './bun-files';
 import { migrate } from './bun-migrate';
 
 /**
- * The package's migrations wherever the package is installed: the site's
- * `migrations/` or `node_modules/@nevrlabs/strata/migrations` (B3: the image
- * runs the built entry from /app), else the module-relative locations used by
- * the repository and its tests. The built server entry bundles this module, so
- * its `import.meta.url` is the site's `dist/server/entry.mjs`, not this file.
+ * The package's migrations: package-relative first (source package root, or
+ * the installed package under the bundle's site), then the site's
+ * `node_modules`, and the cwd's own `migrations/` only on absence. A lookup
+ * error other than ENOENT is rethrown; a directory that exists but is not a
+ * real directory is refused.
  */
-function defaultMigrations(): string {
+export function defaultMigrations(): string {
   const candidates = [
-    join(process.cwd(), 'migrations'),
-    join(process.cwd(), 'node_modules', '@nevrlabs', 'strata', 'migrations'),
-    fileURLToPath(new URL('../../node_modules/@nevrlabs/strata/migrations', import.meta.url)),
     fileURLToPath(new URL('../../migrations', import.meta.url)),
+    fileURLToPath(new URL('../../node_modules/@nevrlabs/strata/migrations', import.meta.url)),
+    join(process.cwd(), 'node_modules', '@nevrlabs', 'strata', 'migrations'),
+    join(process.cwd(), 'migrations'),
   ];
   for (const candidate of candidates) {
+    let info: Stats;
     try {
-      if (lstatSync(candidate).isDirectory()) return candidate;
-    } catch {
-      // Try the next spelling.
+      info = lstatSync(candidate);
+    } catch (error) {
+      if (ENOENT(error)) continue;
+      throw error;
     }
+    if (info.isSymbolicLink()) {
+      throw new Error(`bun-env: refusing migrations directory ${candidate}: is a symlink`);
+    }
+    if (!info.isDirectory()) {
+      throw new Error(`bun-env: refusing migrations path ${candidate}: is not a directory`);
+    }
+    return candidate;
   }
-  return candidates[0] as string;
+  throw new Error(`bun-env: no migrations directory found (looked in ${candidates.join(', ')})`);
 }
 
 export interface BunEnv {

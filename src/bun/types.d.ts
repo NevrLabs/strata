@@ -83,6 +83,7 @@ declare const Bun: {
       stderr?: 'ignore' | 'pipe';
     },
   ): {
+    readonly pid: number;
     exited: Promise<number>;
     stdout: ReadableStream<Uint8Array> | null;
     stderr: ReadableStream<Uint8Array> | null;

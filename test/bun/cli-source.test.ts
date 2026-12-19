@@ -1,10 +1,10 @@
 /**
- * B3: the checkout contract — a clean git repo at the pinned commit, with a
- * tracked `bun.lock` and no tracked `.env*`/`.dev.vars*`; only the archive
- * enters the scratch.
+ * B3: the checkout contract — a clean git repo at the pinned full SHA, with a
+ * tracked regular `bun.lock` and no tracked credential file or config; only
+ * the archive enters the scratch and its lock must survive it.
  */
 import { describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -17,10 +17,11 @@ async function git(dir: string, ...args: string[]): Promise<string> {
   return result.stdout;
 }
 
-async function repoWith(files: Record<string, string>): Promise<{ dir: string; commit: string }> {
+async function repoWith(files: Record<string, string>, links: Record<string, string> = {}): Promise<{ dir: string; commit: string }> {
   const dir = mkdtempSync(join(tmpdir(), 'strata-cli-source-'));
   await git(dir, 'init', '-q');
   for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), content);
+  for (const [name, target] of Object.entries(links)) symlinkSync(target, join(dir, name));
   await git(dir, 'add', '-A');
   await git(dir, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'init');
   const commit = (await git(dir, 'rev-parse', 'HEAD')).trim();
@@ -42,6 +43,7 @@ describe('B3 source contract', () => {
       'package.json': '{"name":"demo","private":true}\n',
       'bun.lock': '{}\n',
       '.gitignore': 'ignored.txt\n',
+      'a name with spaces.txt': 'spaced\n',
     });
     const scratch = mkdtempSync(join(tmpdir(), 'strata-cli-source-scratch-'));
     try {
@@ -51,6 +53,7 @@ describe('B3 source contract', () => {
       await archiveSource(checked, scratch);
       expect(existsSync(join(scratch, 'package.json'))).toBe(true);
       expect(existsSync(join(scratch, 'bun.lock'))).toBe(true);
+      expect(existsSync(join(scratch, 'a name with spaces.txt'))).toBe(true);
       expect(existsSync(join(scratch, 'ignored.txt'))).toBe(false);
       expect(existsSync(join(scratch, '.git'))).toBe(false);
     } finally {
@@ -69,7 +72,7 @@ describe('B3 source contract', () => {
     }
   });
 
-  it('refuses a wrong or unknown commit', async () => {
+  it('refuses a wrong, unknown, short or symbolic commit', async () => {
     const { dir, commit } = await repoWith({ 'package.json': '{"name":"demo"}\n', 'bun.lock': '{}\n' });
     try {
       writeFileSync(join(dir, 'second.txt'), 'second\n');
@@ -77,6 +80,8 @@ describe('B3 source contract', () => {
       await git(dir, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'second');
       expect(await refusal(dir, commit)).toMatch(/not the expected commit/);
       expect(await refusal(dir, 'f'.repeat(40))).toMatch(/does not contain commit/);
+      expect(await refusal(dir, commit.slice(0, 12))).toMatch(/full 40-hex/);
+      expect(await refusal(dir, 'HEAD')).toMatch(/full 40-hex/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -91,7 +96,7 @@ describe('B3 source contract', () => {
     }
   });
 
-  it('refuses a tracked .dev.vars or .env file', async () => {
+  it('refuses a tracked .dev.vars, .env or credential config file', async () => {
     const devVars = await repoWith({ 'package.json': '{"name":"demo"}\n', 'bun.lock': '{}\n', '.dev.vars': 'SECRET=1\n' });
     try {
       expect(await refusal(devVars.dir)).toMatch(/tracked credential file \.dev\.vars/);
@@ -103,6 +108,48 @@ describe('B3 source contract', () => {
       expect(await refusal(envFile.dir)).toMatch(/tracked credential file \.env\.local/);
     } finally {
       rmSync(envFile.dir, { recursive: true, force: true });
+    }
+    const npmrc = await repoWith({ 'package.json': '{"name":"demo"}\n', 'bun.lock': '{}\n', '.npmrc': '//registry.npmjs.org/:_authToken=secret\n' });
+    try {
+      const message = await refusal(npmrc.dir);
+      expect(message).toMatch(/tracked credential config \.npmrc/);
+      expect(message).toMatch(/\.npmrc/);
+    } finally {
+      rmSync(npmrc.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses when the tracked lock does not survive git archive (export-ignore)', async () => {
+    const { dir } = await repoWith({
+      'package.json': '{"name":"demo"}\n',
+      'bun.lock': '{}\n',
+      '.gitattributes': 'bun.lock export-ignore\n',
+    });
+    const scratch = mkdtempSync(join(tmpdir(), 'strata-cli-source-exportignore-'));
+    try {
+      const checked = await checkSource(dir);
+      let message = '';
+      try {
+        await archiveSource(checked, scratch);
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toMatch(/bun\.lock is missing after git archive/);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a symlinked bun.lock', async () => {
+    const { dir } = await repoWith(
+      { 'package.json': '{"name":"demo"}\n', 'real.lock': '{}\n' },
+      { 'bun.lock': 'real.lock' },
+    );
+    try {
+      expect(await refusal(dir)).toMatch(/bun\.lock is a symlink/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

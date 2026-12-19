@@ -1,7 +1,8 @@
 /**
  * B3/L12: the CLI's loopback OIDC flow with PKCE against a stub control plane:
  * a 0600 token file, a one-time code bound to the challenge, spent on a wrong
- * verifier or a replay, and a listener that answers only /callback.
+ * verifier or a replay, https except loopback, refused redirects, and a
+ * listener that answers only the first GET /callback.
  */
 import { describe, expect, it } from 'bun:test';
 import { createHash, randomBytes } from 'node:crypto';
@@ -9,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { login } from '../../cli/login';
+import { login, openBrowser } from '../../cli/login';
 
 interface StubCode {
   challenge: string;
@@ -23,6 +24,8 @@ interface StubState {
   logins: number;
   // When set, /login ignores the received challenge and binds this one.
   bindChallenge: string | null;
+  // When set, the token exchange answers a redirect instead of a token.
+  redirectToken: boolean;
 }
 
 function startStub(): {
@@ -37,6 +40,7 @@ function startStub(): {
     lastChallenge: '',
     logins: 0,
     bindChallenge: null,
+    redirectToken: false,
   };
   const TOKEN = 'stub-bearer-token-0123456789';
   const server = Bun.serve({
@@ -57,6 +61,9 @@ function startStub(): {
         return new Response(null, { status: 302, headers: { location: `${redirect}?code=${code}` } });
       }
       if (request.method === 'POST' && url.pathname === '/_strata/c/cli/token') {
+        if (state.redirectToken) {
+          return new Response(null, { status: 302, headers: { location: 'http://example.invalid/token' } });
+        }
         let body: { code?: unknown; code_verifier?: unknown } = {};
         try {
           body = (await request.json()) as { code?: unknown; code_verifier?: unknown };
@@ -95,7 +102,7 @@ function startStub(): {
 }
 
 describe('B3/L12 CLI login', () => {
-  it('stores the bearer 0600 via the loopback callback and answers only /callback', async () => {
+  it('stores the bearer 0600 via the first loopback GET /callback and answers only /callback', async () => {
     const stub = startStub();
     const configHome = mkdtempSync(join(tmpdir(), 'strata-cli-login-'));
     const previous = process.env.XDG_CONFIG_HOME;
@@ -119,8 +126,8 @@ describe('B3/L12 CLI login', () => {
           }
           const redirect = new URL(parsed.searchParams.get('redirect_uri') ?? '');
           redirectOrigin = redirect.origin;
-          if (redirect.origin !== redirectOrigin || redirect.pathname !== '/callback') {
-            throw new Error('unexpected loopback redirect');
+          if (redirect.protocol !== 'http:' || redirect.hostname !== '127.0.0.1' || redirect.pathname !== '/callback') {
+            throw new Error(`unexpected loopback redirect: ${redirect.href}`);
           }
           const other = await fetch(`${redirect.origin}/not-callback`);
           expect(other.status).toBe(404);
@@ -128,6 +135,11 @@ describe('B3/L12 CLI login', () => {
           expect(response.status).toBe(200);
           const body = await response.text();
           expect(body.includes('You may close this window')).toBe(true);
+          // F6: other methods get 405, and a second GET changes nothing.
+          const post = await fetch(`${redirect.origin}/callback`, { method: 'POST' });
+          expect(post.status).toBe(405);
+          const second = await fetch(`${redirect.origin}/callback?code=other`);
+          expect(second.status).toBe(410);
         },
       });
       expect(result.control_plane).toBe(stub.url);
@@ -201,6 +213,124 @@ describe('B3/L12 CLI login', () => {
       else process.env.XDG_CONFIG_HOME = previous;
       await stub.stop();
       rmSync(configHome, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when the first callback carries no code (not retriable)', async () => {
+    const stub = startStub();
+    const configHome = mkdtempSync(join(tmpdir(), 'strata-cli-login-nocode-'));
+    const previous = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = configHome;
+    try {
+      const started = Date.now();
+      let message = '';
+      try {
+        await login({
+          controlPlane: stub.url,
+          timeoutMs: 5000,
+          openUrl: async (url) => {
+            const parsed = new URL(url);
+            const redirect = parsed.searchParams.get('redirect_uri') ?? '';
+            const response = await fetch(redirect);
+            expect(response.status).toBe(400);
+          },
+        });
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toMatch(/callback carried no code/);
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previous;
+      await stub.stop();
+      rmSync(configHome, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a redirecting token exchange and stores nothing', async () => {
+    const stub = startStub();
+    stub.state.redirectToken = true;
+    const configHome = mkdtempSync(join(tmpdir(), 'strata-cli-login-redirect-'));
+    const previous = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = configHome;
+    try {
+      let message = '';
+      try {
+        await login({
+          controlPlane: stub.url,
+          openUrl: async (url) => {
+            const response = await fetch(url);
+            expect(response.status).toBe(200);
+          },
+        });
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toMatch(/token exchange failed/);
+      expect(message).toMatch(/redirects are refused/);
+      let missing = false;
+      try {
+        statSync(join(configHome, 'strata', 'cli.json'));
+      } catch {
+        missing = true;
+      }
+      expect(missing).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previous;
+      await stub.stop();
+      rmSync(configHome, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses plain http off loopback and never echoes the configured URL', async () => {
+    for (const bad of ['http://example.com:4321/api', 'ftp://127.0.0.1:9999', 'not a url secret-token-xyz']) {
+      let message = '';
+      try {
+        await login({ controlPlane: bad, timeoutMs: 200 });
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toMatch(/control plane URL/);
+      expect(message.includes('example.com')).toBe(false);
+      expect(message.includes('secret-token-xyz')).toBe(false);
+      expect(message.includes('9999')).toBe(false);
+    }
+  });
+
+  it('prints the URL and completes when no opener exists', async () => {
+    const stub = startStub();
+    const configHome = mkdtempSync(join(tmpdir(), 'strata-cli-login-noopener-'));
+    const emptyPath = mkdtempSync(join(tmpdir(), 'strata-cli-login-nopath-'));
+    const previousConfig = process.env.XDG_CONFIG_HOME;
+    const previousPath = process.env.PATH;
+    process.env.XDG_CONFIG_HOME = configHome;
+    process.env.PATH = emptyPath;
+    const printed: string[] = [];
+    const previousError = console.error;
+    console.error = (...args: unknown[]) => printed.push(args.map(String).join(' '));
+    try {
+      const result = await login({
+        controlPlane: stub.url,
+        openUrl: async (url) => {
+          expect(openBrowser(url)).toBe(false);
+          const response = await fetch(url);
+          expect(response.status).toBe(200);
+        },
+      });
+      const config = JSON.parse(readFileSync(result.config_path, 'utf8')) as Record<string, unknown>;
+      expect(config.access_token).toBe('stub-bearer-token-0123456789');
+      expect(printed.join('\n')).toContain('open this URL to sign in:');
+      expect(printed.join('\n')).toContain('/_strata/c/login');
+    } finally {
+      console.error = previousError;
+      process.env.PATH = previousPath;
+      if (previousConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previousConfig;
+      await stub.stop();
+      rmSync(configHome, { recursive: true, force: true });
+      rmSync(emptyPath, { recursive: true, force: true });
     }
   });
 

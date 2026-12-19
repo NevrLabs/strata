@@ -17,7 +17,16 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { buildEnvironment, buildStep, createScratch, installStep, prepareRow, runBuild } from '../../cli/build';
+import {
+  buildEnvironment,
+  buildStep,
+  createScratch,
+  defaultBuildId,
+  installStep,
+  prepareRow,
+  runBuild,
+  scrub,
+} from '../../cli/build';
 import { runCommand } from '../../cli/proc';
 
 function tempDir(prefix: string): string {
@@ -70,6 +79,49 @@ describe('B3 build step boundaries', () => {
     }
   });
 
+  it('F1: the default build id is legal and unsafe ids are refused with the reason', () => {
+    const id = defaultBuildId();
+    expect(id).toMatch(/^local-\d{8}t\d{6}z-[0-9a-f]{8}$/);
+    const prepared = prepareRow({
+      site: 'demo',
+      source: '/tmp/whatever',
+      source_commit: 'a'.repeat(40),
+      target: 'docker',
+      runner: 'local',
+      build_id: id,
+    });
+    expect(prepared.build_id).toBe(id);
+    for (const bad of ['Local-20260101T010101Z-abcdef12', 'ci 1', '-x', 'a'.repeat(120)]) {
+      let message = '';
+      try {
+        prepareRow({
+          site: 'demo',
+          source: '/tmp/whatever',
+          source_commit: 'a'.repeat(40),
+          target: 'docker',
+          runner: 'local',
+          build_id: bad,
+        });
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toMatch(/unsafe --build-id/);
+    }
+    let cloudflare = '';
+    try {
+      prepareRow({
+        site: 'demo',
+        source: '/tmp/whatever',
+        source_commit: 'a'.repeat(40),
+        target: 'cloudflare',
+        runner: 'local',
+      });
+    } catch (error) {
+      cloudflare = error instanceof Error ? error.message : String(error);
+    }
+    expect(cloudflare).toMatch(/D1 \(P1\)/);
+  });
+
   it('runs the build step with exactly PATH, HOME, TMPDIR and STRATA_ADAPTER', async () => {
     const previousTmp = process.env.TMPDIR;
     const previousCanary = process.env.STRATA_TEST_CANARY;
@@ -87,7 +139,9 @@ describe('B3 build step boundaries', () => {
         [
           "import { writeFileSync } from 'node:fs';",
           "const record = { env: Object.fromEntries(Object.entries(Bun.env)), argv: process.argv, cwd: process.cwd() };",
-          "writeFileSync(process.env.HOME + '/env-record.json', JSON.stringify(record));",
+          // F8: the record is written relative to the child's cwd, not HOME,
+          // so an inherited HOME cannot hide it (the repaired (b)).
+          "writeFileSync('env-record.json', JSON.stringify(record));",
           '',
         ].join('\n'),
       );
@@ -112,14 +166,26 @@ describe('B3 build step boundaries', () => {
       // A receipt for the same scratch carries no canary either.
       mkdirSync(join(scratch, 'dist', 'client', '_astro'), { recursive: true });
       mkdirSync(join(scratch, 'dist', 'server'), { recursive: true });
-      const manifest = { adapterName: 'strata-bun', base: '/', assets: ['/_headers', '/_astro/a.js'] };
+      mkdirSync(join(scratch, '.strata-build'), { recursive: true });
       writeFileSync(
-        join(scratch, 'dist', 'server', 'entry.mjs'),
-        `const _manifest = _deserializeManifest((${JSON.stringify(manifest)}), undefined, import.meta.url);\nexport { _manifest };\n`,
+        join(scratch, '.strata-build', 'account.json'),
+        JSON.stringify([
+          'client/_astro/a.js',
+          'client/_headers',
+          'client/index.html',
+          'server/entry.mjs',
+        ]),
       );
+      writeFileSync(join(scratch, 'dist', 'server', 'entry.mjs'), 'export const entry = 1;\n');
       writeFileSync(join(scratch, 'dist', 'client', '_headers'), '/_astro/*\n');
       writeFileSync(join(scratch, 'dist', 'client', '_astro', 'a.js'), 'console.log(1);\n');
+      writeFileSync(join(scratch, 'dist', 'client', 'index.html'), '<!doctype html>\n');
       writeFileSync(join(scratch, 'node_modules', 'astro', 'package.json'), '{"version":"7.5.1"}\n');
+      mkdirSync(join(scratch, 'node_modules', '@nevrlabs', 'strata'), { recursive: true });
+      writeFileSync(
+        join(scratch, 'node_modules', '@nevrlabs', 'strata', 'package.json'),
+        '{"name":"@nevrlabs/strata","version":"0.0.0"}\n',
+      );
       const { receipt } = await import('../../cli/artifact');
       receipt({
         dist: join(scratch, 'dist'),
@@ -129,6 +195,7 @@ describe('B3 build step boundaries', () => {
         commit: 'b'.repeat(40),
         mode: 'server',
         target: 'docker',
+        adapter: 'bun',
       });
       for (const file of allFiles(scratch)) {
         const text = readFileSync(file, 'utf8');
@@ -142,6 +209,20 @@ describe('B3 build step boundaries', () => {
       if (previousCanary === undefined) delete process.env.STRATA_TEST_CANARY;
       else process.env.STRATA_TEST_CANARY = previousCanary;
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('F8: a scrubbed child error tail carries no environment value', () => {
+    const previous = process.env.STRATA_TEST_CANARY;
+    const canary = 'ab'.repeat(16);
+    process.env.STRATA_TEST_CANARY = canary;
+    try {
+      const tail = scrub(`fatal: refused ${canary} and more`);
+      expect(tail.includes(canary)).toBe(false);
+      expect(tail).toContain('[redacted]');
+    } finally {
+      if (previous === undefined) delete process.env.STRATA_TEST_CANARY;
+      else process.env.STRATA_TEST_CANARY = previous;
     }
   });
 
