@@ -144,7 +144,7 @@ export async function buildStep(scratch: string, adapter: string, log: Logger = 
     ['bun', 'run', '--no-env-file', './node_modules/astro/bin/astro.mjs', 'build'],
     {
       cwd: scratch,
-      env: process.env,
+      env: { ...process.env, ...buildEnvironment(scratch, adapter) },
     },
   );
   if (buildResult.code !== 0) {
