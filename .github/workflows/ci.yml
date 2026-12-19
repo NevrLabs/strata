@@ -180,6 +180,8 @@ jobs:
             done
             env PATH="$SHIM:$PATH" bash scripts/smoke.sh > "$PROOF/$log" 2>&1 &
             smoke_pid=$!
+            sleep 2
+            echo "smoke pid $smoke_pid: $(grep -E '^(SigIgn|SigBlk|SigCgt)' "/proc/$smoke_pid/status" 2>/dev/null | tr '\n' ' ') | step $$: $(grep -E '^(SigIgn|SigBlk)' "/proc/$$/status" | tr '\n' ' ') | children: $(pgrep -P "$smoke_pid" | tr '\n' ' ')"
             ( sleep 300; kill -KILL "$smoke_pid" 2>/dev/null ) >/dev/null 2>&1 &  # its streams are not the step's: an orphaned sleep must not hold them
             watchdog_pid=$!
           }
@@ -207,6 +209,8 @@ jobs:
           run_with smoke-interrupted.log
           await_signin "$PROOF/smoke-interrupted.log" || { echo "::error::the smoke did not reach its sign-in probe, or ended, before it could be interrupted"; tail -5 "$PROOF/smoke-interrupted.log"; kill -KILL "$smoke_pid" 2>/dev/null || true; exit 1; }
           kill -TERM "$smoke_pid"
+          sleep 3
+          echo "after TERM: alive=$(kill -0 "$smoke_pid" 2>/dev/null && echo yes || echo no), state=$(grep -E '^(State|SigIgn|SigBlk|SigCgt)' "/proc/$smoke_pid/status" 2>/dev/null | tr '\n' ' '), foreground children: $(pgrep -P "$smoke_pid" | tr '\n' ' ')"
           finish_run ri
           after_tree=$(tree_hash) || { echo "::error::dist could not be hashed after the run"; exit 1; }
           if [ "$ri" = 143 ] && grep -q '^- ✅ /_strata/login is routed' "$PROOF/smoke-interrupted.log" && [ "$after_tree" = "$before_tree" ] && [ -z "$(state_left)" ]; then
