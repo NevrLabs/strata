@@ -772,7 +772,7 @@ jobs:
       - name: Build the repository site with STRATA_ADAPTER=bun
         if: ${{ !cancelled() }}
         run: |
-          set +euo pipefail
+          set -uo pipefail
           . /tmp/nonode.env; no_node
           start=$(date +%s%3N)
           STRATA_ADAPTER=bun bun ./node_modules/astro/bin/astro.mjs build > /tmp/build.log 2>&1
@@ -935,6 +935,7 @@ jobs:
           echo "SPIKE_LOCK consumer: frozen install verified"
           if ! STRATA_ADAPTER=bun bun run --no-env-file ./node_modules/astro/bin/astro.mjs build > /tmp/b3-packed-build.log 2>&1; then cat /tmp/b3-packed-build.log; exit 1; fi
           test -f dist/server/entry.mjs
+          echo "B3_PACKED manifest-probe: $(grep -ohE '.{0,12}(_deserializeManifest|rootDir).{0,60}' dist/server/entry.mjs dist/server/chunks/*.mjs 2>/dev/null | head -2 | tr '\n' ' ' | cut -c1-240)"
           echo "B3_PACKED label=packed-build rc=0 entry_exists=1 adapter=bun"
           mkdir -p "$GITHUB_WORKSPACE/b3-artifacts"
           cp bun.lock "$GITHUB_WORKSPACE/b3-artifacts/consumer.bun.lock"

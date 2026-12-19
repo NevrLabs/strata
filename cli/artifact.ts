@@ -91,53 +91,124 @@ function commonProblem(rel: string, info: Stats): string | null {
   return null;
 }
 
-/** Find the JSON object injected as `_deserializeManifest(({...}), …)`. */
+/**
+ * Find the serialized manifest object embedded in a server chunk. The bundler
+ * may rename `_deserializeManifest`, so locate the object by its own required
+ * shape (a JSON object with `rootDir` and the `assets` array) instead of
+ * relying on a call-site alias; 7.5.1 exposed the alias, 7.5.2's output does
+ * not keep it stable.
+ */
+function parseObjectAt(text: string, start: number): string | null {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"' || ch === "'") inString = false;
+      continue;
+    }
+    if (ch === '"' || ch === "'") inString = true;
+    else if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+function decodeLiteral(quote: string, raw: string): string {
+  if (quote === '"') {
+    try {
+      return JSON.parse(raw) as string;
+    } catch {
+      return raw.slice(1, -1);
+    }
+  }
+  return raw.slice(1, -1).replace(/\\(['\\])/g, '$1');
+}
+
+/** Tolerant reader for a minified object literal (unquoted keys, single quotes). */
+function looseManifest(slice: string): { assets: string[]; base: string; adapterName: string } | null {
+  const assetsMatch = /(?:["']?assets["']?\s*:\s*)\[/.exec(slice);
+  if (!assetsMatch) return null;
+  const open = assetsMatch.index + assetsMatch[0].length - 1;
+  let depth = 0;
+  let inString: string | null = null;
+  let escaped = false;
+  let close = -1;
+  for (let i = open; i < slice.length; i += 1) {
+    const ch = slice[i] as string;
+    if (inString !== null) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === inString) inString = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") inString = ch;
+    else if (ch === '[') depth += 1;
+    else if (ch === ']') {
+      depth -= 1;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (close < 0) return null;
+  const arrayText = slice.slice(open + 1, close);
+  const assets: string[] = [];
+  const literal = /(["'])((?:\\.|(?!\1)[^\\])*)\1/g;
+  for (const match of arrayText.matchAll(literal)) {
+    const quote = match[1] as string;
+    const value = decodeLiteral(quote, `${quote}${match[2] as string}${quote}`);
+    assets.push(value);
+  }
+  const strip = arrayText.replace(literal, '').replace(/[\s,]/g, '');
+  if (strip !== '') return null;
+  const adapter = /["']?adapterName["']?\s*:\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/.exec(slice);
+  const base = /["']?base["']?\s*:\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/.exec(slice);
+  return {
+    assets,
+    adapterName: adapter ? decodeLiteral(adapter[1] as string, `${adapter[1] as string}${adapter[2] as string}${adapter[1] as string}`) : '',
+    base: base ? decodeLiteral(base[1] as string, `${base[1] as string}${base[2] as string}${base[1] as string}`) : '/',
+  };
+}
+
 function extractManifest(files: Entry[]): { assets: string[]; base: string; adapterName: string } | null {
-  const marker = '_deserializeManifest((';
   for (const file of files) {
     if (!file.info.isFile()) continue;
     const text = readFileSync(file.abs, 'utf8');
-    const at = text.indexOf(marker);
-    if (at < 0) continue;
-    const start = text.indexOf('{', at + marker.length);
-    if (start < 0) continue;
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    let end = -1;
-    for (let i = start; i < text.length; i += 1) {
-      const ch = text[i];
-      if (inString) {
-        if (escaped) escaped = false;
-        else if (ch === '\\') escaped = true;
-        else if (ch === '"') inString = false;
-        continue;
-      }
-      if (ch === '"') inString = true;
-      else if (ch === '{') depth += 1;
-      else if (ch === '}') {
-        depth -= 1;
-        if (depth === 0) {
-          end = i + 1;
-          break;
-        }
+    const starts = new Set<number>();
+    for (const pattern of [/(?:"rootDir"|rootDir)\s*:/g, /(?:"adapterName"|adapterName)\s*:/g]) {
+      for (const match of text.matchAll(pattern)) {
+        const at = match.index;
+        if (at !== undefined && at > 0) starts.add(text.lastIndexOf('{', at));
       }
     }
-    if (end < 0) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text.slice(start, end));
-    } catch {
-      continue;
+    for (const start of starts) {
+      if (start < 0) continue;
+      const slice = parseObjectAt(text, start);
+      if (slice === null) continue;
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(slice);
+      } catch {
+        parsed = looseManifest(slice);
+      }
+      if (typeof parsed !== 'object' || parsed === null) continue;
+      const manifest = parsed as { assets?: unknown; base?: unknown; adapterName?: unknown };
+      if (Array.isArray(manifest.assets) && manifest.assets.every((item) => typeof item === 'string')) {
+        return {
+          assets: manifest.assets,
+          base: typeof manifest.base === 'string' ? manifest.base : '/',
+          adapterName: typeof manifest.adapterName === 'string' ? manifest.adapterName : '',
+        };
+      }
     }
-    if (typeof parsed !== 'object' || parsed === null) continue;
-    const manifest = parsed as { assets?: unknown; base?: unknown; adapterName?: unknown };
-    if (!Array.isArray(manifest.assets) || !manifest.assets.every((item) => typeof item === 'string')) continue;
-    return {
-      assets: manifest.assets as string[],
-      base: typeof manifest.base === 'string' ? manifest.base : '/',
-      adapterName: typeof manifest.adapterName === 'string' ? manifest.adapterName : '',
-    };
   }
   return null;
 }
