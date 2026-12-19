@@ -26,8 +26,8 @@ export default function bunAdapter() {
   let outDir = null;
   /** @type {string} */
   let base = '/';
-  /** @type {Set<string>} */
-  const ssrFiles = new Set();
+  /** @type {Map<string, 'asset' | 'chunk'>} */
+  const ssrFiles = new Map();
   /** @type {string[]} */
   let manifestAssets = [];
 
@@ -76,7 +76,9 @@ export default function bunAdapter() {
                 generateBundle(_options, bundle) {
                   for (const [fileName, output] of Object.entries(bundle)) {
                     if (fileName.startsWith('.vite/')) continue;
-                    if (output && typeof output === 'object') ssrFiles.add(fileName);
+                    if (output && typeof output === 'object') {
+                      ssrFiles.set(fileName, output.type === 'asset' ? 'asset' : 'chunk');
+                    }
                   }
                 },
               },
@@ -113,15 +115,16 @@ export default function bunAdapter() {
         if (outDir === null) return;
         const outHref = outDir.href.endsWith('/') ? outDir.href : `${outDir.href}/`;
         const accountUrl = new URL('../.strata-build/account.json', outHref);
-        const moved = new Set(manifestAssets.map(relativeAsset));
         const account = new Set();
+        // The client assets the build listed for `client/`.
         for (const asset of manifestAssets) account.add(`client/${relativeAsset(asset)}`);
-        for (const fileName of ssrFiles) {
-          // An SSR-emitted asset that Astro moves to `client/` is already in
-          // the manifest account as a client file; everything else stays under
-          // `dist/server/`.
-          if (moved.has(fileName)) continue;
+        for (const [fileName, kind] of ssrFiles) {
+          // The SSR bundle's own emitted filenames live under `server/`. An
+          // SSR-emitted asset (Astro may move it to `client/` or leave it in
+          // `server/`) is accounted wherever the build wrote it; the worker
+          // hashes client assets into `_astro`, so this can be either side.
           account.add(`server/${fileName}`);
+          if (kind === 'asset') account.add(`client/${fileName}`);
         }
         void dir;
         const sorted = [...account].sort();
