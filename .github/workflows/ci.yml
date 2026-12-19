@@ -206,7 +206,7 @@ jobs:
           #    the log, with some twenty probes still to run: dist byte-for-byte, nothing left.
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
           before_tree=$(tree_hash) || exit 1
-          run_with smoke-interrupted.log
+          run_with smoke-interrupted.log || { echo "::error::the smoke could not be started for the proof (its shims or its log directory)"; exit 1; }
           await_probe "$PROOF/smoke-interrupted.log" || { echo "::error::the smoke did not reach its read-audit probe, or ended, before it could be interrupted"; tail -5 "$PROOF/smoke-interrupted.log"; kill -KILL "$smoke_pid" 2>/dev/null || true; exit 1; }
           kill -TERM "$smoke_pid"
           finish_run ri
@@ -223,7 +223,7 @@ jobs:
           #    shim, during the D1 drop): the cleanup runs to its end and nothing is left.
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
           before_tree=$(tree_hash) || exit 1
-          run_with smoke-signalled.log pnpm-signal
+          run_with smoke-signalled.log pnpm-signal || { echo "::error::the smoke could not be started for the proof (its shims or its log directory)"; exit 1; }
           await_probe "$PROOF/smoke-signalled.log" || { echo "::error::the smoke did not reach its read-audit probe, or ended, before it could be interrupted"; tail -5 "$PROOF/smoke-signalled.log"; kill -KILL "$smoke_pid" 2>/dev/null || true; exit 1; }
           kill -TERM "$smoke_pid"
           finish_run sg
@@ -240,7 +240,7 @@ jobs:
           #    appended bytes are the developer's, not the smoke's to undo.
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
           before_tree=$(tree_hash) || exit 1
-          run_with smoke-appended.log curl-append
+          run_with smoke-appended.log curl-append || { echo "::error::the smoke could not be started for the proof (its shims or its log directory)"; exit 1; }
           finish_run ap
           ap_fired=1; fired curl-append && ap_fired=0
           edited=$(printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\nNEW=from-an-edit\n' | sha256sum | cut -d' ' -f1) || exit 1
@@ -257,7 +257,7 @@ jobs:
           # 5. A rebuild's successor at the pathname mid-run (a different file, no marker, put in
           #    place by rename) is left alone.
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
-          run_with smoke-replaced.log curl-replace
+          run_with smoke-replaced.log curl-replace || { echo "::error::the smoke could not be started for the proof (its shims or its log directory)"; exit 1; }
           finish_run rp
           rp_fired=1; fired curl-replace && rp_fired=0
           successor=$(printf '# a rebuild emitted new bindings while the smoke ran\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\nNEW=from-the-build\n' | sha256sum | cut -d' ' -f1) || exit 1
