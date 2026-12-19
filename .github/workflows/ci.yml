@@ -924,13 +924,16 @@ jobs:
           test -n "$tgz"
           mv "$tgz" "$PACK/site/nevrlabs-strata-0.0.0.tgz"
           cp -R test/fixtures/consumer/. "$PACK/site/"
+          mkdir -p "$PACK/site/public"
+          cp public/_headers "$PACK/site/public/_headers"
           ls -l "$PACK/site/nevrlabs-strata-0.0.0.tgz"
           cd "$PACK/site"
-          bun install > /tmp/b3-packed-install.log 2>&1
-          echo "SPIKE_LOCK consumer: bun install generated bun.lock from pnpm-lock.yaml"
-          bun install --frozen-lockfile > /tmp/b3-packed-frozen.log 2>&1
+          rm -f pnpm-lock.yaml
+          if ! bun install > /tmp/b3-packed-install.log 2>&1; then cat /tmp/b3-packed-install.log; exit 1; fi
+          echo "SPIKE_LOCK consumer: bun install generated bun.lock (no fixture lockfile committed)"
+          if ! bun install --frozen-lockfile > /tmp/b3-packed-frozen.log 2>&1; then cat /tmp/b3-packed-frozen.log; exit 1; fi
           echo "SPIKE_LOCK consumer: frozen install verified"
-          STRATA_ADAPTER=bun bun run --no-env-file ./node_modules/astro/bin/astro.mjs build > /tmp/b3-packed-build.log 2>&1
+          if ! STRATA_ADAPTER=bun bun run --no-env-file ./node_modules/astro/bin/astro.mjs build > /tmp/b3-packed-build.log 2>&1; then cat /tmp/b3-packed-build.log; exit 1; fi
           test -f dist/server/entry.mjs
           echo "B3_PACKED label=packed-build rc=0 entry_exists=1 adapter=bun"
           mkdir -p "$GITHUB_WORKSPACE/.b3-artifacts"
@@ -1090,7 +1093,8 @@ jobs:
       - name: Install Bun 1.4.5 from the pinned release zip (sha256 checked)
         run: |
           set -euo pipefail
-          BUN_SHA=94559b3b52995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
+          BUN_SHA=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
+          [ "${#BUN_SHA}" = 64 ]
           ARCH_DIR="$RUNNER_TEMP/b3-bun"
           rm -rf "$ARCH_DIR"
           mkdir -p "$ARCH_DIR"
@@ -1154,6 +1158,8 @@ jobs:
           rm -rf "$SITE"
           mkdir -p "$SITE"
           cp -R test/fixtures/consumer/. "$SITE/"
+          mkdir -p "$SITE/public"
+          cp public/_headers "$SITE/public/_headers"
           cp .b3-artifacts/nevrlabs-strata-0.0.0.tgz "$SITE/nevrlabs-strata-0.0.0.tgz"
           cp .b3-artifacts/consumer.bun.lock "$SITE/bun.lock"
           printf 'node_modules/\ndist/\n.astro/\n.wrangler/\n' > "$SITE/.gitignore"
@@ -1214,6 +1220,7 @@ jobs:
             console.log(`image: ${r.deploy.image}`);
           ' > /tmp/b3-image.log 2>&1; then
             image=$(tail -1 /tmp/b3-image.log | sed 's/^image: //')
+            echo "image: $image"
             echo "B2_RESULT label=bun-build rc=0 build_id=$BUILD_ID image=$image status=staged-locally" | tee -a "$RESULTS"
           else
             cat /tmp/b3-image.log 2>/dev/null || true
@@ -1315,6 +1322,7 @@ jobs:
             esac ;;
           esac
           if [ "$read_code" = 200 ] && grep -q 'Level 4 body' /tmp/b3-page.html && [ "$ok_audit" = 1 ]; then
+            echo "audit rows after one read: +$((after - before))"
             echo "B2_RESULT label=k12-container-audit-row rc=0 status=$read_code rows_before=$before rows_after=$after" | tee -a "$RESULTS"
           else
             echo "B2_RESULT label=k12-container-audit-row rc=1 status=$read_code rows_before=$before rows_after=$after" | tee -a "$RESULTS"
@@ -1350,6 +1358,7 @@ jobs:
             sleep 0.1
           done
           if [ "$stop_rc" = 0 ] && [ "$closed" = yes ]; then
+            echo "port closed after stop: $closed"
             echo "B2_RESULT label=shutdown-after-probes rc=0 stop_exit=$stop_rc port_closed=$closed" | tee -a "$RESULTS"
           else
             echo "B2_RESULT label=shutdown-after-probes rc=1 stop_exit=$stop_rc port_closed=$closed" | tee -a "$RESULTS"

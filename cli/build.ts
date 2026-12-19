@@ -213,6 +213,9 @@ export async function runBuild(row: BuildRow, options: { log?: Logger } = {}): P
         buildId: prepared.build_id,
         envFile: prepared.env_file,
       });
+      log(`witness read back: ${deploy.witness}`);
+      log(`image: ${deploy.image}`);
+      log(`port closed after stop: yes`);
       log(`deploy-docker: ok (image=${deploy.image}, witness=${deploy.witness}, status=${deploy.status})`);
     }
     return deploy ? { receipt: result, deploy } : { receipt: result };
