@@ -251,8 +251,8 @@ the built Worker. They prove different things.
    `resolveReader` answers anonymous whenever `authConfig(env)` is null, which needs `OIDC_ISSUER`,
    `OIDC_CLIENT_ID` and a `SESSION_SECRET` of 32 or more characters (`src/auth/index.ts:164-165`,
    `src/auth/config.ts:33-37`), and the smoke preview lacks `SESSION_SECRET` alone
-   (`wrangler.jsonc:7-8` already sets the other two; `scripts/smoke.sh:229`,
-   `.github/workflows/ci.yml:50-53`). A1 sets the session secret **after the build, in a site the smoke owns** (the
+   (`wrangler.jsonc:7-8` already sets the other two; `scripts/smoke.sh:164`,
+   `.github/workflows/ci.yml:83-89`). A1 sets the session secret **after the build, in a site the smoke owns** (the
     issuer and the client id already come from `wrangler.jsonc`). CI builds first and runs the
     smoke on the built Worker afterwards (`.github/workflows/ci.yml`), and the Cloudflare Vite
     plugin reads, at preview time, the worker config and the local bindings file from the output
@@ -276,20 +276,29 @@ the built Worker. They prove different things.
     the migrations are applied to it before the seed, and the preview's persistence root is that
     root's `.wrangler/state`, so the two read one place and a developer's `.wrangler/state` is
     never touched — no adapter option is needed for it. Cleanup is armed before the directory
-    exists: on success, failure and interrupt it stops the preview, waits for it, removes the
-    private directory, and ends non-zero if that fails; INT and TERM are ignored once cleanup has
-    its status. CI proves the property rather than the mechanism, around seven runs: `dist` is
+    exists: on success, failure and interrupt it stops the preview and waits for it with a bound
+    (TERM, ten seconds, KILL, five more), judging by the port and not by a process it holds. The
+    preview is the installed Astro CLI started in the foreground (`--ignore-lock`; left to itself
+    it backgrounds a listener when an agent runs it), whatever still answers on the port when the
+    wait ends keeps its site, ends the run non-zero and is said, and the smoke refuses to start
+    while the port already answers, so it never probes another server
+    (`scripts/smoke.sh:37-60`, `:173`). INT and TERM are ignored once cleanup has its status. CI
+    proves the property rather than the mechanism, around seven runs: `dist` is
     hashed and the checkout root listed before and after each; after an interruption, with an
     edit and with a rebuild's successor arriving mid-run, the tree and the root are as they were
     and the private directory is gone; a link at the bindings pathname pointing outside the tree
-    is never written through; a developer's file at the root under a scratch name survives. The
-    links into the checkout are writable by the same account, not read-only mounts; the preview
-    writes through none of them. Every `run` starts from an empty D1 state of its
+    is never written through; a developer's file at the root under a scratch name survives. What
+    those proofs measure is `dist` and the checkout's top-level names: a write inside
+    `node_modules` or `.wrangler/` through one of the four links would show in neither, and is not
+    claimed — the links are writable by the same account, not read-only mounts, and the preview is
+    given no reason to write through them (it runs from the private site, with no lock file). The
+    record that names the preview's Worker configs is rebased only inside `dist`, the tree that
+    was copied (`scripts/smoke.sh:131-141`). Every `run` starts from an empty D1 state of its
     own, because the seed inserts fixed ids
    (`test/fixtures/seed.sql:3-36`), which a database that already holds them refuses. The seed must
    not delete its rows first to make room: after A2 the publication log names the fixture's
    published revisions, and neither its rows nor the revisions they name can be deleted (§12.4), so
-   under D1's foreign-key enforcement that seed fails. What follows describes the A1 amendment as it was planned — `prepare`, `run` and `clean` steps around a marked root `.dev.vars`, a `.wrangler/smoke` state exported as `STRATA_LOCAL_STATE` and handed to the adapter as `persistState`; where it differs from the paragraph above, that paragraph is what the script does (raised in the PR that changed it, for the design's own lane to settle). Nor does the smoke touch a developer's state.
+   under D1's foreign-key enforcement that seed fails. What follows describes the A1 amendment as it was planned (its line numbers refer to the script as of `fd9fa65`, before the private root) — `prepare`, `run` and `clean` steps around a marked root `.dev.vars`, a `.wrangler/smoke` state exported as `STRATA_LOCAL_STATE` and handed to the adapter as `persistState`; where it differs from the paragraph above, that paragraph is what the script does (raised in the PR that changed it, for the design's own lane to settle). Nor does the smoke touch a developer's state.
    Today its Wrangler commands and its preview share `.wrangler/state` with `astro dev`
    (`scripts/smoke.sh:15`, `:19`, `:25`; `astro.config.mjs:14` passes the adapter no option), so
    clearing that directory would take a developer's pages and attachments with it. So the smoke

@@ -20,32 +20,43 @@ bad() { echo "- ❌ $1"; fail=1; }
 # the Cloudflare Vite plugin reads the worker config and the local bindings file
 # from the output directory the build recorded under the root, so only a root of
 # the smoke's own keeps those private — and every local Wrangler command the
-# smoke runs persists to the same private state. Cleanup is armed before the
-# directory exists: on success, failure and interrupt it stops the preview,
-# waits for it, removes the directory, and ends non-zero if that fails. INT and
-# TERM are ignored once cleanup has its status, so a second signal cannot cut
-# it short.
+# smoke runs persists to the same private state. The preview is the installed
+# Astro CLI itself, started in the foreground (astro preview backgrounds itself
+# when it is run by an agent unless told otherwise), so the process the smoke
+# holds is the server's. Cleanup is armed before the directory exists: on
+# success, failure and interrupt it stops the preview and waits, boundedly,
+# until nothing answers on the port — a listener that survives keeps its site,
+# ends the run non-zero and is said — then drops its rows and removes the
+# directory. INT and TERM are ignored once cleanup has its status, so a second
+# signal cannot cut it short.
 PROJECT=$(pwd)
+PATH="$PROJECT/node_modules/.bin:$PATH"  # the installed tools, as package scripts see them
 SMOKE_STATE=""
 SERVER=""
 smoke_hash=""
+port_closed() { ! (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; }
+stop_preview() { # TERM, up to 10 s; KILL, up to 5 s more; then reaps
+  local _
+  [ -n "$SERVER" ] || return 0
+  kill "$SERVER" 2>/dev/null
+  for _ in $(seq 1 100); do port_closed && break; sleep 0.1; done
+  kill -0 "$SERVER" 2>/dev/null && kill -KILL "$SERVER" 2>/dev/null
+  for _ in $(seq 1 50); do port_closed && break; sleep 0.1; done
+  wait "$SERVER" 2>/dev/null
+}
 cleanup() {
   local status=$?
   trap '' INT TERM
-  if [ -n "$SERVER" ]; then
-    kill "$SERVER" 2>/dev/null
-    wait "$SERVER" 2>/dev/null
-    kill -0 "$SERVER" 2>/dev/null && { echo "the preview (pid $SERVER) did not stop" >&2; status=1; }
+  stop_preview
+  if ! port_closed; then
+    echo "something still answers on port $PORT — the smoke's preview, or another server: the site is kept at $SITE, and no later run can use the port until it is stopped" >&2
+    status=1
+  elif [ -n "$smoke_hash" ]; then
+    wr d1 execute strata-wiki --yes \
+      --command "DROP TRIGGER IF EXISTS smoke_fail_audit; DELETE FROM sessions WHERE id_hash = '$smoke_hash';" > "$SMOKE_STATE/cleanup.log" 2>&1 ||
+      { echo "the smoke's trigger or session could not be dropped from its local D1:" >&2; tail -5 "$SMOKE_STATE/cleanup.log" >&2; status=1; }
   fi
-  if [ -n "$smoke_hash" ]; then
-    if ! wrangler d1 execute strata-wiki --yes \
-      --command "DROP TRIGGER IF EXISTS smoke_fail_audit; DELETE FROM sessions WHERE id_hash = '$smoke_hash';" > "$SMOKE_STATE/cleanup.log" 2>&1; then
-      echo "the smoke's trigger or session could not be dropped from its local D1:" >&2
-      tail -5 "$SMOKE_STATE/cleanup.log" >&2
-      status=1
-    fi
-  fi
-  if [ -n "$SMOKE_STATE" ]; then
+  if [ -n "$SMOKE_STATE" ] && port_closed; then
     rm -rf "$SMOKE_STATE" || { echo "the smoke's private directory $SMOKE_STATE could not be removed" >&2; status=1; }
   fi
   exit "$status"
@@ -53,6 +64,10 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+case "${TMPDIR:-/tmp}" in
+  /*) ;;
+  *) echo "TMPDIR must be an absolute path: the smoke changes directory before it uses it" >&2; exit 1 ;;
+esac
 SMOKE_STATE=$(mktemp -d "${TMPDIR:-/tmp}/strata-smoke.XXXXXX") || {
   echo "cannot create the smoke's private directory" >&2
   exit 1
@@ -60,17 +75,17 @@ SMOKE_STATE=$(mktemp -d "${TMPDIR:-/tmp}/strata-smoke.XXXXXX") || {
 cd "$SMOKE_STATE" || exit 1
 SITE="$SMOKE_STATE/site"
 STATE="$SITE/.wrangler/state"
-wrangler() { pnpm --dir "$PROJECT" exec wrangler --config "$PROJECT/wrangler.jsonc" "$@" --local --persist-to "$STATE"; }
+wr() { wrangler --config "$PROJECT/wrangler.jsonc" "$@" --local --persist-to "$STATE"; }  # run from here, persisting to the private state
 
 seed_db() {
   mkdir -p "$STATE" "$SITE/.wrangler/deploy" || { bad "could not create the smoke's private state"; return 1; }
-  wrangler d1 migrations apply strata-wiki > seed.log 2>&1 ||
+  wr d1 migrations apply strata-wiki > seed.log 2>&1 ||
     { bad "could not apply the migrations to the smoke's local D1"; tail -20 seed.log; return 1; }
-  wrangler d1 execute strata-wiki --file="$PROJECT/test/fixtures/seed.sql" --yes > seed.log 2>&1 ||
+  wr d1 execute strata-wiki --file="$PROJECT/test/fixtures/seed.sql" --yes > seed.log 2>&1 ||
     { bad "could not seed the local D1"; tail -20 seed.log; return 1; }
   printf 'fake image body' > object.bin  # here, in the private directory: Wrangler itself runs from the checkout
   for key in seed/logo.png seed/hostile.html seed/secret.png; do
-    wrangler r2 object put "strata-wiki-files/$key" --file="$SMOKE_STATE/object.bin" > seed.log 2>&1 ||
+    wr r2 object put "strata-wiki-files/$key" --file="$SMOKE_STATE/object.bin" > seed.log 2>&1 ||
       { bad "could not seed R2 object $key"; tail -20 seed.log; return 1; }
   done
 }
@@ -90,11 +105,15 @@ seed_db || exit 1
 # constant, not a credential, the session secret only (the issuer and the client
 # id come from wrangler.jsonc), it only lets authConfig() sign in the session
 # created for the fail-closed read-audit probe below.
-if ! mkdir -p "$SITE/dist" || ! tar -C "$PROJECT/dist" --exclude=./server/.dev.vars -cf - . | tar -C "$SITE/dist" -xf -; then
+if [ ! -d "$PROJECT/dist" ] || [ -L "$PROJECT/dist" ]; then
+  echo "the build output is missing, or a link: $PROJECT/dist" >&2
+  exit 1
+fi
+if ! mkdir -p "$SITE/dist" || ! tar -C "$PROJECT/dist" --exclude='./server/.dev.vars*' -cf - . | tar -C "$SITE/dist" -xf -; then
   echo "could not copy the built output into $SITE (its bindings file left out)" >&2
   exit 1
 fi
-links=$(find "$SITE/dist" -type l)
+links=$(find "$SITE/dist" -type l) || { echo "could not inspect the copy at $SITE/dist" >&2; exit 1; }
 if [ -n "$links" ]; then
   echo "the built output holds links, and the smoke serves a tree of real files only:" >&2
   printf '%s\n' "$links" >&2
@@ -107,18 +126,19 @@ done
 if ! node - "$PROJECT/.wrangler/deploy/config.json" "$PROJECT" "$SITE" "$SITE/.wrangler/deploy/config.json" <<'JS'
 const fs = require('node:fs'), path = require('node:path');
 const [src, checkout, site, out] = process.argv.slice(2);
-// Every recorded path is resolved against the record, must lie inside the
-// checkout's build output, and is rebased into the copy by its relative path;
-// the copy must hold a real file there.
+// Every recorded path is resolved against the record, must lie inside the build
+// output (dist, the tree that was copied — never the checkout beside it), and
+// is rebased into the copy by its relative path.
 const dir = path.dirname(path.resolve(src));
+const output = path.join(path.resolve(checkout), 'dist');
 const moved = (p) => {
   const abs = path.resolve(dir, p);
-  const rel = path.relative(path.resolve(checkout), abs);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`a recorded path outside the checkout: ${p}`);
-  const target = path.join(site, rel);
-  // The copy must hold what the checkout holds; a path the build only recorded (an unbuilt
-  // auxiliary worker) is carried rebased, as the build left it.
-  if (fs.existsSync(abs) && !fs.statSync(target).isFile()) throw new Error(`the copy has no file at ${rel}`);
+  const rel = path.relative(output, abs);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`a recorded path outside the build output: ${p}`);
+  const target = path.join(site, 'dist', rel);
+  // The copy must hold what the build output holds; a path the build only recorded (an unbuilt
+  // auxiliary worker) is carried rebased, as the build left it. The copy holds no link.
+  if (fs.existsSync(abs) && !fs.statSync(target).isFile()) throw new Error(`the copy has no file at dist/${rel}`);
   return target;
 };
 const c = JSON.parse(fs.readFileSync(src, 'utf8'));
@@ -150,7 +170,8 @@ grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$THROWAWAY" ||
   exit 1
 }
 
-pnpm --dir "$PROJECT" exec astro preview --root "$SITE" --port "$PORT" > preview.log 2>&1 &
+port_closed || { echo "port $PORT already answers: another server is listening there, and the smoke will not probe it" >&2; exit 1; }
+astro preview --root "$SITE" --port "$PORT" --ignore-lock > preview.log 2>&1 &  # foreground: an agent-run preview would otherwise background itself
 SERVER=$!
 
 for _ in $(seq 1 60); do
@@ -407,7 +428,7 @@ fi
 smoke_token='smoke-reader-token-0123456789abcdefghijklmn'
 smoke_hash=$(printf '%s' "$smoke_token" | sha256sum | cut -d' ' -f1)
 smoke_expires=$(($(date +%s) + 3600))
-if wrangler d1 execute strata-wiki --yes \
+if wr d1 execute strata-wiki --yes \
       --command "INSERT INTO sessions (id_hash, sub, clearance, perms_json, access_exp, expires_at) VALUES ('$smoke_hash', 'smoke-reader', 4, '[]', $smoke_expires, $smoke_expires)" > session.log 2>&1; then
   ok "seeded a level-4 session for the fail-closed read-audit probe"
 else
@@ -416,7 +437,7 @@ else
 fi
 
 audit_count() {
-  wrangler d1 execute strata-wiki --yes --json \
+  wr d1 execute strata-wiki --yes --json \
     --command 'SELECT count(*) AS n FROM audit' > audit-count.log 2> audit-count.err || {
     echo -1
     return
@@ -440,7 +461,7 @@ require_count() { # name value
 
 audit_before=$(audit_count) || { audit_before=''; bad "the audit count could not be read (before)"; }
 require_count audit_before "$audit_before"
-if wrangler d1 execute strata-wiki --yes \
+if wr d1 execute strata-wiki --yes \
       --command "CREATE TRIGGER smoke_fail_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'smoke audit failure'); END;" > trigger.log 2>&1; then
   :
 else
@@ -449,7 +470,7 @@ else
 fi
 fail_code=$(curl -s -o audit-refused.html -D audit-refused.hdr -H "Cookie: __Host-strata=$smoke_token" -w '%{http_code}' "$BASE/docs/secret")
 fail_cache=$(tr -d '\r' < audit-refused.hdr | grep -i '^cache-control:' | sed 's/^[^:]*: *//' | tr '[:upper:]' '[:lower:]')
-if wrangler d1 execute strata-wiki --yes \
+if wr d1 execute strata-wiki --yes \
       --command "DROP TRIGGER smoke_fail_audit;" > trigger.log 2>&1; then
   :
 else
@@ -522,7 +543,7 @@ fi
 
 # --- K5: no cached copy survives a level change --------------------------------
 before=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/docs/flip")
-wrangler d1 execute strata-wiki --yes \
+wr d1 execute strata-wiki --yes \
       --command "UPDATE revisions SET level = 4 WHERE id = 103" > flip.log 2>&1 ||
   bad "could not raise the level in the local D1"
 after=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/docs/flip")
