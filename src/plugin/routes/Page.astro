@@ -22,7 +22,7 @@ const visible = await visiblePaths(reader, pageLinks(page.body_md, path, fromInd
 const { html, headings } = renderMarkdown(page.body_md, { currentPath: path, visible, fromIndex, title: page.title });
 const sidebar = buildSidebar(await listPages(reader));
 
-// K12: a top-level read is audited after the response, never inside it.
+// K12: a top-level read is audited inline, before the response.
 await auditTopRead(Astro.locals, Astro.request.method, page);
 ---
 

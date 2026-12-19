@@ -150,9 +150,7 @@ export const bearerScope = (request: Request): boolean => new URL(request.url).p
  * bad bearer does not throw here: routes that require an agent call
  * `verifyBearer` directly and answer 401.
  */
-export async function resolveReader(request: Request, env: AuthEnv, ctx: ExecutionContext): Promise<Reader> {
-  void ctx;
-
+export async function resolveReader(request: Request, env: AuthEnv): Promise<Reader> {
   if (bearerScope(request) && request.headers.has('authorization')) {
     try {
       return await verifyBearer(request, env);

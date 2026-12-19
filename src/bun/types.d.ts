@@ -1,11 +1,11 @@
 /**
- * B1 (design v0.8 §11): the Bun store's own type surface. The repository
- * carries no `@types/bun`, so this file names what `src/store/bun-*.ts` and
- * `test/bun/` call on `bun:sqlite` and `bun:test` — and, inside
- * `tsconfig.bun.json` only, makes the D1 and R2 names the unchanged store
- * modules type with resolve to the facade's shapes: on Bun the facade is the
- * database those modules compile against, which is what the parity harness
- * then runs. The root tsconfig excludes this file.
+ * B1/B2 (design v0.8 §11): the Bun store and server's own type surface. The
+ * repository carries no `@types/bun`, so this file names what `src/store/bun-*.ts`,
+ * `src/bun/` and `test/bun/` call on Bun — and, inside `tsconfig.bun.json` only,
+ * makes the D1 and R2 names the unchanged store modules type with resolve to the
+ * facade's shapes: on Bun the facade is the database those modules compile
+ * against, which is what the parity harness then runs. The root tsconfig
+ * excludes this file.
  */
 
 declare module 'bun:sqlite' {
@@ -58,16 +58,26 @@ declare module 'cloudflare:workers' {
 }
 
 // The D1 and R2 names the store modules type with are the facade's shapes
-// here; the Worker's own declarations cover the root program.
-declare type D1Database = import('../store/bun-db').BunDb;
+// here; the Worker's own declarations cover the root program. `D1Database` is
+// the facade-only view (#66), never the owner handle.
+
+// The Bun runtime globals `src/bun/entry.ts` calls (no `@types/bun`).
+declare const Bun: {
+  file(path: string): { readonly type: string };
+  serve(options: {
+    hostname: string;
+    port: number;
+    fetch: (request: Request) => Response | Promise<Response>;
+  }): {
+    readonly port: number;
+    stop(closeActiveConnections?: boolean): Promise<void>;
+  };
+};
+
+declare type D1Database = import('../store/bun-db').BunD1Database;
 declare type D1PreparedStatement = import('../store/bun-db').BunPreparedStatement;
 declare type D1Result<T = unknown> = import('../store/bun-db').BunResult<T>;
 declare type R2ObjectBody = import('../store/bun-files').BunR2ObjectBody;
-/** The one Workers type the Bun harness passes to `resolveReader`; it ignores it. */
-declare type ExecutionContext = {
-  waitUntil(promise: Promise<unknown>): void;
-  passThroughOnException(): void;
-};
 
 /** The subset of `App.Locals` the route modules read (`src/env.d.ts` declares the full one). */
 declare namespace App {
@@ -75,6 +85,5 @@ declare namespace App {
     reader: import('../store/types').Reader;
     notFound?: boolean;
     refreshNow?: () => Promise<import('../store/types').Reader>;
-    cfContext?: ExecutionContext;
   }
 }
