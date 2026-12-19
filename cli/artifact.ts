@@ -72,6 +72,7 @@ function walk(root: string): Entry[] {
 }
 
 const BAD_PATH = /[\\\u0000-\u001f\u007f]/;
+const ENV_FILE = /^(?:\.env|\.dev\.vars)/;
 
 function pathProblem(rel: string): string | null {
   if (rel === '' || BAD_PATH.test(rel) || rel.split('/').some((part) => part === '..' || part === '')) {
@@ -86,6 +87,7 @@ function commonProblem(rel: string, info: Stats): string | null {
   if (info.isSymbolicLink()) return 'is a symlink';
   if (!info.isFile() && !info.isDirectory()) return 'is not a regular file or directory';
   const base = rel.split('/').pop() ?? rel;
+  if (ENV_FILE.test(base)) return 'environment file is not allowed';
   if (base.endsWith('.map')) return 'source map is not allowed';
   if (/(?:^|\/)test\/fixtures(?:\/|$)/.test(rel)) return 'private fixture path is not allowed';
   return null;

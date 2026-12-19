@@ -51,7 +51,9 @@ export function defaultBuildId(): string {
 
 /** K17: a row without a commit is refused before any step, directory or child runs. */
 export function prepareRow(row: BuildRow): PreparedRow {
-  const commit = typeof row.source_commit === 'string' ? row.source_commit.trim() : '';
+  if (typeof row.source_commit !== 'string' || row.source_commit.trim() === '') {
+    throw new Error('K17: build row has no source_commit; refusing before any step runs');
+  }
   if (row.site.trim() === '') throw new Error('build row has no site');
   if (row.source.trim() === '') throw new Error('build row has no source checkout');
   if (row.target === 's3') throw new Error('--target s3 is not implemented in B3; the s3 target arrives in ST3');
@@ -72,7 +74,7 @@ export function prepareRow(row: BuildRow): PreparedRow {
   return {
     site: row.site,
     source: row.source,
-    source_commit: commit,
+    source_commit: row.source_commit.trim(),
     target: 'docker',
     runner: 'local',
     mode: 'server',
@@ -136,7 +138,7 @@ export async function buildStep(scratch: string, adapter: string, log: Logger = 
     ['bun', 'run', '--no-env-file', './node_modules/astro/bin/astro.mjs', 'build'],
     {
       cwd: scratch,
-      env: { ...process.env, STRATA_ADAPTER: adapter },
+      env: buildEnvironment(scratch, adapter),
     },
   );
   if (buildResult.code !== 0) {

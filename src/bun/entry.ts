@@ -143,7 +143,15 @@ async function handle(request: Request): Promise<Response> {
   const url = new URL(request.url);
   try {
     if (witness !== null && url.pathname === '/_strata/build-id' && (request.method === 'GET' || request.method === 'HEAD')) {
-      return new Response('Not found', { status: 404 });
+      return new Response(request.method === 'HEAD' ? null : witness, {
+        status: 200,
+        headers: {
+          'content-type': 'text/plain; charset=utf-8',
+          'content-length': String(new TextEncoder().encode(witness).length),
+          'cache-control': NO_STORE,
+          'x-content-type-options': 'nosniff',
+        },
+      });
     }
     const asset = serveAsset(request, url);
     if (asset) return asset;
