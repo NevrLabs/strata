@@ -48,22 +48,22 @@ describe('projects and the site row (N1, L10, A3, A4)', () => {
     expect(await restrictedMode()).toBe('hidden');
   });
 
-  it('L10 assigns a path to the project with the longest matching prefix', async () => {
+  it('L10 assigns a path to the project with the matching prefix, at a segment boundary, root last', async () => {
     await applyProjects(operator(), [
       { slug: 'root' },
       { slug: 'a' },
-      { slug: 'a/b' },
       { slug: 'ab' },
+      { slug: 'docs' },
     ]);
     expect((await projectForPath('/a/x'))?.slug).toBe('a');
     expect((await projectForPath('/a'))?.slug).toBe('a');
     expect((await projectForPath('/a/'))?.slug).toBe('a');
-    expect((await projectForPath('/a/b/y'))?.slug).toBe('a/b');
-    expect((await projectForPath('/a/b'))?.slug).toBe('a/b');
     expect((await projectForPath('/ab/x'))?.slug).toBe('ab');
+    expect((await projectForPath('/abx'))?.slug).toBe('root');
+    expect((await projectForPath('/docs/y'))?.slug).toBe('docs');
     expect((await projectForPath('/b/x'))?.slug).toBe('root');
     const all = await listProjects();
-    expect(matchProject(all, '/a/b/c')?.slug).toBe('a/b');
+    expect(matchProject(all, '/a/b/c')?.slug).toBe('a');
   });
 
   it('upserts by slug and writes one project_project audit row per changed project', async () => {

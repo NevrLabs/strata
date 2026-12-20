@@ -55,14 +55,15 @@ export async function createAttachment(
     .first<{ id: number; project_id: number }>();
   if (!page) throw new Error(`no page ${pageId} for the attachment`);
   const key = `${page.project_id}/${file.r2Key}`;
-  const { meta } = await env.DB.prepare(
+  const inserted = await env.DB.prepare(
     `INSERT INTO attachments (project_id, page_id, r2_key, sniffed_type, bytes, sha256, level)
      SELECT p.project_id, p.id, ?, ?, ?, ?,
             (SELECT r.level FROM revisions r WHERE r.id = p.head_revision_id AND r.project_id = p.project_id)
-     FROM pages p WHERE p.id = ? AND p.project_id = ? AND ? = 1`,
+     FROM pages p WHERE p.id = ? AND p.project_id = ? AND ? = 1
+     RETURNING id`,
   )
     .bind(key, file.sniffedType, file.bytes, file.sha256, pageId, page.project_id, canWrite(reader) ? 1 : 0)
-    .run();
-  if (meta.changes !== 1) throw new Error(`no page ${pageId} for the attachment`);
-  return meta.last_row_id;
+    .first<{ id: number }>();
+  if (!inserted) throw new Error(`no page ${pageId} for the attachment`);
+  return inserted.id;
 }

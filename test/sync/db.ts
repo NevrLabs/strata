@@ -40,11 +40,10 @@ export async function seedSyncSource(input: {
 }
 
 export async function readSyncSource(id: number): Promise<SourceRow | null> {
-  return env.DB.prepare(
-    `SELECT id, project_id, repo, branch, glob, path_prefix, last_applied_sha, cursor FROM sync_sources WHERE id = ?`,
-  )
+  const row = await env.DB.prepare(`SELECT * FROM sync_sources WHERE id = ?`)
     .bind(id)
-    .first<SourceRow>();
+    .first<Omit<SourceRow, 'project_id'> & { project_id?: number }>();
+  return row ? { ...row, project_id: row.project_id ?? 1 } : null;
 }
 
 /**
