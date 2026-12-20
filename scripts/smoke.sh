@@ -445,8 +445,9 @@ else
   bad "k2-teaser-view: answered $teaser_code or wrong body/audit ($teaser_before -> $teaser_after)"
 fi
 head_before=$(d1_scalar "SELECT count(*) AS n FROM audit WHERE action = 'teaser_view'")
-head_code=$(curl -s -o /dev/null -w '%{http_code}' -I "$BASE/docs/internal")
-head_size=$(curl -s -I "$BASE/docs/internal" -o /dev/null -w '%{size_download}')
+head_read=$(curl -s -I -o /dev/null -w '%{http_code} %{size_download}' "$BASE/docs/internal")
+head_code=${head_read%% *}
+head_size=${head_read##* }
 head_after=$(d1_scalar "SELECT count(*) AS n FROM audit WHERE action = 'teaser_view'")
 if [ "$head_code" = 403 ] && [ "$head_size" = 0 ] && [ "$head_after" = "$((head_before + 1))" ]; then
   ok "k2-teaser-head: HEAD is the same 403, no body, and one teaser_view row"
@@ -498,27 +499,30 @@ else
   bad "projects-trigger-withdrawal: count=$wd_count keys=$wd_keys"
 fi
 
-# The projection route with the operator token (K15, K8, A3), on a second
-# preview that carries the secret in a throwaway .dev.vars (never committed).
+# The projection route with the operator token (K15, K8, A3): restart the one
+# preview with the throwaway secret in .dev.vars (never committed; the build
+# snapshots dist/server/.dev.vars, copied here as B2 records).
+kill "$SERVER" 2>/dev/null || true
+sleep 1
 printf 'OPERATOR_TOKEN=smoke-operator-token\n' > .dev.vars
 cp .dev.vars dist/server/.dev.vars
-pnpm exec astro preview --port 4322 > preview2.log 2>&1 &
-SERVER2=$!
+pnpm exec astro preview --port "$PORT" > preview2.log 2>&1 &
+SERVER=$!
 for _ in $(seq 1 60); do
-  curl -fsS "http://localhost:4322/docs/" -o /dev/null && break
+  curl -fsS "$BASE/docs/" -o /dev/null && break
   sleep 1
 done
 proj_resp=$(curl -s -w '\n%{http_code}' -X POST \
   -H 'Authorization: Bearer smoke-operator-token' -H 'content-type: application/json' \
   -d '[{"slug":"root"},{"slug":"ghost","source_kind":"github_push"},{"slug":"docs","source_kind":"github_pull","registry_id":"smoke","registry_version":1}]' \
-  "http://localhost:4322/_strata/admin/projects")
+  "$BASE/_strata/admin/projects")
 proj_code=$(printf '%s' "$proj_resp" | tail -n 1)
 proj_body=$(printf '%s' "$proj_resp" | sed '$d')
 proj_refuse=$(curl -s -o proj-refuse.json -w '%{http_code}' -X POST \
   -H 'Authorization: Bearer smoke-operator-token' -H 'content-type: application/json' \
-  -d '[{"slug":"docs"}]' "http://localhost:4322/_strata/admin/projects")
+  -d '[{"slug":"docs"}]' "$BASE/_strata/admin/projects")
 proj_audits=$(d1_scalar "SELECT count(*) AS n FROM audit WHERE action = 'project_project'")
-kill "$SERVER2" 2>/dev/null || true
+kill "$SERVER" 2>/dev/null || true
 rm -f .dev.vars dist/server/.dev.vars
 if [ "$proj_code" = 200 ] && echo "$proj_body" | grep -q '"slug":"docs"' &&
   echo "$proj_body" | grep -q '"registry_version":1' &&
