@@ -24,5 +24,5 @@ export async function resolveTeaser(reader: Reader, path: string): Promise<Tease
   } catch {
     return { kind: 'miss' };
   }
-  return { kind: 'miss' };
+  return { kind: 'teaser', teaser };
 }

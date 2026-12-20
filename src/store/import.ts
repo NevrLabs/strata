@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers';
 
 import { TOP_LEVEL } from '../levels';
+import { audit } from './audit';
 import { canWrite } from './pages';
 import { canonicalPath } from './paths';
 import { listProjects, matchProject } from './projects';
@@ -84,6 +85,14 @@ export async function importPages(reader: Reader, entries: readonly ImportEntry[
     }
     const project = matchProject(projects, entry.path);
     if (!project) throw new ImportError(`no project for ${entry.path}`);
+    if (entry.project !== undefined && entry.project !== project.slug) {
+      await audit(reader, {
+        action: 'sync_conflict',
+        projectId: project.id,
+        detail: { path: entry.path, originPath: entry.path, named: entry.project, expected: project.slug },
+      });
+      throw new ImportError(`project ${JSON.stringify(entry.project)} does not own ${entry.path}`);
+    }
     targets.push({ entry, order: Number.isInteger(entry.order) ? (entry.order as number) : 0, projectId: project.id });
   }
 

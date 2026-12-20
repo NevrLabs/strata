@@ -77,7 +77,7 @@ export interface UpsertRepoPage {
  * fetched makes the whole batch a no-op instead of overwriting it (K14,
  * F2/F3). Bind: path, project id, source id, blob sha.
  */
-const OWNED = `p.path = ? AND p.project_id = ?`;
+const OWNED = `p.path = ? AND p.project_id = ? AND p.source = 'repo' AND p.sync_source_id = ? AND p.origin_blob_sha = ?`;
 
 /** What a write needs of its source; push and pull sources both qualify. */
 export type SyncOwner = Pick<SyncSource, 'id' | 'repo'> & { project_id?: number };
@@ -162,8 +162,9 @@ export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Pro
   // the caller records the K14-style sync_conflict audit row.
   const project = await projectForPath(input.path);
   if (!project) return 'conflict';
+  if (input.projectId !== undefined && input.projectId !== project.id) return 'conflict';
   const projectId = project.id;
-  const owned = [input.path, projectId] as const;
+  const owned = [input.path, projectId, input.source.id, input.blobSha] as const;
   const results = await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO pages (project_id, path, status, source, sync_source_id, origin_repo, origin_path, origin_blob_sha)
@@ -171,7 +172,8 @@ export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Pro
        ON CONFLICT (project_id, path) DO UPDATE SET
          origin_repo = excluded.origin_repo,
          origin_path = excluded.origin_path,
-         origin_blob_sha = excluded.origin_blob_sha`,
+         origin_blob_sha = excluded.origin_blob_sha
+       WHERE pages.source = 'repo' AND pages.sync_source_id = excluded.sync_source_id`,
     ).bind(projectId, input.path, input.source.id, input.source.repo, input.originPath, input.blobSha),
     // base_revision_id = the current head, so history chains across syncs.
     env.DB.prepare(
@@ -220,7 +222,7 @@ export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Pro
              SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id
            ),
            title = ?, "order" = ?, status = 'published', updated_at = datetime('now')
-       WHERE path = ? AND project_id = ?`,
+       WHERE path = ? AND project_id = ? AND source = 'repo' AND sync_source_id = ? AND origin_blob_sha = ?`,
     ).bind(input.title, input.order, ...owned),
   ]);
   return results[1].meta.changes === 0 ? 'conflict' : 'applied';

@@ -29,6 +29,7 @@ export async function searchPages(reader: Reader, query: string): Promise<Search
      JOIN revisions r ON r.id = p.published_revision_id AND r.project_id = p.project_id
      WHERE p.status = 'published'
        AND r.level <= ?
+       AND p.project_id = ${projectOfPathSql('p')}
        AND (r.title LIKE ? ESCAPE '\\' OR r.body_md LIKE ? ESCAPE '\\')
      ORDER BY p."order", r.title
      LIMIT ${SEARCH_LIMIT}`,

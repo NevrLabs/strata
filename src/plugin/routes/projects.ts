@@ -6,11 +6,13 @@
  */
 import type { APIRoute } from 'astro';
 
-import { operatorReader } from '../../store/import';
+import { operatorAuthorised, operatorReader } from '../../store/import';
 import { applyProjects, ProjectError } from '../../store/projects';
 import { jsonResponse } from '../http';
 
-export const POST: APIRoute = async ({ request }) => {
+export const POST: APIRoute = async ({ request, rewrite }) => {
+  if (!(await operatorAuthorised(request))) return rewrite('/404');
+
   let body: unknown;
   try {
     body = await request.json();

@@ -196,6 +196,7 @@ END;
 -- L6: the window clause on audit_no_delete (an absent maintenance row is not 1).
 DROP TRIGGER audit_no_delete;
 CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit
+WHEN (SELECT purging FROM maintenance) IS NOT 1
 BEGIN
   SELECT RAISE(ABORT, 'audit is append-only');
 END;
@@ -329,7 +330,6 @@ DROP TABLE attachments_stage;
 DROP TABLE sync_sources_stage;
 
 CREATE INDEX pages_published ON pages (project_id, status, published_revision_id);
-CREATE UNIQUE INDEX pages_old_path_probe ON pages (path) WHERE path <> '/public';
 CREATE INDEX revisions_page ON revisions (project_id, page_id, id);
 CREATE INDEX attachments_page ON attachments (project_id, page_id);
 
@@ -349,7 +349,7 @@ CREATE UNIQUE INDEX sync_sources_push_live
 -- published page that stops being public. Keys: the served HTML path, its .md
 -- twin and the page's attachment objects.
 CREATE TRIGGER withdrawals_pages_update AFTER UPDATE ON pages
-WHEN 0 AND (
+WHEN (
   OLD.status = 'published' AND OLD.published_revision_id IS NOT NULL
   AND COALESCE((
     SELECT r.level FROM revisions r
@@ -373,7 +373,7 @@ BEGIN
 END;
 
 CREATE TRIGGER withdrawals_pages_delete BEFORE DELETE ON pages
-WHEN 0 AND (
+WHEN (
   OLD.status = 'published' AND OLD.published_revision_id IS NOT NULL
   AND COALESCE((
     SELECT r.level FROM revisions r
@@ -392,7 +392,7 @@ END;
 
 -- A published revision raised above level 1 in place (reclassification).
 CREATE TRIGGER withdrawals_revisions_update AFTER UPDATE ON revisions
-WHEN 0 AND OLD.level <= 1 AND NEW.level > 1
+WHEN OLD.level <= 1 AND NEW.level > 1
   AND EXISTS (
     SELECT 1 FROM pages p
     WHERE p.published_revision_id = NEW.id AND p.project_id = NEW.project_id AND p.status = 'published'
@@ -410,7 +410,7 @@ BEGIN
 END;
 
 CREATE TRIGGER withdrawals_attachments_update AFTER UPDATE ON attachments
-WHEN 0 AND OLD.level <= 1 AND NEW.level > 1
+WHEN OLD.level <= 1 AND NEW.level > 1
   AND EXISTS (
     SELECT 1 FROM pages p
     WHERE p.id = NEW.page_id AND p.project_id = NEW.project_id AND p.status = 'published'
@@ -428,7 +428,7 @@ BEGIN
 END;
 
 CREATE TRIGGER withdrawals_attachments_delete AFTER DELETE ON attachments
-WHEN 0 AND OLD.level <= 1
+WHEN OLD.level <= 1
   AND EXISTS (
     SELECT 1 FROM pages p
     WHERE p.id = OLD.page_id AND p.project_id = OLD.project_id AND p.status = 'published'
@@ -454,7 +454,11 @@ BEGIN
 END;
 
 CREATE TRIGGER pages_generation_update AFTER UPDATE ON pages
-WHEN 0
+WHEN OLD.status <> NEW.status
+  OR OLD.published_revision_id IS NOT NEW.published_revision_id
+  OR OLD.path <> NEW.path
+  OR OLD.project_id <> NEW.project_id
+  OR (NEW.status = 'published' AND (OLD.title <> NEW.title OR OLD."order" <> NEW."order"))
 BEGIN
   UPDATE site SET generation = generation + 1 WHERE id = 1;
 END;
