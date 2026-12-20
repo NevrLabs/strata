@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { listAudit } from '../../src/store/audit';
 import { importPages } from '../../src/store/import';
+import { getPage } from '../../src/store/pages';
 import {
   applyProjects,
   getSite,
@@ -112,6 +113,40 @@ describe('projects and the site row (N1, L10, A3, A4)', () => {
 
     const notObject = await failure(applyProjects(operator(), ['nope']));
     expect(notObject.status).toBe(400);
+  });
+
+  it('refuses a submission that omits root', async () => {
+    const before = await slugs();
+    const error = await failure(applyProjects(operator(), [{ slug: 'solo' }]));
+    expect(error.status).toBe(400);
+    expect(error.message).toMatch(/root/i);
+    expect(await slugs()).toEqual(before);
+  });
+
+  it('refuses a new slug that would capture pages of another project, with counts and nothing changed', async () => {
+    await importPages(operator(), [{ path: '/notes/x', title: 'Notes X', level: 1, body_md: 'notes body' }]);
+    const captured = await getPage(operator(), '/notes/x');
+    expect(captured?.project_id).toBe(1);
+    const before = await slugs();
+
+    const refused = await failure(applyProjects(operator(), [{ slug: 'root' }, { slug: 'notes' }]));
+    expect(refused.status).toBe(409);
+    expect(refused.details).toMatchObject({ counts: { pages: 1, revisions: 1, attachments: 0 } });
+    expect(refused.details.slugs).toEqual(['notes']);
+    expect(await slugs()).toEqual(before);
+    expect(await getPage(operator(), '/notes/x')).toMatchObject({ title: 'Notes X', body_md: 'notes body' });
+  });
+
+  it('refuses every slug whose segments do not match [A-Za-z0-9][A-Za-z0-9._-]* joined by single slashes', async () => {
+    const existing = (await listProjects()).map((project) => ({ slug: project.slug }));
+    for (const slug of ['a//b', 'a/./b', 'a/..', 'a/', '-bad', 'a/-b', 'a/_b']) {
+      const error = await failure(applyProjects(operator(), [...existing, { slug }]));
+      expect(error.status).toBe(400);
+      expect(error.message).toContain(JSON.stringify(slug));
+    }
+    // A valid nested slug is accepted.
+    const stored = await applyProjects(operator(), [...existing, { slug: 'team/docs' }]);
+    expect(stored.map((project) => project.slug)).toContain('team/docs');
   });
 
   it('deletes an empty project and refuses to orphan content with counts per table', async () => {

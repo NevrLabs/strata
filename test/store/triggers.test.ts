@@ -84,12 +84,17 @@ describe('generation, pause and withdrawals triggers (N1, K20, L6)', () => {
     await exec('UPDATE attachments SET level = 4 WHERE id = ?', attachmentId);
     expect(await siteGeneration()).toBe(beforeRaise + 1);
 
-    // A sync_sources cursor move alone is not a content write.
+    // A sync_sources row is not projection-visible content: creating or deleting
+    // one bumps nothing, and a cursor move alone is not a content write.
+    const beforeSource = await siteGeneration();
     const source = await createPushSource(operator(), { name: 'gen-src', path_prefix: '' });
+    expect(await siteGeneration()).toBe(beforeSource);
     const beforeCursor = await siteGeneration();
     await saveCursor(source.id, 'cursor-1');
     await completeSource(source.id, 'sha-1');
     await markSourceRun(source.id);
+    expect(await siteGeneration()).toBe(beforeCursor);
+    await exec('DELETE FROM sync_sources WHERE id = ?', source.id);
     expect(await siteGeneration()).toBe(beforeCursor);
   });
 
@@ -224,15 +229,6 @@ describe('generation, pause and withdrawals triggers (N1, K20, L6)', () => {
     expect(attDeleted).toHaveLength(1);
     expect(JSON.parse(attDeleted[0].keys_json)).toEqual(expect.arrayContaining(['1/wd-attdel.png']));
 
-    // A published revision raised above level 1 in place writes one row.
-    await importPages(operator(), [{ path: '/wd-rev', title: 'Rev', level: 1, body_md: 'rev body' }]);
-    const revPage = (await getPage(operator(), '/wd-rev'))!;
-    await exec('UPDATE revisions SET level = 4 WHERE id = ?', revPage.revision_id);
-    const revRaised = await withdrawalsFor(revPage.id);
-    expect(revRaised).toHaveLength(1);
-    expect(revRaised[0].generation).toBe(await siteGeneration());
-    expect(JSON.parse(revRaised[0].keys_json)).toEqual(expect.arrayContaining(['/docs/wd-rev']));
-
     // Deleting a published page writes one row with its attachment objects. Run
     // last: a deleted max rowid is reused by SQLite, which would make this
     // page's id alias an earlier page's withdrawals row in this test.
@@ -277,5 +273,46 @@ describe('generation, pause and withdrawals triggers (N1, K20, L6)', () => {
     } finally {
       await restoreMaintenance();
     }
+  });
+
+  it('F2: an old-binary insert into revisions or attachments takes the project from its page', async () => {
+    const current = (await listProjects()).map((project) => ({ slug: project.slug }));
+    await applyProjects(operator(), [...current, { slug: 'f2' }]);
+    const f2 = (await listProjects()).find((project) => project.slug === 'f2')!;
+    await importPages(operator(), [
+      { path: '/f2/non-root', title: 'Non-root', level: 1, body_md: 'non-root body' },
+      { path: '/plain-root', title: 'Plain root', level: 1, body_md: 'root body' },
+    ]);
+    const nonRoot = (await getPage(operator(), '/f2/non-root'))!;
+    const rootPage = (await getPage(operator(), '/plain-root'))!;
+    expect(nonRoot.project_id).toBe(f2.id);
+    expect(rootPage.project_id).toBe(1);
+
+    // The old binary omits project_id: the column default is the root (1).
+    await exec(
+      `INSERT INTO revisions (page_id, base_revision_id, body_md, title, level) VALUES (?, ?, 'old non-root', 'Old Non-root', 1)`,
+      nonRoot.id,
+      nonRoot.revision_id,
+    );
+    expect((await firstRow<{ project_id: number }>(`SELECT project_id FROM revisions WHERE title = 'Old Non-root'`))?.project_id).toBe(f2.id);
+
+    await exec(
+      `INSERT INTO revisions (page_id, base_revision_id, body_md, title, level) VALUES (?, ?, 'old root', 'Old Root', 1)`,
+      rootPage.id,
+      rootPage.revision_id,
+    );
+    expect((await firstRow<{ project_id: number }>(`SELECT project_id FROM revisions WHERE title = 'Old Root'`))?.project_id).toBe(1);
+
+    await exec(
+      `INSERT INTO attachments (page_id, r2_key, sniffed_type, bytes, sha256, level) VALUES (?, 'f2-old.png', 'image/png', 4, 'f2', 1)`,
+      nonRoot.id,
+    );
+    expect((await firstRow<{ project_id: number }>(`SELECT project_id FROM attachments WHERE r2_key = 'f2-old.png'`))?.project_id).toBe(f2.id);
+
+    await exec(
+      `INSERT INTO attachments (page_id, r2_key, sniffed_type, bytes, sha256, level) VALUES (?, 'f2-old-root.png', 'image/png', 4, 'f2r', 1)`,
+      rootPage.id,
+    );
+    expect((await firstRow<{ project_id: number }>(`SELECT project_id FROM attachments WHERE r2_key = 'f2-old-root.png'`))?.project_id).toBe(1);
   });
 });

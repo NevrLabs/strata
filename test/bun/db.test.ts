@@ -23,10 +23,18 @@ const FILES = {
   },
 };
 
-const runtime: { DB: unknown; FILES: unknown; OPERATOR_TOKEN: string } = {
+const runtime: {
+  DB: unknown;
+  FILES: unknown;
+  OPERATOR_TOKEN: string;
+  MIGRATION_DB: unknown;
+  TEST_MIGRATIONS: { name: string; queries: string[] }[];
+} = {
   DB: null,
   FILES,
   OPERATOR_TOKEN: 'test-operator-token',
+  MIGRATION_DB: openBunDb(':memory:'),
+  TEST_MIGRATIONS: [],
 };
 (globalThis as unknown as { __STRATA_ENV__: typeof runtime }).__STRATA_ENV__ = runtime;
 
@@ -38,6 +46,10 @@ mock.module('virtual:strata/config', () => ({
 }));
 
 const allMigrations = loadMigrations('migrations');
+// The populated 0011 test (and any shared test file reading `TEST_MIGRATIONS`)
+// gets the raw SQL per migration; under Bun the helper runs it on the raw
+// connection, so one statement string is enough.
+runtime.TEST_MIGRATIONS = allMigrations.map((migration) => ({ name: migration.name, queries: [migration.sql] }));
 
 const prepare = (db: BunDb) => db.prepare.bind(db);
 const batch = (db: BunDb) => db.batch.bind(db);
@@ -79,6 +91,7 @@ if (process.env.STRATA_PRELOAD === '1') {
   const sessions = await import('../../src/auth/sessions');
   const cookies = await import('../../src/auth/cookies');
   const types = await import('../../src/store/types');
+  const projectsStore = await import('../../src/store/projects');
   const fixtures = await import('../store/fixtures');
   const archiveHelpers = await import('../archive');
   const syncDb = await import('../sync/db');
@@ -924,6 +937,7 @@ if (process.env.STRATA_PRELOAD === '1') {
         expect((await syncDb.readSyncSource(id1))?.last_applied_sha).toBe('sha-1');
         expect((await syncDb.readSyncSource(id1))?.cursor).toBeNull();
 
+        await projectsStore.applyProjects(fixtures.operator(), [{ slug: 'root' }, { slug: 'p' }]);
         const created = await sync.createPushSource(operator, { name: 'pushy', path_prefix: 'p/' });
         expect(created.rotated).toBe(false);
         expect(typeof created.id).toBe('number');

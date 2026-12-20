@@ -438,14 +438,16 @@ fi
 # Teaser mode (A5: nothing in N1 writes the column; the smoke sets it directly).
 d1_exec "UPDATE site SET restricted_mode = 'teaser' WHERE id = 1"
 teaser_before=$(d1_scalar "SELECT count(*) AS n FROM audit WHERE action = 'teaser_view'")
-teaser_code=$(curl -s -o teaser.html -w '%{http_code}' "$BASE/docs/internal")
+teaser_code=$(curl -s -D teaser.hdr -o teaser.html -w '%{http_code}' "$BASE/docs/internal")
+teaser_cache=$(tr -d '\r' < teaser.hdr | grep -i '^cache-control:' | sed 's/^[^:]*: *//' | tr '[:upper:]' '[:lower:]')
 teaser_after=$(d1_scalar "SELECT count(*) AS n FROM audit WHERE action = 'teaser_view'")
-if [ "$teaser_code" = 403 ] && grep -q 'Internal notes' teaser.html && grep -q 'level 2' teaser.html &&
+if [ "$teaser_code" = 403 ] && [ "$teaser_cache" = "private, no-store" ] &&
+  grep -q 'Internal notes' teaser.html && grep -q 'level 2' teaser.html &&
   grep -q '/_strata/login?next=%2Fdocs%2Finternal' teaser.html && ! grep -q 'Internal needle body' teaser.html &&
   [ "$teaser_before" != ERR ] && [ "$teaser_after" = "$((teaser_before + 1))" ]; then
-  ok "k2-teaser-view: GET is 403 Restricted (title, level, sign-in link) with one teaser_view row"
+  ok "k2-teaser-view: GET is 403 Restricted (title, level, sign-in link, K5 headers) with one teaser_view row"
 else
-  bad "k2-teaser-view: answered $teaser_code or wrong body/audit ($teaser_before -> $teaser_after)"
+  bad "k2-teaser-view: answered $teaser_code cache ${teaser_cache:-missing} or wrong body/audit ($teaser_before -> $teaser_after)"
 fi
 head_before=$(d1_scalar "SELECT count(*) AS n FROM audit WHERE action = 'teaser_view'")
 head_read=$(curl -s -I -o /dev/null -w '%{http_code} %{size_download}' "$BASE/docs/internal")
@@ -494,10 +496,17 @@ if [ "$pause_rc" != 0 ] && echo "$pause_output" | grep -qi 'paused' && [ "$audit
 else
   bad "projects-trigger-pause: rc=$pause_rc audit_rc=$audit_pause_rc title=$pause_title"
 fi
-wd_count=$(d1_scalar "SELECT count(*) AS n FROM withdrawals WHERE page_id = 103")
-wd_keys=$(d1_scalar "SELECT keys_json FROM withdrawals WHERE page_id = 103 ORDER BY id DESC LIMIT 1")
-if [ "$wd_count" != ERR ] && [ "$wd_count" -ge 1 ] && echo "$wd_keys" | grep -q '/docs/flip'; then
-  ok "projects-trigger-withdrawal: raising a published revision wrote one withdrawals row with its key list"
+# Withdrawals write on the forbidding write itself: a published public page deleted
+# under the trigger writes one row with its key list (the revision triggers are gone:
+# revisions are immutable).
+d1_exec "INSERT INTO pages (id, project_id, path, title, \"order\", status, source) VALUES (304, 1, '/wd-smoke', 'Withdraw', 9, 'published', 'web')"
+d1_exec "INSERT INTO revisions (id, project_id, page_id, body_md, title, level) VALUES (304, 1, 304, 'wd', 'Withdraw', 1)"
+d1_exec "UPDATE pages SET head_revision_id = 304, published_revision_id = 304 WHERE id = 304"
+d1_exec "DELETE FROM pages WHERE id = 304"
+wd_count=$(d1_scalar "SELECT count(*) AS n FROM withdrawals WHERE page_id = 304")
+wd_keys=$(d1_scalar "SELECT keys_json FROM withdrawals WHERE page_id = 304 ORDER BY id DESC LIMIT 1")
+if [ "$wd_count" != ERR ] && [ "$wd_count" -ge 1 ] && echo "$wd_keys" | grep -q '/docs/wd-smoke'; then
+  ok "projects-trigger-withdrawal: deleting a published page wrote one withdrawals row with its key list"
 else
   bad "projects-trigger-withdrawal: count=$wd_count keys=$wd_keys"
 fi
@@ -523,7 +532,7 @@ proj_code=$(printf '%s' "$proj_resp" | tail -n 1)
 proj_body=$(printf '%s' "$proj_resp" | sed '$d')
 proj_refuse=$(curl -s -o proj-refuse.json -w '%{http_code}' -X POST \
   -H 'Authorization: Bearer smoke-operator-token' -H 'content-type: application/json' \
-  -d '[{"slug":"docs"}]' "$BASE/_strata/admin/projects")
+  -d '[{"slug":"root"},{"slug":"docs"}]' "$BASE/_strata/admin/projects")
 proj_audits=$(d1_scalar "SELECT count(*) AS n FROM audit WHERE action = 'project_project'")
 kill "$SERVER" 2>/dev/null || true
 rm -f .dev.vars dist/server/.dev.vars

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 import { sha256Hex } from '../../src/auth/cookies';
 import { POST as importPost } from '../../src/plugin/routes/import';
@@ -86,6 +86,15 @@ const auditFor = async (name: string, action: string): Promise<AuditLine[]> =>
   (await listAudit(operator(), 500)).filter((row) => row.action === action && detail(row).repo === name);
 
 describe('push sync (P7)', () => {
+  beforeAll(async () => {
+    await applyProjects(operator(), [
+      { slug: 'root' },
+      { slug: 'docs' },
+      { slug: 'acme' },
+      { slug: 'ns' },
+    ]);
+  });
+
   it('creates pages at their frontmatter levels, and a replay writes nothing', async () => {
     const { token } = await createSource('levels-owner');
     const files = [
@@ -586,5 +595,19 @@ describe('push sync (P7)', () => {
     expect(await mismatch.response.json()).toEqual({ applied: 0, unchanged: 0, conflicts: ['/x/clean'], errors: [] });
     expect(await getPage(operator(), '/x/clean')).toBeNull();
     expect((await auditFor('a-push', 'sync_conflict')).some((row) => detail(row).path === '/x/clean')).toBe(true);
+  });
+
+  it('refuses a push source whose prefix names a missing project or would capture foreign pages', async () => {
+    const missing = await createRaw({ name: 'ghost-owner', path_prefix: 'ghost/' });
+    expect(missing.status).toBe(409);
+    expect(((await missing.json()) as { error: string }).error).toContain('ghost');
+
+    await importPages(operator(), [
+      { path: '/capture/x', title: 'Captured', level: 1, body_md: 'captured body' },
+    ]);
+    await exec(`INSERT INTO projects (slug, source_kind) VALUES ('capture', 'github_push')`);
+    const capturing = await createRaw({ name: 'capture-owner', path_prefix: 'capture/' });
+    expect(capturing.status).toBe(409);
+    expect(((await capturing.json()) as { error: string }).error).toContain('capture');
   });
 });

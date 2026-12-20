@@ -52,7 +52,14 @@ export default [
     // lookup, and the test harness that applies migrations to the ephemeral D1.
     // `bun:sqlite` is not a Workers binding: it stays restricted here until the
     // one Bun allowlist below.
-    files: ['src/store/**', 'src/auth/sessions.ts', 'test/setup.ts', 'test/archive.ts', 'test/sync/db.ts'],
+    files: [
+      'src/store/**',
+      'src/auth/sessions.ts',
+      'test/setup.ts',
+      'test/archive.ts',
+      'test/sync/db.ts',
+      'test/store/migration-0011.test.ts',
+    ],
     rules: { 'no-restricted-syntax': 'off', 'no-restricted-imports': ['error', BUN_SQLITE_IMPORT] },
   },
   {
