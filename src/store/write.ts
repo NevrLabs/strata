@@ -366,11 +366,14 @@ export async function publishRevision(
          "order" = COALESCE((
            SELECT "order" FROM revisions r WHERE r.id = ? AND r.project_id = pages.project_id
          ), "order"), updated_at = datetime('now')
-       WHERE id = ? AND project_id = ? AND head_revision_id = ? AND published_revision_id IS ? AND status <> 'archived'`,
+       WHERE id = ? AND project_id = ? AND head_revision_id = ? AND published_revision_id IS ? AND status <> 'archived'
+       RETURNING id`,
     ).bind(revision.id, revision.title, revision.id, target.id, target.project_id, revision.id, base),
   ]);
 
-  if (result[1].meta.changes !== 1) {
+  // `meta.changes` also counts a trigger's own UPDATE on `site` (K20), so the
+  // CAS reports its row through RETURNING; a trigger change is not the guard.
+  if (result[1].results.length !== 1) {
     const fresh = visible(reader, await readTarget(path));
     if (!fresh) throw new WriteError(404, 'not found');
     throw conflict(fresh);
@@ -414,11 +417,14 @@ export async function archivePage(reader: Reader, path: string): Promise<{ page_
     ),
     env.DB.prepare(
       `UPDATE pages SET status = 'archived', updated_at = datetime('now')
-       WHERE id = ? AND project_id = ? AND status <> 'archived' AND head_revision_id IS ?`,
+       WHERE id = ? AND project_id = ? AND status <> 'archived' AND head_revision_id IS ?
+       RETURNING id`,
     ).bind(row.id, row.project_id, row.head_revision_id),
   ]);
 
-  if (result[1].meta.changes !== 1) {
+  // RETURNING, not `meta.changes`: the generation trigger's UPDATE on `site`
+  // would otherwise inflate the count (K20).
+  if (result[1].results.length !== 1) {
     const fresh = await readTarget(canonical);
     if (!fresh || fresh.status === 'archived' || (fresh.level !== null && fresh.level > reader.clearance)) {
       throw new WriteError(404, 'not found');

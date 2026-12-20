@@ -433,6 +433,9 @@ WHEN OLD.level <= 1
     SELECT 1 FROM pages p
     WHERE p.id = OLD.page_id AND p.project_id = OLD.project_id AND p.status = 'published'
   )
+  -- The page's own BEFORE DELETE trigger already wrote the row with every
+  -- attachment key; a cascade delete of the child must not write a second.
+  AND NOT EXISTS (SELECT 1 FROM withdrawals w WHERE w.page_id = OLD.page_id AND w.state = 'pending')
 BEGIN
   INSERT INTO withdrawals (page_id, generation, state, keys_json)
   SELECT p.id, COALESCE((SELECT generation FROM site WHERE id = 1), 1), 'pending',
