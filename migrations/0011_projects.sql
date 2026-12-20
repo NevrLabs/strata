@@ -193,11 +193,13 @@ BEGIN
 END;
 
 -- Rebuild the four content tables with project_id NOT NULL, the project FKs
--- and the project-leading unique constraints. Old-binary compatibility: the
--- default is the root project's id (1), which the old binary never sets. The
--- children detach themselves during the swap (the 0008 pattern): each FK
--- column flips negative, the copy restores its abs, and the old tables drop
--- with no unresolved violation.
+-- and the project-leading unique constraints. The default is the root
+-- project's id (1): the old binary's attachment insert omits the column, and
+-- attachments_project_insert moves that row to its page's project (the old
+-- binary's revision inserts never arrive — their save batches fail at
+-- prepare against the new schema). The children detach themselves during
+-- the swap (the 0008 pattern): each FK column flips negative, the copy
+-- restores its abs, and the old tables drop with no unresolved violation.
 PRAGMA defer_foreign_keys = ON;
 
 UPDATE pages SET sync_source_id = -sync_source_id WHERE sync_source_id IS NOT NULL;
