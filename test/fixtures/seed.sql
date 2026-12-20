@@ -38,8 +38,8 @@ INSERT INTO attachments (id, page_id, r2_key, sniffed_type, bytes, sha256, level
 -- N1 K2: a second project holding the same path as the root's /public and an
 -- unseen /ghost-only. Its stored project is not the one its path names (L10),
 -- so no read may ever surface it; the smoke's k2-projects-same-path probes it.
--- These model rows that predate the L10 invariant (0011's pages_owner_insert
--- refuses such a row), so the guard is dropped for this fixture alone.
+-- These model a row the reads must still hide (K2): the database refuses such
+-- a row (0011's pages_owner_insert), so the guard is dropped for this fixture.
 DROP TRIGGER IF EXISTS pages_owner_insert;
 INSERT INTO projects (id, slug, source_kind) VALUES (10, 'ghost', 'github_push');
 

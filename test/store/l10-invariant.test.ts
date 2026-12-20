@@ -22,7 +22,7 @@ const idOf = async (slug: string): Promise<number> => {
 // L10 is an invariant of the database (0011), not a lookup before a write: each
 // refusal below happens inside the statement it guards, so a projection change
 // cannot slip between a store's check and its batch. This file loads no seed:
-// the seed drops the page guard to model rows that predate the rule (K2).
+// the seed drops the page guard to model a row the reads must still hide (K2).
 describe('the namespace invariant (N1, L10, K14)', () => {
   it('a page cannot be written, or moved, under a project its path does not name', async () => {
     await applyProjects(operator(), [{ slug: 'root' }, { slug: 'inv' }]);
@@ -41,6 +41,10 @@ describe('the namespace invariant (N1, L10, K14)', () => {
     const moved = await rejection(exec(`UPDATE pages SET path = '/elsewhere' WHERE path = '/inv/y'`));
     expect(moved.message).toMatch(/another project/);
     expect((await allRows<{ path: string }>('SELECT path FROM pages WHERE path = ?', '/inv/y'))).toHaveLength(1);
+
+    // The same guard on the project column: re-owning the page for root is refused.
+    const reowned = await rejection(exec(`UPDATE pages SET project_id = ? WHERE path = '/inv/y'`, root));
+    expect(reowned.message).toMatch(/another project/);
   });
 
   it('a new or renamed project cannot take a path that already has pages; one that owns its pages still upserts', async () => {
@@ -60,9 +64,14 @@ describe('the namespace invariant (N1, L10, K14)', () => {
     const away = await rejection(exec(`UPDATE projects SET slug = 'elsewhere' WHERE id = ?`, inv));
     expect(away.message).toMatch(/away from its own/);
 
-    // The store's upsert of a project that already owns its pages is not a capture.
-    const stored = await applyProjects(operator(), [{ slug: 'root' }, { slug: 'inv' }]);
+    // The store's upsert of a project that already owns its pages is not a
+    // capture — with a field changed, so the upsert really runs.
+    const stored = await applyProjects(operator(), [
+      { slug: 'root' },
+      { slug: 'inv', source_kind: 'github_pull', registry_id: 'r-1', registry_version: 1 },
+    ]);
     expect(stored.map((project) => project.slug)).toEqual(['root', 'inv']);
+    expect(stored.find((project) => project.slug === 'inv')).toMatchObject({ source_kind: 'github_pull', registry_version: 1 });
 
     // A project that owns nothing may be renamed.
     await exec(`INSERT INTO projects (slug, source_kind) VALUES ('spare', 'wysiwyg')`);

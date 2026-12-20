@@ -605,9 +605,9 @@ describe('push sync (P7)', () => {
     await importPages(operator(), [
       { path: '/capture/x', title: 'Captured', level: 1, body_md: 'captured body' },
     ]);
-    // Rows that predate the L10 invariant: the database now refuses a project
-    // over existing pages (0011's projects_no_capture_insert), so the guard is
-    // dropped here to prove the store's own refusal, which names the prefix.
+    // The database refuses a project over existing pages (0011's
+    // projects_no_capture_insert), so the guard is dropped here to prove the
+    // store's own refusal, which names the prefix.
     await exec(`DROP TRIGGER IF EXISTS projects_no_capture_insert`);
     await exec(`INSERT INTO projects (slug, source_kind) VALUES ('capture', 'github_push')`);
     const capturing = await createRaw({ name: 'capture-owner', path_prefix: 'capture/' });

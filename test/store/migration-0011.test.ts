@@ -1,6 +1,8 @@
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 
+import { projectOfPathSql } from '../../src/store/projects';
+
 /**
  * R1 fix 2: `0011_projects.sql` on a populated pre-0011 database, under vitest's
  * D1 and the Bun facade alike. The harness binding `MIGRATION_DB` is a fresh
@@ -229,6 +231,12 @@ describe('migration 0011 on a populated database (R1 fix 1, 2, 7)', () => {
       { id: 12, project_id: 2, path: '/docs/deep/nested' },
       { id: 13, project_id: 1, path: '/install' },
       { id: 14, project_id: 1, path: '/from-pull' },
+    ]);
+
+    // The invariant's own measure: after the stamping no page sits under a
+    // project its path does not name (the rule 0011's pages_owner_* enforce).
+    expect(await all(`SELECT count(*) AS n FROM pages p WHERE p.project_id IS NOT (${projectOfPathSql('p')})`)).toEqual([
+      { n: 0 },
     ]);
 
     expect(await all(`SELECT id, project_id, page_id FROM revisions ORDER BY id`)).toEqual([

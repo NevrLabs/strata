@@ -52,8 +52,9 @@ const otherPage = async (id: number, slug: string, path: string, title: string, 
 describe('the namespace rule (N1, K2, K9, K14, L10)', () => {
   it('K2: a row of another project at the same path never reaches a reader', async () => {
     await seed();
-    // Rows that predate the L10 invariant (the database now refuses them, 0011's
-    // pages_owner_insert): the reads must still hide them.
+    // The database refuses a row whose project is not its path's (0011's
+    // pages_owner_insert), so the guard is dropped for this case: the reads
+    // must still hide it.
     await exec(`DROP TRIGGER IF EXISTS pages_owner_insert`);
     await exec(`INSERT INTO projects (id, slug, source_kind) VALUES (2, 'b', 'wysiwyg')`);
     const bId = await projectId('b');
@@ -98,8 +99,8 @@ describe('the namespace rule (N1, K2, K9, K14, L10)', () => {
     expect(rows.some((row) => row.page_id === 200)).toBe(false);
   });
 
-  it('K9: (project_id, path) allows the same path in two projects and collides inside one', async () => {
-    // The same-path rows predate the L10 invariant; see the K2 case above.
+  it('K9: (project_id, path) collides inside one project; the constraint itself allows the same path in two', async () => {
+    // The same-path rows need the page guard dropped; see the K2 case above.
     await exec(`DROP TRIGGER IF EXISTS pages_owner_insert`);
     await exec(`INSERT INTO projects (id, slug, source_kind) VALUES (5, 'p2', 'wysiwyg')`);
     await exec(`INSERT INTO projects (id, slug, source_kind) VALUES (6, 'p3', 'wysiwyg')`);

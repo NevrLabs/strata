@@ -571,8 +571,10 @@ BEGIN SELECT RAISE(ABORT, 'strata: writes are paused for a publishing build'); E
 -- batch, so a concurrent content write could otherwise land between the two.
 -- A page cannot be written under a project its path does not name, and a
 -- new or renamed project cannot take a path that already has pages, nor be
--- renamed away from its own. Rows that predate this rule are hidden by the
--- reads (K2); the fixtures that model them drop the first trigger.
+-- renamed away from its own. The reads still hide a row whose stored project
+-- is not its path's (K2); this migration stamps every existing page by path,
+-- so none can exist after it. The fixtures that model one drop the first
+-- trigger.
 CREATE TRIGGER pages_owner_insert BEFORE INSERT ON pages
 WHEN NEW.project_id IS NOT NULL
  AND NEW.project_id IS NOT (
@@ -602,7 +604,11 @@ END;
 CREATE TRIGGER projects_no_capture_insert BEFORE INSERT ON projects
 WHEN NEW.slug <> 'root'
  AND NOT EXISTS (SELECT 1 FROM projects pr WHERE pr.slug = NEW.slug)
- AND EXISTS (SELECT 1 FROM pages WHERE path = '/' || NEW.slug OR path GLOB '/' || NEW.slug || '/*')
+ AND EXISTS (
+   SELECT 1 FROM pages
+   WHERE path = '/' || NEW.slug
+      OR substr(path, 1, length(NEW.slug) + 2) = '/' || NEW.slug || '/'
+ )
 BEGIN
   SELECT RAISE(ABORT, 'strata: a new project cannot take a path that already has pages');
 END;
@@ -612,7 +618,8 @@ WHEN NEW.slug <> OLD.slug
  AND (
    (NEW.slug <> 'root' AND EXISTS (
      SELECT 1 FROM pages
-     WHERE (path = '/' || NEW.slug OR path GLOB '/' || NEW.slug || '/*') AND project_id <> NEW.id
+     WHERE (path = '/' || NEW.slug OR substr(path, 1, length(NEW.slug) + 2) = '/' || NEW.slug || '/')
+       AND project_id <> NEW.id
    ))
    -- A project that owns pages cannot be renamed away from them either: by the
    -- invariant its pages sit under its slug, so a new slug would orphan them.
