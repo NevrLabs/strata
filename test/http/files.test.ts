@@ -15,7 +15,7 @@ const attach = async (type: string) => {
   const page = await getPage(operator(), '/public');
   seq += 1;
   const key = `files/${seq}-${type.replace('/', '-')}`;
-  await env.FILES.put(key, 'body');
+  await env.FILES.put(`1/${key}`, 'body');
   return createAttachment(operator(), page!.id, { r2Key: key, sniffedType: type, bytes: 4, sha256: 'h' });
 };
 
@@ -72,7 +72,7 @@ describe('attachment route (K10, K13)', () => {
     // A level-2 attachment on a level-2 page is still a 404 for an anonymous reader.
     await seed();
     const page = await getPage(readerAt(2), '/internal');
-    await env.FILES.put('files/internal.png', 'body');
+    await env.FILES.put('1/files/internal.png', 'body');
     const id = await createAttachment(operator(), page!.id, {
       r2Key: 'files/internal.png',
       sniffedType: 'image/png',

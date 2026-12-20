@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import { TOP_LEVEL } from '../levels';
 import { canWrite } from './pages';
 import { canonicalPath } from './paths';
+import { listProjects, matchProject } from './projects';
 import type { Reader } from './types';
 
 /** §6: at most 50 revisions per operator batch. */
@@ -48,6 +49,8 @@ export interface ImportEntry {
   order?: number;
   /** Land the revision as the page's unpublished head instead of publishing it. */
   draft?: boolean;
+  /** L10: an ingest may name the project it means; a different one is refused. */
+  project?: string;
 }
 
 /**
@@ -55,14 +58,18 @@ export interface ImportEntry {
  * published head. `reader` is the operator, so the store still owns the
  * permission and level checks. Every entry is validated before anything is
  * written, and the whole batch (pages, revisions, audit rows) is one D1 batch,
- * so a failure leaves nothing behind and every write has its audit row.
+ * so a failure leaves nothing behind and every write has its audit row. The
+ * project is L10's assignment for the entry's path; an entry that names
+ * another project is refused, audited `sync_conflict`, and writes no page.
  */
 export async function importPages(reader: Reader, entries: readonly ImportEntry[]): Promise<number[]> {
   if (!canWrite(reader)) throw new ImportError('import needs page:write');
   if (entries.length === 0) throw new ImportError('nothing to import');
   if (entries.length > MAX_IMPORT) throw new ImportError(`at most ${MAX_IMPORT} revisions per batch`);
 
+  const projects = await listProjects();
   const bytes = new TextEncoder();
+  const targets: { entry: ImportEntry; order: number; projectId: number }[] = [];
   for (const entry of entries) {
     if (typeof entry.path !== 'string' || canonicalPath(entry.path) !== entry.path) {
       throw new ImportError(`bad path: ${String(entry.path)}`);
@@ -75,42 +82,56 @@ export async function importPages(reader: Reader, entries: readonly ImportEntry[
     if (typeof entry.body_md !== 'string' || bytes.encode(entry.body_md).length > MAX_BODY) {
       throw new ImportError(`body over 1 MB or not text: ${entry.path}`);
     }
+    const project = matchProject(projects, entry.path);
+    if (!project) throw new ImportError(`no project for ${entry.path}`);
+    targets.push({ entry, order: Number.isInteger(entry.order) ? (entry.order as number) : 0, projectId: project.id });
   }
 
   const statements: D1PreparedStatement[] = [];
-  for (const entry of entries) {
-    const order = Number.isInteger(entry.order) ? (entry.order as number) : 0;
+  for (const { entry, order, projectId } of targets) {
     statements.push(
       env.DB.prepare(
-        `INSERT INTO pages (path, title, "order", status, source) VALUES (?, '', ?, 'draft', 'web')
-         ON CONFLICT (path) DO NOTHING`,
-      ).bind(entry.path, order),
+        `INSERT INTO pages (project_id, path, title, "order", status, source) VALUES (?, ?, '', ?, 'draft', 'web')
+         ON CONFLICT (project_id, path) DO NOTHING`,
+      ).bind(projectId, entry.path, order),
       env.DB.prepare(
-        `INSERT INTO revisions (page_id, base_revision_id, body_md, title, level, author_sub, author_name)
-         SELECT p.id, p.head_revision_id, ?, ?, ?, ?, ? FROM pages p WHERE p.path = ?`,
-      ).bind(entry.body_md, entry.title, entry.level, reader.sub ?? 'operator', 'Operator', entry.path),
+        `INSERT INTO revisions (project_id, page_id, base_revision_id, body_md, title, level, author_sub, author_name)
+         SELECT p.project_id, p.id, p.head_revision_id, ?, ?, ?, ?, ?
+         FROM pages p WHERE p.project_id = ? AND p.path = ?`,
+      ).bind(
+        entry.body_md,
+        entry.title,
+        entry.level,
+        reader.sub ?? 'operator',
+        'Operator',
+        projectId,
+        entry.path,
+      ),
       // K12, inside the same transaction. D1 does not carry `last_insert_rowid()`
       // across batch statements, so the new revision is this page's newest one;
       // the published level is read before the update below moves it.
       env.DB.prepare(
-        `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-         SELECT ?, 'operator_import', p.id, (SELECT max(id) FROM revisions WHERE page_id = p.id), r.level, ?, ?
-         FROM pages p LEFT JOIN revisions r ON r.id = p.published_revision_id
-         WHERE p.path = ?`,
-      ).bind(reader.sub ?? 'anonymous', entry.level, JSON.stringify({ path: entry.path }), entry.path),
+        `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+         SELECT p.project_id, ?, 'operator_import', p.id,
+                (SELECT max(id) FROM revisions x WHERE x.page_id = p.id AND x.project_id = p.project_id),
+                r.level, ?, ?
+         FROM pages p
+         LEFT JOIN revisions r ON r.id = p.published_revision_id AND r.project_id = p.project_id
+         WHERE p.project_id = ? AND p.path = ?`,
+      ).bind(reader.sub ?? 'anonymous', entry.level, JSON.stringify({ path: entry.path }), projectId, entry.path),
       // A D1 batch is one transaction, so this page's newest revision is the one inserted above.
       env.DB.prepare(
         entry.draft
           ? `UPDATE pages
-             SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
+             SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id),
                  "order" = ?, status = 'draft', updated_at = datetime('now')
-             WHERE path = ?`
+             WHERE project_id = ? AND path = ?`
           : `UPDATE pages
-             SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
-                 published_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
+             SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id),
+                 published_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id),
                  title = ?, "order" = ?, status = 'published', updated_at = datetime('now')
-             WHERE path = ?`,
-      ).bind(...(entry.draft ? [order] : [entry.title, order]), entry.path),
+             WHERE project_id = ? AND path = ?`,
+      ).bind(...(entry.draft ? [order, projectId, entry.path] : [entry.title, order, projectId, entry.path])),
     );
   }
 

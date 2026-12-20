@@ -115,7 +115,7 @@ if (process.env.STRATA_PRELOAD === '1') {
         const db = openBunDb(':memory:');
         const applied = migrate(db.raw);
         expect(applied).toEqual(allMigrations.map((migration) => migration.name));
-        expect(applied).toHaveLength(8);
+        expect(applied).toHaveLength(9);
         const prep = prepare(db);
         expect(await prep('PRAGMA foreign_keys').first()).toEqual({ foreign_keys: 1 });
         expect((await prep('PRAGMA foreign_key_check').all()).results).toEqual([]);
@@ -154,7 +154,7 @@ if (process.env.STRATA_PRELOAD === '1') {
         )
           .bind(7, '/kept', 'Kept', 7, 'docs/kept.md')
           .run();
-        expect(applyMigrations(db.raw, allMigrations)).toEqual(['0008_push_sync.sql']);
+        expect(applyMigrations(db.raw, allMigrations)).toEqual(['0008_push_sync.sql', '0011_projects.sql']);
         runtime.DB = db;
         expect(await syncDb.readSyncSource(7)).toMatchObject({ id: 7, repo: 'acme/docs', branch: 'main' });
         expect(
@@ -416,7 +416,7 @@ if (process.env.STRATA_PRELOAD === '1') {
         await fixtures.seed();
         const prep = prepare(db);
         const internal = (await pages.getPage(fixtures.readerAt(2), '/internal'))!;
-        await FILES.put('files/k13-own.png', 'body');
+        await FILES.put('1/files/k13-own.png', 'body');
         const id = await attachments.createAttachment(fixtures.operator(), internal.id, {
           r2Key: 'files/k13-own.png',
           sniffedType: 'image/png',
@@ -446,7 +446,7 @@ if (process.env.STRATA_PRELOAD === '1') {
         await fresh();
         await fixtures.seed();
         const internal = (await pages.getPage(fixtures.readerAt(2), '/internal'))!;
-        await FILES.put('files/k13-page.png', 'body');
+        await FILES.put('1/files/k13-page.png', 'body');
         const id = await attachments.createAttachment(fixtures.operator(), internal.id, {
           r2Key: 'files/k13-page.png',
           sniffedType: 'image/png',

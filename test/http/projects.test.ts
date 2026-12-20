@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+
+import { POST as importPost } from '../../src/plugin/routes/import';
+import { POST as projectsPost } from '../../src/plugin/routes/projects';
+import { listAudit } from '../../src/store/audit';
+import { importPages } from '../../src/store/import';
+import { listProjects } from '../../src/store/projects';
+import { anonymousReader } from '../../src/store/types';
+import { operator } from '../store/fixtures';
+import { fakeContext } from './context';
+
+const TOKEN = 'test-operator-token';
+const admin = { authorization: `Bearer ${TOKEN}` };
+
+const post = async (body: unknown, token?: string) => {
+  const { context, rewrites } = fakeContext({
+    reader: anonymousReader,
+    method: 'POST',
+    body,
+    headers: token === undefined ? {} : { authorization: `Bearer ${token}` },
+  });
+  return { response: await projectsPost(context), rewrites };
+};
+
+describe('POST /_strata/admin/projects (K8, K15, A3)', () => {
+  it('answers the one 404 for no token, a wrong token, or an absent secret; no cookie is honoured', async () => {
+    const bodies: string[] = [];
+    for (const token of [undefined, 'wrong', '']) {
+      const { response, rewrites } = await post([{ slug: 'root' }], token);
+      expect(response.status).toBe(404);
+      expect(rewrites).toEqual(['/404']);
+      bodies.push(await response.text());
+    }
+    // The same bytes as any other operator 404 (the import route, no token).
+    const { context } = fakeContext({
+      reader: anonymousReader,
+      method: 'POST',
+      body: [],
+      headers: { cookie: 'strata_session=x' },
+    });
+    const other = await importPost(context);
+    expect(other.status).toBe(404);
+    const otherBody = await other.text();
+    expect(bodies.every((body) => body === otherBody)).toBe(true);
+    expect((await listProjects()).map((project) => project.slug)).toEqual(['root']);
+  });
+
+  it('upserts the submitted rows and audits each changed project', async () => {
+    const before = (await listAudit(operator(), 500)).filter((row) => row.action === 'project_project').length;
+    const { response } = await post(
+      [
+        { slug: 'root' },
+        { slug: 'docs', source_kind: 'github_pull', registry_id: 'r1', registry_version: 4 },
+      ],
+      TOKEN,
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { projects: { slug: string; source_kind: string }[] };
+    expect(body.projects.find((project) => project.slug === 'docs')).toMatchObject({
+      slug: 'docs',
+      source_kind: 'github_pull',
+    });
+    const rows = (await listAudit(operator(), 500)).filter((row) => row.action === 'project_project');
+    expect(rows.length).toBe(before + 1);
+    expect(rows[0].detail_json).toContain('"docs"');
+  });
+
+  it('answers 400 for a malformed body or a refused slug, and 409 with counts when a project owns content', async () => {
+    expect((await post({ not: 'a list' }, TOKEN)).response.status).toBe(400);
+    expect((await post('nope', TOKEN)).response.status).toBe(400);
+    const refused = await post([{ slug: '-bad slug' }], TOKEN);
+    expect(refused.response.status).toBe(400);
+    expect(await refused.response.text()).toContain('-bad slug');
+
+    const current = (await listProjects()).map((project) => project.slug);
+    await importPages(operator(), [{ path: '/docs/owned', title: 'Owned', level: 1, body_md: 'owned' }]);
+    const owned = await post([{ slug: 'root' }], TOKEN);
+    expect(owned.response.status).toBe(409);
+    const body = (await owned.response.json()) as { counts: Record<string, number>; slugs: string[] };
+    expect(body.counts).toMatchObject({ pages: 1, revisions: 1, attachments: 0, sync_sources: 0 });
+    expect(body.slugs).toContain('docs');
+    expect((await listProjects()).map((project) => project.slug).sort()).toEqual([...current].sort());
+  });
+});

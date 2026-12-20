@@ -9,6 +9,7 @@ import type { D1Migration } from '@cloudflare/vitest-plugin';
  */
 export interface SourceRow {
   id: number;
+  project_id: number;
   repo: string;
   branch: string;
   glob: string;
@@ -22,18 +23,25 @@ export async function seedSyncSource(input: {
   branch?: string;
   glob?: string;
   path_prefix?: string;
+  project_id?: number;
 }): Promise<number> {
   const result = await env.DB.prepare(
-    `INSERT INTO sync_sources (repo, branch, glob, path_prefix) VALUES (?, ?, ?, ?)`,
+    `INSERT INTO sync_sources (project_id, repo, branch, glob, path_prefix) VALUES (?, ?, ?, ?, ?)`,
   )
-    .bind(input.repo, input.branch ?? 'main', input.glob ?? '**/*.md', input.path_prefix ?? '')
+    .bind(
+      input.project_id ?? 1,
+      input.repo,
+      input.branch ?? 'main',
+      input.glob ?? '**/*.md',
+      input.path_prefix ?? '',
+    )
     .run();
   return result.meta.last_row_id as number;
 }
 
 export async function readSyncSource(id: number): Promise<SourceRow | null> {
   return env.DB.prepare(
-    `SELECT id, repo, branch, glob, path_prefix, last_applied_sha, cursor FROM sync_sources WHERE id = ?`,
+    `SELECT id, project_id, repo, branch, glob, path_prefix, last_applied_sha, cursor FROM sync_sources WHERE id = ?`,
   )
     .bind(id)
     .first<SourceRow>();

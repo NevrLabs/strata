@@ -10,16 +10,20 @@ export interface Reader {
 
 export const anonymousReader: Reader = { kind: 'anonymous', sub: null, clearance: 1, perms: [] };
 
-/** What the sidebar and page list need. */
+/** What the sidebar and page list need. Teaser entries carry their level (K2 teaser). */
 export interface PageSummary {
   id: number;
   path: string;
   title: string;
   order: number;
+  /** Set on a teaser entry: a published page above the reader's clearance. */
+  level?: number;
+  teaser?: boolean;
 }
 
 /** A page plus the revision §2 says this reader may render. */
 export interface Page extends PageSummary {
+  project_id: number;
   revision_id: number;
   status: 'draft' | 'published' | 'archived';
   body_md: string;
@@ -53,9 +57,12 @@ export interface Attachment {
 /** A search hit. The ids are what K12's read audit needs for a top-level hit. */
 export interface SearchHit {
   id: number;
+  project_id?: number;
   revision_id: number;
   level: number;
   title: string;
   path: string;
   snippet: string;
+  /** Set on a teaser hit: title and level only, never a snippet (K2 teaser, K3). */
+  teaser?: boolean;
 }

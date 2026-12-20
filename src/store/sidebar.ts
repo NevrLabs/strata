@@ -21,7 +21,11 @@ interface Node {
   children: Map<string, Node>;
 }
 
-const labelOf = (node: Node) => node.page?.title ?? node.segment;
+const labelOf = (node: Node) => (node.page ? pageLabel(node.page) : node.segment);
+
+/** K2 teaser: a teaser entry is marked with its level in every listing. */
+export const pageLabel = (page: PageSummary) =>
+  page.teaser ? `${page.title} (level ${page.level ?? ''})`.trim() : page.title;
 
 const byOrder = (a: Node, b: Node) =>
   (a.page?.order ?? Number.MAX_SAFE_INTEGER) - (b.page?.order ?? Number.MAX_SAFE_INTEGER) ||
@@ -29,7 +33,7 @@ const byOrder = (a: Node, b: Node) =>
 
 const toEntry = (node: Node): SidebarEntry => {
   const items: SidebarEntry[] = [];
-  if (node.page) items.push({ label: node.page.title, link: pageUrl(node.page.path) });
+  if (node.page) items.push({ label: pageLabel(node.page), link: pageUrl(node.page.path) });
   items.push(...render(node.children));
   return node.children.size === 0 ? (items[0] as SidebarEntry) : { label: labelOf(node), items };
 };
@@ -62,7 +66,7 @@ export function buildSidebar(pages: readonly PageSummary[]): SidebarEntry[] {
   }
 
   const entries: SidebarEntry[] = [];
-  if (root.page) entries.push({ label: root.page.title, link: pageUrl(root.page.path) });
+  if (root.page) entries.push({ label: pageLabel(root.page), link: pageUrl(root.page.path) });
   entries.push(...render(root.children));
   return entries;
 }

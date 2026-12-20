@@ -377,8 +377,8 @@ async function reconcileOne(
 
   // `<head>:` with no path still marks "this head has started", so the following
   // tick neither re-audits its tree errors nor mistakes itself for a fresh head.
-  if (capped) await saveCursor(source.id, `${headSha}:${lastPath ?? resumeAfter ?? ''}`);
-  else await completeSource(source.id, headSha);
+  if (capped) await saveCursor(source.id, `${headSha}:${lastPath ?? resumeAfter ?? ''}`, source.project_id);
+  else await completeSource(source.id, headSha, source.project_id);
 }
 
 /**
@@ -414,6 +414,6 @@ export async function reconcile(cfg: GitHubConfig, fetchImpl: typeof fetch = fet
     } catch (error) {
       console.error(`sync ${source.repo}:`, error);
     }
-    await markSourceRun(source.id);
+    await markSourceRun(source.id, source.project_id);
   }
 }

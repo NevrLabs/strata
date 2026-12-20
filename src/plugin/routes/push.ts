@@ -18,7 +18,6 @@ import {
   archiveRepoPages,
   auditSyncRows,
   completeSource,
-  foreignPagePaths,
   listRepoPages,
   pushSourceByToken,
   systemReader,
@@ -129,7 +128,7 @@ async function applyFiles(source: PushOwner, data: { files?: unknown }): Promise
 
   const pages = await listRepoPages(source.id);
   const byPath = new Map(pages.map((page) => [page.path, page]));
-  const foreign = await foreignPagePaths(selected.files.map((file) => file.pagePath), source.id);
+  const foreign = new Set<string>();
 
   let applied = 0;
   let unchanged = 0;
@@ -166,6 +165,7 @@ async function applyFiles(source: PushOwner, data: { files?: unknown }): Promise
     } else {
       const outcome = await upsertRepoPage(systemReader, {
         source,
+        projectId: source.project_id,
         path: file.pagePath,
         originPath: file.originPath,
         blobSha: file.blobSha,

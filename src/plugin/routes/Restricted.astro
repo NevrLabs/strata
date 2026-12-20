@@ -1,0 +1,36 @@
+---
+/**
+ * L7's Restricted page: the title, the confidentiality level and the sign-in
+ * link — nothing else, never the body. Served with status 403 by Page.astro.
+ */
+import { LEVELS } from '../../levels';
+
+interface Props {
+  title: string;
+  level: number;
+  next: string;
+}
+
+const { title, level, next } = Astro.props;
+const label = LEVELS[level - 1] ?? `Level ${level}`;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>{title}</title>
+  </head>
+  <body>
+    <main data-strata-restricted>
+      <h1>{title}</h1>
+      <p>
+        Classification:
+        <span class="strata-restricted__level" data-strata-level={level}>{label} (level {level})</span>
+      </p>
+      <p><a href={`/_strata/login?next=${encodeURIComponent(next)}`}>Sign in</a></p>
+    </main>
+  </body>
+</html>
