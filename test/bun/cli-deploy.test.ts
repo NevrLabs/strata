@@ -390,7 +390,7 @@ describe('B3 Docker target (F1/F4/F5)', () => {
     }
   });
 
-  it('follows a same-origin redirect from / by hand and refuses an off-listener one', async () => {
+  it('follows a same-origin redirect from / by hand', async () => {
     const buildId = 'local-20260101t000011z-abcdef12';
     const { root, scratch } = makeScratch(buildId);
     const prevPath = process.env.PATH;

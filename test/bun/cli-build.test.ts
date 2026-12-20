@@ -27,9 +27,8 @@ import {
   installStep,
   prepareRow,
   runBuild,
-  scrub,
 } from '../../cli/build';
-import { runCommand } from '../../cli/proc';
+import { runCommand, scrub } from '../../cli/proc';
 
 function tempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));

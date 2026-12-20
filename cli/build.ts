@@ -13,8 +13,6 @@ import { deployDocker, type DockerDeployResult } from './deploy-docker';
 import { addCleanup, runCleanup, runCommand, scrub, tmpBase } from './proc';
 import { archiveSource, checkSource } from './source';
 
-export { scrub };
-
 export type Logger = (line: string) => void;
 
 export interface BuildRow {

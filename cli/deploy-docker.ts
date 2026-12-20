@@ -207,6 +207,11 @@ function portClosed(port: number): Promise<boolean> {
   });
 }
 
+/**
+ * Drains the shared cleanup registry on every exit — the caller's scratch
+ * cleanup with it (the build step registers it): nothing may use the scratch
+ * after this call.
+ */
 export async function deployDocker(input: DockerDeployInput): Promise<DockerDeployResult> {
   const scratch = resolve(input.scratch);
   const log = input.log ?? ((line: string) => console.error(line));
