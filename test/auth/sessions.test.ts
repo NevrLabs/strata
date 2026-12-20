@@ -13,7 +13,6 @@ let fake: FakeD1;
 let env: AuthEnv;
 
 const secret = 'session-secret-that-is-at-least-32-chars';
-const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
 const now = (): number => Math.floor(Date.now() / 1000);
 const withCookie = (id: string): Request =>
   new Request('https://wiki.test/docs/x', { headers: { cookie: `__Host-strata=${id}` } });
@@ -58,7 +57,7 @@ describe('refresh single-flight (K6)', () => {
     const id = await expiredSession();
 
     const readers = await Promise.all(
-      Array.from({ length: 5 }, () => resolveReader(withCookie(id), env, ctx)),
+      Array.from({ length: 5 }, () => resolveReader(withCookie(id), env)),
     );
 
     expect(idp.tokenCalls).toBe(1);
@@ -84,7 +83,7 @@ describe('refresh single-flight (K6)', () => {
       expiresAt: at + 10 * DAY,
     });
 
-    const reader = await resolveReader(withCookie(id), env, ctx);
+    const reader = await resolveReader(withCookie(id), env);
     expect(reader).toMatchObject({ kind: 'user', clearance: 3 });
     expect(idp.tokenCalls).toBe(0);
   });
@@ -103,11 +102,11 @@ describe('refresh single-flight (K6)', () => {
         expiresAt: at + 10 * DAY,
       });
 
-    expect(await resolveReader(withCookie(await session('Ada Lovelace')), env, ctx)).toMatchObject({
+    expect(await resolveReader(withCookie(await session('Ada Lovelace')), env)).toMatchObject({
       sub: 'user-1',
       name: 'Ada Lovelace',
     });
-    expect((await resolveReader(withCookie(await session()), env, ctx)).name).toBeNull();
+    expect((await resolveReader(withCookie(await session()), env)).name).toBeNull();
   });
 
   it('invalid_grant deletes the session and drops the reader to anonymous', async () => {
@@ -118,7 +117,7 @@ describe('refresh single-flight (K6)', () => {
       });
     const id = await expiredSession();
 
-    const reader = await resolveReader(withCookie(id), env, ctx);
+    const reader = await resolveReader(withCookie(id), env);
 
     expect(reader.kind).toBe('anonymous');
     expect(idp.tokenCalls).toBe(1);
@@ -130,8 +129,8 @@ describe('refresh single-flight (K6)', () => {
     vi.resetModules();
     const other = await import('../../src/auth');
     const [a, b] = await Promise.all([
-      resolveReader(withCookie(id), env, ctx),
-      other.resolveReader(withCookie(id), env, ctx),
+      resolveReader(withCookie(id), env),
+      other.resolveReader(withCookie(id), env),
     ]);
     expect(idp.tokenCalls).toBe(1);
     expect(a.kind).toBe('user');
@@ -163,7 +162,7 @@ describe('refresh single-flight (K6)', () => {
   it('a refreshed ID token for a different sub is refused (session not hijacked)', async () => {
     const id = await expiredSession();
     idp.sub = 'someone-else';
-    const reader = await resolveReader(withCookie(id), env, ctx);
+    const reader = await resolveReader(withCookie(id), env);
     expect(reader.kind).toBe('anonymous');
   });
 });

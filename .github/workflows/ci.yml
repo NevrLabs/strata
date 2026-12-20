@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # N9: the planted stray's content marker — one constant for the three planters
+  # (repo tree, packed tree, running image) and the probes' 404 body check.
+  STRATA_PROBE_STRAY_MARKER: b3-not-an-asset
+
 jobs:
   migrations:
     name: Migration history is immutable
@@ -89,8 +94,208 @@ jobs:
       - name: Smoke test the built Worker
         run: |
           set -o pipefail
-          bash scripts/smoke.sh | tee -a "$GITHUB_STEP_SUMMARY"
-
+          # The property under test: the smoke changes nothing in the checkout — not dist, not a
+          # scratch file at its root, not the file a link in the tree points at. A developer-shaped
+          # bindings file the build may have emitted stands in for the tree's most fragile file; the
+          # whole of dist is hashed and the checkout root listed around every run. Every proof
+          # starts from a known state inside a parent private to this step (it is the step's
+          # TMPDIR, so the smoke's own directories land there); residue is reported, never deleted.
+          # Every shim matches the exact command it stands in for, passes the rest through and
+          # marks that it fired under its own name; every proof requires the smoke's own probes to
+          # have passed on a readable log, so an exit code means what the proof says.
+          smoke_tmp=$(mktemp -d /tmp/strata-ci.XXXXXX) || exit 1
+          export TMPDIR="$smoke_tmp"
+          trap 'rm -rf "$smoke_tmp"' EXIT
+          SHIM="$smoke_tmp/shims"
+          PROOF="$smoke_tmp/proof"
+          mkdir -p "$SHIM" "$PROOF" || exit 1
+          tree_hash() { find dist -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1; }  # the whole of dist
+          stable_hash() { find dist -type f ! -path 'dist/server/.dev.vars' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1; }  # all of it but the bindings file
+          sha_now() { { sha256sum dist/server/.dev.vars 2>/dev/null || echo "MISSING  dev.vars"; } | cut -d' ' -f1; }
+          root_list() { find . -mindepth 1 -maxdepth 1 | sort; }  # the checkout's top level, before and after every run
+          state_left() { find "$smoke_tmp" -mindepth 1 -maxdepth 1 -name 'strata-smoke.*' || echo "UNKNOWN: $smoke_tmp could not be listed"; }  # a failed listing is never "nothing left"
+          start_clean() { # every proof starts from: no private directory left by an earlier run (reported, never deleted), the sentinel bindings
+            [ -z "$(state_left)" ] || { echo "residue from an earlier proof, not deleted: $(state_left)"; return 1; }
+            rm -f dist/server/.dev.vars || return 1
+            printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\n' > dist/server/.dev.vars || return 1
+          }
+          smoke_clean() { [ -r "$1" ] && [ -s "$1" ] && ! grep -q '^- ❌' "$1"; }  # a readable run with no failed probe in it
+          smoke_passed() { smoke_clean "$1" && grep -q '^SMOKE_RESULT rc=0$' "$1"; }  # … that reached its end
+          interrupted_cleanly() { smoke_clean "$1" && ! grep -q '^SMOKE_RESULT' "$1"; }  # an interrupted run: no failed probe, and it did not complete
+          first_failure() { grep -m1 '^- ❌' "$1" || echo "(no failed probe line)"; }
+          probes_reached() { grep -c '^- ✅' "$1" || true; }
+          run_with() { # log [shim …] → the smoke in the background with only the named shims in PATH; records the checkout as it was
+            local log="$1" sh
+            shift
+            rm -f "$SHIM/curl" "$SHIM/wrangler" || return 1
+            for sh in "$@"; do
+              cp "$SHIM/$sh" "$SHIM/${sh%%-*}" || return 1
+              rm -f "$SHIM/fired-${sh#*-}" || return 1
+            done
+            : > "$PROOF/$log" || return 1
+            { run_before=$(tree_hash) && run_before_stable=$(stable_hash) && run_before_root=$(root_list); } || return 1
+            env SMOKE_SHIM="$SHIM" bash scripts/smoke.sh >> "$PROOF/$log" 2>&1 &
+            smoke_pid=$!
+          }
+          await_probe() { # log → 0 once the read-audit probe's own ✅ line is in the log — the smoke's session is seeded
+            # by then, and some twenty probes follow, so a signal lands mid-run and not in the final
+            # cleanup (where it is ignored by design); 1 if the smoke ended first or 120 s passed
+            local _
+            for _ in $(seq 1 1200); do
+              grep -q '^- ✅ a failing audit trigger refuses' "$1" && return 0
+              kill -0 "$smoke_pid" 2>/dev/null || return 1
+              sleep 0.1
+            done
+            return 1
+          }
+          finish_run() { # var → waits for the smoke, sets the variable to its exit status, records the checkout after it
+            local rc=0
+            wait "$smoke_pid" || rc=$?
+            { run_after=$(tree_hash) && run_after_stable=$(stable_hash) && run_after_root=$(root_list); } || return 1
+            printf -v "$1" '%s' "$rc"
+          }
+          fired() { [ "$#" -gt 0 ] || return 1; local sh; for sh in "$@"; do [ -e "$SHIM/fired-${sh#*-}" ] || return 1; done; }
+          unchanged_around() { [ "$run_after_stable" = "$run_before_stable" ] && [ "$run_after_root" = "$run_before_root" ] && [ -z "$(state_left)" ]; }
+          around_state() { echo "the rest of dist $([ "$run_after_stable" = "$run_before_stable" ] && echo unchanged || echo CHANGED), the checkout root $([ "$run_after_root" = "$run_before_root" ] && echo unchanged || echo CHANGED), left: $(state_left)"; }
+          proof_fail=0
+          proof_done=0
+          # 1. The normal run: dist byte-for-byte as it was, the emitted bindings included; the checkout
+          #    root as it was; the smoke's private directory gone; its own probes passed to the end.
+          start_clean || { echo "::error::the proof's starting state could not be prepared (a leftover private directory, or the sentinel bindings); the proofs below were not run"; exit 1; }
+          run_with smoke-normal.log || { echo "::error::the smoke could not be started for the proof (its log directory)"; exit 1; }
+          finish_run nr
+          cat "$PROOF/smoke-normal.log"
+          if [ "$nr" = 0 ] && smoke_passed "$PROOF/smoke-normal.log" && [ "$run_after" = "$run_before" ] && unchanged_around; then
+            echo "- ✅ a normal smoke leaves dist byte-for-byte as it found it (the emitted .dev.vars included), the checkout root as it was, and no private directory behind" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the normal run: exit $nr, $(first_failure "$PROOF/smoke-normal.log"), dist $([ "$run_after" = "$run_before" ] && echo unchanged || echo CHANGED), $(around_state)" | tee -a "$GITHUB_STEP_SUMMARY"
+            proof_fail=1
+          fi
+          proof_done=$((proof_done + 1))
+          # Shims. Each matches the exact command it stands in for, passes everything else through,
+          # and marks that it fired under its own name — after the thing it stands in for was done.
+          cat > "$SHIM/curl-append" <<'SHIMSCRIPT'
+          #!/usr/bin/env bash
+          # An edit to the bindings mid-run that keeps the file's first line: appended, not replaced.
+          D=$(dirname "$(readlink -f "$0")")
+          if [ ! -e "$D/fired-append" ]; then
+            printf 'NEW=from-an-edit\n' >> "$GITHUB_WORKSPACE/dist/server/.dev.vars" && touch "$D/fired-append"
+          fi
+          exec env PATH="${PATH#$D:}" curl "$@"
+          SHIMSCRIPT
+          cat > "$SHIM/curl-replace" <<'SHIMSCRIPT'
+          #!/usr/bin/env bash
+          # A rebuild's successor at the bindings pathname mid-run: a different file, no marker,
+          # put in place by rename as a build would.
+          D=$(dirname "$(readlink -f "$0")")
+          if [ ! -e "$D/fired-replace" ]; then
+            printf '# a rebuild emitted new bindings while the smoke ran\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\nNEW=from-the-build\n' > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next" &&
+              mv -f "$GITHUB_WORKSPACE/dist/server/.dev.vars.next" "$GITHUB_WORKSPACE/dist/server/.dev.vars" && touch "$D/fired-replace"
+          fi
+          exec env PATH="${PATH#$D:}" curl "$@"
+          SHIMSCRIPT
+          cat > "$SHIM/wrangler-signal" <<'SHIMSCRIPT'
+          #!/usr/bin/env bash
+          # A second signal, while the cleanup's D1 drop runs.
+          D=$(dirname "$(readlink -f "$0")")
+          case " $* " in
+            *" DELETE FROM sessions "*)
+              if [ ! -e "$D/fired-signal" ] && kill -TERM "$PPID"; then touch "$D/fired-signal"; fi ;;
+          esac
+          exec env PATH="${PATH#$D:}" wrangler "$@"
+          SHIMSCRIPT
+          chmod +x "$SHIM/curl-append" "$SHIM/curl-replace" "$SHIM/wrangler-signal" || exit 1
+          # 2. Interrupted mid-run — TERM'd by this step once the read-audit probe's own line is in
+          #    the log, with some twenty probes still to run: dist byte-for-byte, nothing left.
+          start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
+          run_with smoke-interrupted.log || { echo "::error::the smoke could not be started for the proof (its log directory)"; exit 1; }
+          await_probe "$PROOF/smoke-interrupted.log" || { echo "::error::the smoke did not reach its read-audit probe, or ended, before it could be interrupted: $(first_failure "$PROOF/smoke-interrupted.log")"; kill -KILL "$smoke_pid" 2>/dev/null || true; exit 1; }
+          kill -TERM "$smoke_pid"
+          finish_run ri || { echo "::error::the checkout could not be described after the run"; exit 1; }
+          if [ "$ri" = 143 ] && interrupted_cleanly "$PROOF/smoke-interrupted.log" && [ "$run_after" = "$run_before" ] && unchanged_around; then
+            echo "- ✅ a smoke interrupted mid-run (TERM after its read-audit probe, with its session seeded and probes still to run) leaves dist byte-for-byte as it found it and nothing behind" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the interrupted run: exit $ri, probes reached $(probes_reached "$PROOF/smoke-interrupted.log"), completed on its own: $(grep -q '^SMOKE_RESULT' "$PROOF/smoke-interrupted.log" && echo yes || echo no), $(first_failure "$PROOF/smoke-interrupted.log"), dist $([ "$run_after" = "$run_before" ] && echo unchanged || echo CHANGED), $(around_state)" | tee -a "$GITHUB_STEP_SUMMARY"
+            proof_fail=1
+          fi
+          proof_done=$((proof_done + 1))
+          # 3. Interrupted the same way, then signalled again while its cleanup runs (the wrangler
+          #    shim, during the D1 drop): the cleanup runs to its end and nothing is left.
+          start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
+          run_with smoke-signalled.log wrangler-signal || { echo "::error::the smoke could not be started for the proof (its shims, or its log directory)"; exit 1; }
+          await_probe "$PROOF/smoke-signalled.log" || { echo "::error::the smoke did not reach its read-audit probe, or ended, before it could be interrupted: $(first_failure "$PROOF/smoke-signalled.log")"; kill -KILL "$smoke_pid" 2>/dev/null || true; exit 1; }
+          kill -TERM "$smoke_pid"
+          finish_run sg || { echo "::error::the checkout could not be described after the run"; exit 1; }
+          if [ "$sg" = 143 ] && interrupted_cleanly "$PROOF/smoke-signalled.log" && fired wrangler-signal && [ "$run_after" = "$run_before" ] && unchanged_around; then
+            echo "- ✅ a smoke interrupted, then signalled again while its cleanup runs, finishes the cleanup (no failed probe before the interrupt, dist unchanged, nothing behind)" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the run interrupted and signalled during cleanup: exit $sg, probes reached $(probes_reached "$PROOF/smoke-signalled.log"), second signal sent: $(fired wrangler-signal && echo yes || echo no), $(first_failure "$PROOF/smoke-signalled.log"), dist $([ "$run_after" = "$run_before" ] && echo unchanged || echo CHANGED), $(around_state)" | tee -a "$GITHUB_STEP_SUMMARY"
+            proof_fail=1
+          fi
+          proof_done=$((proof_done + 1))
+          # 4. An edit to the bindings mid-run that keeps the file's first line must survive, and
+          #    nothing else may change: appended bytes are the developer's, not the smoke's to undo.
+          start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
+          run_with smoke-appended.log curl-append || { echo "::error::the smoke could not be started for the proof (its shims, or its log directory)"; exit 1; }
+          finish_run ap || { echo "::error::the checkout could not be described after the run"; exit 1; }
+          edited=$(printf '# ci: stands in for an emitted bindings file\nSENTINEL=keep-me\nNEW=from-an-edit\n' | sha256sum | cut -d' ' -f1) || exit 1
+          after=$(sha_now)
+          if [ "$ap" = 0 ] && smoke_passed "$PROOF/smoke-appended.log" && fired curl-append && [ "$after" = "$edited" ] && unchanged_around; then
+            echo "- ✅ an edit to the bindings during the run (first line kept, a line appended) is the developer's: still there after the smoke, nothing else changed, nothing left behind" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the run with an edit arriving mid-run: exit $ap, shim fired: $(fired curl-append && echo yes || echo no), $(first_failure "$PROOF/smoke-appended.log"), the bindings are $([ "$after" = "$edited" ] && echo 'the edited file' || echo "something else (sha $after)"), $(around_state)" | tee -a "$GITHUB_STEP_SUMMARY"
+            proof_fail=1
+          fi
+          proof_done=$((proof_done + 1))
+          # 5. A rebuild's successor at the pathname mid-run (a different file, no marker, put in
+          #    place by rename) is left alone, and nothing else changes.
+          start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
+          run_with smoke-replaced.log curl-replace || { echo "::error::the smoke could not be started for the proof (its shims, or its log directory)"; exit 1; }
+          finish_run rp || { echo "::error::the checkout could not be described after the run"; exit 1; }
+          successor=$(printf '# a rebuild emitted new bindings while the smoke ran\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\nNEW=from-the-build\n' | sha256sum | cut -d' ' -f1) || exit 1
+          after=$(sha_now)
+          if [ "$rp" = 0 ] && smoke_passed "$PROOF/smoke-replaced.log" && fired curl-replace && [ "$after" = "$successor" ] && unchanged_around; then
+            echo "- ✅ a rebuild's successor written mid-run is left alone, nothing else changed, nothing left behind" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the run with a successor arriving mid-run: exit $rp, shim fired: $(fired curl-replace && echo yes || echo no), $(first_failure "$PROOF/smoke-replaced.log"), the bindings are $([ "$after" = "$successor" ] && echo 'the successor' || echo "something else (sha $after)"), $(around_state)" | tee -a "$GITHUB_STEP_SUMMARY"
+            proof_fail=1
+          fi
+          proof_done=$((proof_done + 1))
+          # 6. A link at the bindings pathname in the tree, pointing at a file outside it: the
+          #    file it points at is never written through, and the link is left as it was.
+          start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
+          printf 'the developer keeps real secrets here\n' > "$PROOF/outside.txt"
+          outside_before=$(sha256sum "$PROOF/outside.txt" | cut -d' ' -f1) || exit 1
+          rm -f dist/server/.dev.vars && ln -s "$PROOF/outside.txt" dist/server/.dev.vars || exit 1
+          run_with smoke-linked.log || { echo "::error::the smoke could not be started for the proof (its log directory)"; exit 1; }
+          finish_run lk || { echo "::error::the checkout could not be described after the run"; exit 1; }
+          outside_after=$(sha256sum "$PROOF/outside.txt" | cut -d' ' -f1) || exit 1
+          if [ "$lk" = 0 ] && smoke_passed "$PROOF/smoke-linked.log" && [ "$outside_after" = "$outside_before" ] && [ -L dist/server/.dev.vars ] && [ "$run_after" = "$run_before" ] && unchanged_around; then
+            echo "- ✅ a link at the bindings pathname, pointing outside the tree, is never written through: the file it points at is byte-for-byte as it was, the link kept, the smoke's own probes passed" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the run with a linked bindings pathname: the file it points at $([ "$outside_after" = "$outside_before" ] && echo unchanged || echo 'WAS WRITTEN THROUGH'), the link $([ -L dist/server/.dev.vars ] && echo kept || echo gone), exit $lk, $(first_failure "$PROOF/smoke-linked.log"), $(around_state)" | tee -a "$GITHUB_STEP_SUMMARY"
+            proof_fail=1
+          fi
+          proof_done=$((proof_done + 1))
+          # 7. A developer's file at the checkout root under a name the smoke uses for scratch
+          #    is not overwritten, and no scratch file appears at the root.
+          start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
+          printf 'the developer keeps notes here\n' > page.html
+          scratch_before=$(sha256sum page.html | cut -d' ' -f1) || exit 1
+          run_with smoke-scratch.log || { echo "::error::the smoke could not be started for the proof (its log directory)"; exit 1; }
+          finish_run sc || { echo "::error::the checkout could not be described after the run"; exit 1; }
+          scratch_after=$(sha256sum page.html 2>/dev/null | cut -d' ' -f1 || echo MISSING)
+          rm -f page.html
+          if [ "$sc" = 0 ] && smoke_passed "$PROOF/smoke-scratch.log" && [ "$scratch_after" = "$scratch_before" ] && [ "$run_after" = "$run_before" ] && unchanged_around; then
+            echo "- ✅ a developer's file at the checkout root under a scratch name (page.html) is byte-for-byte as it was, no scratch file appeared at the root, nothing left behind" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ the run with a developer's page.html at the root: the file $([ "$scratch_after" = "$scratch_before" ] && echo unchanged || echo "WAS OVERWRITTEN (sha $scratch_after)"), exit $sc, $(first_failure "$PROOF/smoke-scratch.log"), $(around_state)" | tee -a "$GITHUB_STEP_SUMMARY"
+            proof_fail=1
+          fi
+          proof_done=$((proof_done + 1))
+          rm -f dist/server/.dev.vars
+          [ "$proof_done" = 7 ] || { echo "::error::only $proof_done of 7 proofs ran; see above"; exit 1; }
+          [ "$proof_fail" = 0 ] || { echo "::error::a smoke proof failed; see the ❌ lines above"; exit 1; }
       - name: Worker bundle size
         run: |
           if pnpm exec wrangler deploy --dry-run --outdir=.worker-snapshot 2>&1 | tee deploy.log; then :; fi
@@ -472,3 +677,960 @@ jobs:
             check_summary "$log" "$minimum"
             echo "- existing:$file passed"
           done
+
+  # Design v0.8 §11 B2 (and #66): the Bun server, its HTTP probes, the private
+  # storage tree and the facade-only binding, in the same no-Node container as
+  # `bun-store`. The Node jobs above stay as they are.
+  bun-server:
+    name: Bun server parity (no Node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
+      options: --user 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Image tools the job needs (git, curl, diffutils)
+        run: |
+          set -euo pipefail
+          missing=""
+          for tool in git curl cmp diff; do command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"; done
+          if [ -n "$missing" ]; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git ca-certificates curl diffutils
+          fi
+          git --version
+          curl --version | head -1
+
+      # checkout is a Node action, so it runs before the strip. Every step after
+      # it sources the file and calls `no_node`, which fails the step if `node` is back.
+      - uses: actions/checkout@v4
+
+      - name: Strip Node shims from PATH (Bun-only run)
+        run: |
+          set -eu
+          echo "node before strip: $(command -v node || echo no-node)"
+          NEWPATH=$(printf '%s' "$PATH" | tr ':' '\n' \
+            | grep -v -e '^/usr/local/bun-node-fallback-bin$' -e '^/__e/node' \
+            | paste -sd:)
+          { printf 'export PATH='; printf '%q' "$NEWPATH"; printf '\n'; } > /tmp/nonode.env
+          cat >> /tmp/nonode.env <<'EOF'
+          no_node() {
+            [ "$(command -v node || echo no-node)" = no-node ] || { echo "::error::node is on PATH: $(command -v node)"; exit 1; }
+          }
+          EOF
+          . /tmp/nonode.env
+          no_node
+          echo "node after strip: no-node"
+          echo "bun: $(command -v bun) ($(bun --version))"
+          # mktemp -d is 0700 and owned by the runner (root in this container),
+          # which is the private tree #66 requires.
+          DATA_DIR=$(mktemp -d)
+          echo "STRATA_DATA_DIR=$DATA_DIR" >> "$GITHUB_ENV"
+          : > /tmp/b2-results.txt
+
+      - name: Install, frozen (bun.lock; no Node)
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          test -f bun.lock
+          bun install --frozen-lockfile
+
+      - name: Type-check the Bun server and env (tsconfig.bun.json)
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          bun node_modules/typescript/bin/tsc -p tsconfig.bun.json
+
+      # N11: the strict verdict is a shell function shared by the two verdicts in
+      # this job (the packed one and the repository one); the cli-docker job is a
+      # different job with its own copy and cannot source this file.
+      - name: Strict verdict helper (B3)
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/strict-labels.sh" <<'EOF'
+          # strict_labels file prefix labels… → 0 only when every expected label
+          # reports rc=0 on its own line and no malformed or unknown line hides
+          # beside it.
+          strict_labels() {
+            local file="$1" prefix="$2"
+            shift 2
+            local labels="$*" missing=0 label line lbl
+            for label in $labels; do
+              if grep -qE "^$prefix label=$label rc=0( |$)" "$file"; then continue; fi
+              if grep -q "^$prefix label=$label " "$file"; then echo "malformed $prefix result: $label"; else echo "missing $prefix result: $label"; fi
+              missing=1
+            done
+            while IFS= read -r line; do
+              lbl=${line#*label=}; lbl=${lbl%% *}
+              case " $labels " in *" $lbl "*) ;; *) echo "unexpected $prefix result label: $lbl"; missing=1; continue ;; esac
+              if ! printf '%s\n' "$line" | grep -qE "^$prefix label=[a-z0-9-]+ rc=0( |$)"; then
+                echo "malformed $prefix result line: $line"; missing=1
+              fi
+            done < <(grep "^$prefix" "$file" || true)
+            return "$missing"
+          }
+          EOF
+          cat "$RUNNER_TEMP/strict-labels.sh"
+
+      - name: Bun env boundaries (#66)
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          check_summary() {
+            local log="$1" min="$2"
+            local pass fail skip ran summaries
+            pass=$(awk '$2 == "pass" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            fail=$(awk '$2 == "fail" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            skip=$(awk '$2 == "skip" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+            ran=$(awk '/^Ran [0-9]+ tests across 1 file\./ { n = $2 } END { print n }' "$log")
+            summaries=$(awk '/^Ran [0-9]+ tests across 1 file\./ { n += 1 } END { print n + 0 }' "$log")
+            skip=${skip:-0}
+            case "$pass" in ''|*[!0-9]*) pass=0 ;; esac
+            case "$fail" in ''|*[!0-9]*) fail=-1 ;; esac
+            case "$skip" in ''|*[!0-9]*) skip=-1 ;; esac
+            case "$ran" in ''|*[!0-9]*) ran=0 ;; esac
+            if [ "$summaries" -ne 1 ] || [ "$pass" -lt "$min" ] || [ "$fail" -ne 0 ] || [ "$skip" -ne 0 ] || [ "$ran" -lt "$min" ] || [ "$ran" -ne "$pass" ]; then
+              echo "::error::short Bun summary for $(basename "$log"): pass=$pass fail=$fail skip=$skip ran=$ran summaries=$summaries, need >= $min"
+              return 1
+            fi
+            echo "- $(basename "$log"): $pass pass, $fail fail, $ran tests"
+          }
+          log=/tmp/b2-env-test.log
+          bun test ./test/bun/env.test.ts 2>&1 | tee "$log"
+          check_summary "$log" 10
+
+      - name: Seed the Bun HTTP data directory through the store
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          log=/tmp/b2-seed-test.log
+          bun test ./test/bun/http-seed.test.ts 2>&1 | tee "$log"
+          grep -q '^B2_RESULT label=seed rc=0' "$log" || { echo "::error::the seed test reported no rc=0 line"; exit 1; }
+          grep '^B2_RESULT label=seed ' "$log" | tee -a /tmp/b2-results.txt
+
+      - name: Build the repository site with STRATA_ADAPTER=bun
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          . /tmp/nonode.env; no_node
+          start=$(date +%s%3N)
+          STRATA_ADAPTER=bun bun ./node_modules/astro/bin/astro.mjs build > /tmp/build.log 2>&1
+          rc=$?
+          end=$(date +%s%3N)
+          cat /tmp/build.log
+          exists=0
+          [ "$rc" = 0 ] && test -f dist/server/entry.mjs && exists=1
+          echo "B2_RESULT label=bun-build rc=$([ "$rc" = 0 ] && [ "$exists" = 1 ] && echo 0 || echo 1) wall_ms=$((end - start)) entry_exists=$exists" | tee -a /tmp/b2-results.txt
+          [ "$rc" = 0 ] && [ "$exists" = 1 ]
+
+      # F2: the build's own account (Astro 7.5.1) — verify ok, and a planted
+      # stray is refused on its own line before the source is ever probed.
+      - name: Verify the repository build's account (Astro 7.5.1, B3/F2)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          STRATA_DIST="$PWD/dist" STRATA_CLI="$PWD/cli/artifact.ts" bun -e '
+            const { verify } = await import(process.env.STRATA_CLI);
+            const refusals = verify(process.env.STRATA_DIST, "server");
+            if (refusals.length > 0) { console.error(JSON.stringify(refusals)); process.exit(1); }
+            console.log("verify: ok (Astro 7.5.1 build account)");
+          '
+          echo "account: ec.* client=$(find dist/client -name 'ec.*' -type f | wc -l) server=$(find dist/server -name 'ec.*' -type f | wc -l)"
+          printf '%s\n' "$STRATA_PROBE_STRAY_MARKER" > dist/client/not-in-manifest.txt
+          STRATA_DIST="$PWD/dist" STRATA_CLI="$PWD/cli/artifact.ts" bun -e '
+            const { verify } = await import(process.env.STRATA_CLI);
+            const refusals = verify(process.env.STRATA_DIST, "server");
+            const hit = refusals.find((r) => r.path === "client/not-in-manifest.txt" && /build account/.test(r.reason));
+            if (!hit) { console.error("stray not refused: " + JSON.stringify(refusals)); process.exit(1); }
+            console.log("verify stray refused: client/not-in-manifest.txt (Astro 7.5.1)");
+          '
+          rm -f dist/client/not-in-manifest.txt
+
+      - name: Boot the Bun server, run the HTTP probes, SIGTERM
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          . /tmp/nonode.env; no_node
+          # A policy entry that exists but cannot be read — a dangling link — must
+          # fail the boot: an install's `_headers` is not optional once it is there.
+          mv dist/client/_headers /tmp/b2-headers.real
+          ln -s /nonexistent/_headers dist/client/_headers
+          STRATA_DATA_DIR="$STRATA_DATA_DIR" PORT=4598 timeout 15 bun dist/server/entry.mjs > /tmp/server-dangling.log 2>&1
+          dangling_rc=$?
+          rm -f dist/client/_headers
+          mv /tmp/b2-headers.real dist/client/_headers
+          dangling_named=no; grep -q '_headers' /tmp/server-dangling.log && dangling_named=yes
+          echo "B2_RESULT label=policy-dangling-link rc=$([ "$dangling_rc" -ne 0 ] && [ "$dangling_rc" -ne 124 ] && [ "$dangling_named" = yes ] && echo 0 || echo 1) exit=$dangling_rc named=$dangling_named" | tee -a /tmp/b2-results.txt
+          head -5 /tmp/server-dangling.log
+
+          bun -e '
+            Bun.serve({
+              hostname: "127.0.0.1",
+              port: 4600,
+              fetch(request) {
+                const { pathname } = new URL(request.url);
+                if (pathname === "/.well-known/openid-configuration") {
+                  return Response.json({
+                    authorization_endpoint: "http://127.0.0.1:4600/authorize",
+                    token_endpoint: "http://127.0.0.1:4600/token",
+                    jwks_uri: "http://127.0.0.1:4600/jwks",
+                  });
+                }
+                return new Response("not found", { status: 404 });
+              },
+            });
+          ' > /tmp/idp.log 2>&1 &
+          idp=$!
+
+          STRATA_DATA_DIR="$STRATA_DATA_DIR" HOST=127.0.0.1 PORT=4599 \
+            OIDC_ISSUER=http://127.0.0.1:4600 OIDC_CLIENT_ID=b2-client OIDC_CLIENT_SECRET=b2-client-secret \
+            OIDC_PROJECT_ID=b2-project SESSION_SECRET=b2-session-secret-0123456789abcdef \
+            bun dist/server/entry.mjs > /tmp/server.log 2>&1 &
+          pid=$!
+
+          # A file on disk that is not in the asset manifest: the entry must pass
+          # it to app.render, never serve it from disk.
+          printf '%s\n' "$STRATA_PROBE_STRAY_MARKER" > dist/client/not-in-manifest.txt
+
+          code=000
+          for _ in $(seq 1 200); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4599/docs/ 2>/dev/null || true)
+            [ "$code" = 200 ] && break
+            sleep 0.05
+          done
+          echo "B2_RESULT label=boot rc=$([ "$code" = 200 ] && echo 0 || echo 1) status=$code port=4599" | tee -a /tmp/b2-results.txt
+          echo "server answered /docs/ with $code"
+          cat /tmp/server.log
+          probe_fail=0
+          if [ "$code" = 200 ]; then
+            asset=$(cd dist/client && find _astro -maxdepth 1 -type f | head -1)
+            echo "probe asset: /$asset"
+            BASE=http://127.0.0.1:4599 DATA_DIR="$STRATA_DATA_DIR" OIDC_ISSUER=http://127.0.0.1:4600 \
+              OIDC_CLIENT_ID=b2-client ASSET="/$asset" \
+              bash test/bun/http-probes.sh > /tmp/probes.log 2>&1
+            probe_rc=$?
+            cat /tmp/probes.log
+            echo "B2_RESULT label=probes-suite rc=$probe_rc" | tee -a /tmp/b2-results.txt
+            [ "$probe_rc" = 0 ] || probe_fail=1
+          else
+            echo "B2_RESULT label=probes-suite rc=1 server_never_ready=$code" | tee -a /tmp/b2-results.txt
+            probe_fail=1
+          fi
+
+          # SIGTERM on the listener: it must close and the process exit on its own
+          # (no forced exit in the entry, so a dangling handle would hang).
+          kill -TERM "$pid"
+          exited=no
+          for _ in $(seq 1 100); do
+            kill -0 "$pid" 2>/dev/null || { exited=yes; break; }
+            sleep 0.05
+          done
+          if [ "$exited" = yes ]; then wait "$pid"; rc=$?; else kill -KILL "$pid"; rc=124; fi
+          kill "$idp" 2>/dev/null || true
+
+          # Without HOST the listener binds loopback only: it is cleartext, so exposing
+          # it is an explicit operator act (HOST=0.0.0.0 behind the proxy that terminates
+          # TLS). A request to the container's own address must not reach it.
+          host_ip=$(bun -e 'console.log(Object.values(require("node:os").networkInterfaces()).flat().find((i) => i.family === "IPv4" && !i.internal)?.address ?? "")')
+          STRATA_DATA_DIR="$STRATA_DATA_DIR" PORT=4597 OIDC_ISSUER=http://127.0.0.1:4600 OIDC_CLIENT_ID=b2-client OIDC_CLIENT_SECRET=b2-client-secret \
+            OIDC_PROJECT_ID=b2-project SESSION_SECRET=b2-session-secret-0123456789abcdef \
+            bun dist/server/entry.mjs > /tmp/server-default.log 2>&1 &
+          dpid=$!
+          dcode=000
+          for _ in $(seq 1 200); do
+            dcode=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4597/docs/ 2>/dev/null || true)
+            [ "$dcode" = 200 ] && break
+            sleep 0.05
+          done
+          curl -s -o /dev/null --max-time 5 "http://$host_ip:4597/docs/"
+          ext_rc=$?
+          kill -TERM "$dpid" 2>/dev/null
+          wait "$dpid" 2>/dev/null
+          echo "B2_RESULT label=default-bind rc=$([ "$dcode" = 200 ] && [ -n "$host_ip" ] && [ "$ext_rc" -ne 0 ] && echo 0 || echo 1) loopback=$dcode address=${host_ip:-none} external_curl_exit=$ext_rc" | tee -a /tmp/b2-results.txt
+          head -3 /tmp/server-default.log
+          tail -8 /tmp/server.log
+          stopped=$(grep -c 'strata-bun: stopped' /tmp/server.log)
+          echo "B2_RESULT label=shutdown-after-probes rc=$([ "$rc" = 0 ] && [ "$stopped" = 1 ] && [ "$exited" = yes ] && echo 0 || echo 1) exit=$rc closed_within_5s=$exited stopped_line=$stopped" | tee -a /tmp/b2-results.txt
+          [ "$rc" = 0 ] && [ "$stopped" = 1 ] && [ "$exited" = yes ] && [ "$probe_fail" = 0 ]
+
+      - name: CLI tests (B3)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          log=/tmp/b3-cli-tests.log
+          bun test ./test/bun/cli-artifact.test.ts ./test/bun/cli-build.test.ts \
+            ./test/bun/cli-deploy.test.ts ./test/bun/cli-login.test.ts \
+            ./test/bun/cli-source.test.ts 2>&1 | tee "$log"
+          pass=$(awk '$2 == "pass" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+          fail=$(awk '$2 == "fail" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+          skip=$(awk '$2 == "skip" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' "$log")
+          ran=$(awk '/^Ran [0-9]+ tests across [0-9]+ files\./ { n = $2 } END { print n + 0 }' "$log")
+          skip=${skip:-0}
+          case "$pass" in ''|*[!0-9]*) pass=0 ;; esac
+          case "$fail" in ''|*[!0-9]*) fail=-1 ;; esac
+          case "$skip" in ''|*[!0-9]*) skip=-1 ;; esac
+          grep -q '^Ran ' "$log"
+          # F8: zero skipped, and the count needs all cases across the five files.
+          if [ "$pass" -lt 42 ] || [ "$fail" -ne 0 ] || [ "$skip" -ne 0 ] || [ "$ran" -lt 42 ] || [ "$ran" -ne "$pass" ]; then
+            echo "::error::short CLI test summary: pass=$pass fail=$fail skip=$skip ran=$ran, need >= 42 passed and zero skipped"
+            exit 1
+          fi
+          echo "- b3-cli-tests.log: $pass pass, $fail fail, $skip skip, $ran tests"
+
+      - name: Pack and build the packed consumer under the Bun adapter (B3)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          : > /tmp/b3-packed-results.txt || exit 1
+          PACK="/tmp/b3-pack.$$"
+          rm -rf "$PACK"
+          mkdir -p "$PACK/site"
+          echo "PACK=$PACK" >> "$GITHUB_ENV"
+          bun pm pack > /tmp/b3-pack.log 2>&1
+          tgz=$(ls -t nevrlabs-strata-*.tgz | head -1)
+          test -n "$tgz"
+          mv "$tgz" "$PACK/site/nevrlabs-strata-0.0.0.tgz"
+          cp -R test/fixtures/consumer/. "$PACK/site/"
+          mkdir -p "$PACK/site/public"
+          cp public/_headers "$PACK/site/public/_headers"
+          ls -l "$PACK/site/nevrlabs-strata-0.0.0.tgz"
+          cd "$PACK/site"
+          rm -f pnpm-lock.yaml
+          if ! bun install > /tmp/b3-packed-install.log 2>&1; then cat /tmp/b3-packed-install.log; exit 1; fi
+          echo "SPIKE_LOCK consumer: bun install generated bun.lock (no fixture lockfile committed)"
+          if ! bun install --frozen-lockfile > /tmp/b3-packed-frozen.log 2>&1; then cat /tmp/b3-packed-frozen.log; exit 1; fi
+          echo "SPIKE_LOCK consumer: frozen install verified"
+          if ! STRATA_ADAPTER=bun bun run --no-env-file ./node_modules/astro/bin/astro.mjs build > /tmp/b3-packed-build.log 2>&1; then cat /tmp/b3-packed-build.log; exit 1; fi
+          test -f dist/server/entry.mjs
+          mkdir -p "$GITHUB_WORKSPACE/b3-artifacts"
+          cp bun.lock "$GITHUB_WORKSPACE/b3-artifacts/consumer.bun.lock"
+          cp nevrlabs-strata-0.0.0.tgz "$GITHUB_WORKSPACE/b3-artifacts/nevrlabs-strata-0.0.0.tgz"
+          # F2: the packed build at Astro 7.5.2 has its own account; a clean
+          # build verifies and a planted stray is refused on its own line.
+          STRATA_DIST="$PACK/site/dist" STRATA_CLI="$GITHUB_WORKSPACE/cli/artifact.ts" bun -e '
+            const { verify } = await import(process.env.STRATA_CLI);
+            const refusals = verify(process.env.STRATA_DIST, "server");
+            if (refusals.length > 0) { console.error(JSON.stringify(refusals)); process.exit(1); }
+            console.log("verify: ok (Astro 7.5.2 packed build account)");
+          '
+          echo "account: ec.* client=$(find dist/client -name 'ec.*' -type f | wc -l) server=$(find dist/server -name 'ec.*' -type f | wc -l)"
+          echo "B3_PACKED label=packed-build rc=0 entry_exists=1 adapter=bun verify=ok" | tee -a /tmp/b3-packed-results.txt
+          printf '%s\n' "$STRATA_PROBE_STRAY_MARKER" > dist/client/not-in-manifest.txt
+          STRATA_DIST="$PACK/site/dist" STRATA_CLI="$GITHUB_WORKSPACE/cli/artifact.ts" bun -e '
+            const { verify } = await import(process.env.STRATA_CLI);
+            const refusals = verify(process.env.STRATA_DIST, "server");
+            const hit = refusals.find((r) => r.path === "client/not-in-manifest.txt" && /build account/.test(r.reason));
+            if (!hit) { console.error("stray not refused: " + JSON.stringify(refusals)); process.exit(1); }
+            console.log("verify stray refused: client/not-in-manifest.txt (Astro 7.5.2)");
+          ' || { rm -f dist/client/not-in-manifest.txt; exit 1; }
+          rm -f dist/client/not-in-manifest.txt
+
+      - name: Boot the packed consumer and run the probes (B3)
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          set +e
+          . /tmp/nonode.env || exit 1
+          no_node || exit 1
+          SITE="$PACK/site"
+          RESULTS=/tmp/b3-packed-results.txt
+          DATA=$(mktemp -d) || exit 1
+          chmod 700 "$DATA" || exit 1
+          STRATA_DATA_DIR="$DATA" bun test ./test/bun/http-seed.test.ts > /tmp/b3-packed-seed.log 2>&1
+          seed_rc=$?
+          if [ "$seed_rc" = 0 ]; then
+            echo "B3_PACKED label=packed-seed rc=0" | tee -a "$RESULTS"
+          else
+            echo "B3_PACKED label=packed-seed rc=1 exit=$seed_rc" | tee -a "$RESULTS"
+            cat /tmp/b3-packed-seed.log
+            exit 1
+          fi
+          bun -e '
+            Bun.serve({
+              hostname: "127.0.0.1",
+              port: 4601,
+              fetch(request) {
+                const { pathname } = new URL(request.url);
+                if (pathname === "/.well-known/openid-configuration") {
+                  return Response.json({
+                    authorization_endpoint: "http://127.0.0.1:4601/authorize",
+                    token_endpoint: "http://127.0.0.1:4601/token",
+                    jwks_uri: "http://127.0.0.1:4601/jwks",
+                  });
+                }
+                return new Response("not found", { status: 404 });
+              },
+            });
+          ' > /tmp/b3-packed-idp.log 2>&1 &
+          idp=$!
+          cd "$SITE" || exit 1
+          # F8: plant the stray in the packed tree before probing, so a plain 404
+          # cannot pass for the manifest-only rule.
+          printf '%s\n' "$STRATA_PROBE_STRAY_MARKER" > "$SITE/dist/client/not-in-manifest.txt" || exit 1
+          STRATA_DATA_DIR="$DATA" HOST=127.0.0.1 PORT=4599 \
+            OIDC_ISSUER=http://127.0.0.1:4601 OIDC_CLIENT_ID=b3-client OIDC_CLIENT_SECRET=b3-client-secret \
+            OIDC_PROJECT_ID=b3-project SESSION_SECRET=b3-session-secret-0123456789abcdef \
+            bun ./dist/server/entry.mjs > /tmp/b3-packed-server.log 2>&1 &
+          pid=$!
+          cd "$GITHUB_WORKSPACE" || exit 1
+          code=000
+          for _ in $(seq 1 200); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4599/docs/ 2>/dev/null || true)
+            [ "$code" = 200 ] && break
+            sleep 0.05
+          done
+          if [ "$code" = 200 ]; then
+            echo "B3_PACKED label=packed-boot rc=0 status=$code port=4599" | tee -a "$RESULTS"
+          else
+            echo "B3_PACKED label=packed-boot rc=1 status=$code" | tee -a "$RESULTS"
+            cat /tmp/b3-packed-server.log
+          fi
+          asset=$(cd "$SITE/dist/client" && find _astro -maxdepth 1 -type f | head -1)
+          if [ "$code" = 200 ] && [ -n "$asset" ]; then
+            STRATA_PROBE_BASE=http://127.0.0.1:4599 \
+              STRATA_PROBE_CLIENT_DIR="$SITE/dist/client" \
+              HEADERS_FILE="$SITE/dist/client/_headers" \
+              DATA_DIR="$DATA" OIDC_ISSUER=http://127.0.0.1:4601 OIDC_CLIENT_ID=b3-client \
+              ASSET="/$asset" bash test/bun/http-probes.sh > /tmp/b3-packed-probes.log 2>&1
+            probe_rc=$?
+          else
+            probe_rc=1
+          fi
+          cat /tmp/b3-packed-probes.log 2>/dev/null || true
+          echo "B3_PACKED label=packed-probes rc=$probe_rc" | tee -a "$RESULTS"
+          kill -TERM "$pid" 2>/dev/null
+          exited=no
+          for _ in $(seq 1 100); do
+            kill -0 "$pid" 2>/dev/null || { exited=yes; break; }
+            sleep 0.05
+          done
+          if [ "$exited" = yes ]; then wait "$pid"; rc=$?; else kill -KILL "$pid" 2>/dev/null; rc=124; fi
+          kill "$idp" 2>/dev/null || true
+          stopped=$(grep -c 'strata-bun: stopped' /tmp/b3-packed-server.log)
+          echo "B3_PACKED label=packed-shutdown rc=$([ "$rc" = 0 ] && [ "$stopped" = 1 ] && [ "$exited" = yes ] && echo 0 || echo 1) exit=$rc stopped_line=$stopped" | tee -a "$RESULTS"
+
+          # F8: default-bind and policy-dangling-link apply to the packed install too.
+          cd "$SITE" || exit 1
+          mv dist/client/_headers /tmp/b3-packed-headers.real || exit 1
+          ln -s /nonexistent/_headers dist/client/_headers || exit 1
+          STRATA_DATA_DIR="$DATA" PORT=4598 timeout 15 bun dist/server/entry.mjs > /tmp/b3-packed-dangling.log 2>&1
+          dangling_rc=$?
+          rm -f dist/client/_headers
+          mv /tmp/b3-packed-headers.real dist/client/_headers || exit 1
+          dangling_named=no
+          grep -q '_headers' /tmp/b3-packed-dangling.log && dangling_named=yes
+          echo "B3_PACKED label=policy-dangling-link rc=$([ "$dangling_rc" -ne 0 ] && [ "$dangling_rc" -ne 124 ] && [ "$dangling_named" = yes ] && echo 0 || echo 1) exit=$dangling_rc named=$dangling_named" | tee -a "$RESULTS"
+          head -5 /tmp/b3-packed-dangling.log
+
+          host_ip=$(bun -e 'console.log(Object.values(require("node:os").networkInterfaces()).flat().find((i) => i.family === "IPv4" && !i.internal)?.address ?? "")')
+          STRATA_DATA_DIR="$DATA" PORT=4596 OIDC_ISSUER=http://127.0.0.1:4601 OIDC_CLIENT_ID=b3-client OIDC_CLIENT_SECRET=b3-client-secret \
+            OIDC_PROJECT_ID=b3-project SESSION_SECRET=b3-session-secret-0123456789abcdef \
+            bun dist/server/entry.mjs > /tmp/b3-packed-default.log 2>&1 &
+          dpid=$!
+          cd "$GITHUB_WORKSPACE" || exit 1
+          dcode=000
+          for _ in $(seq 1 200); do
+            dcode=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4596/docs/ 2>/dev/null || true)
+            [ "$dcode" = 200 ] && break
+            sleep 0.05
+          done
+          curl -s -o /dev/null --max-time 5 "http://$host_ip:4596/docs/"
+          ext_rc=$?
+          kill -TERM "$dpid" 2>/dev/null
+          wait "$dpid" 2>/dev/null
+          echo "B3_PACKED label=default-bind rc=$([ "$dcode" = 200 ] && [ -n "$host_ip" ] && [ "$ext_rc" -ne 0 ] && echo 0 || echo 1) loopback=$dcode address=${host_ip:-none} external_curl_exit=$ext_rc" | tee -a "$RESULTS"
+
+          # Strict verdict: every expected packed/probe label reports rc=0 on its
+          # own line, and no malformed or unknown line hides beside it. The one
+          # function is shared with the repository verdict in this job.
+          probe_labels="root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing"
+          packed_labels="packed-build packed-seed packed-boot packed-probes packed-shutdown policy-dangling-link default-bind"
+          cat "$RESULTS" /tmp/b3-packed-probes.log > /tmp/b3-packed-all.txt 2>/dev/null || exit 1
+          . "$RUNNER_TEMP/strict-labels.sh" || exit 1
+          missing=0
+          strict_labels /tmp/b3-packed-all.txt B3_PACKED $packed_labels || missing=1
+          strict_labels /tmp/b3-packed-all.txt B2_RESULT $probe_labels || missing=1
+          if grep -E '^(B2_RESULT|B3_PACKED) label=[a-z0-9-]+ rc=[1-9]' /tmp/b3-packed-all.txt; then
+            echo "::error::a packed probe reported a non-zero rc"
+            missing=1
+          fi
+          if [ "$code" != 200 ] || [ "$probe_rc" != 0 ] || [ "$missing" != 0 ]; then
+            echo "::error::packed consumer verdict failed (boot=$code probes=$probe_rc missing=$missing)"
+            exit 1
+          fi
+          echo "every expected packed label reported rc=0"
+
+      - name: Upload the packed tarball and fixture lock (B3)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b3-pack
+          path: b3-artifacts/
+          if-no-files-found: error
+
+      - name: Verdict
+        if: always()
+        run: |
+          set -euo pipefail
+          echo "=== all B2_RESULT lines ==="
+          cat /tmp/b2-results.txt 2>/dev/null || echo "no results"
+          echo
+          echo "=== probe lines ==="
+          grep -h '^B2_RESULT label=' /tmp/probes.log 2>/dev/null || true
+          echo
+          echo "=== server log ==="
+          cat /tmp/server.log 2>/dev/null || true
+          echo
+          echo "=== bun / node final ==="
+          . /tmp/nonode.env
+          no_node
+          bun --version
+          echo
+          # The gate: every expected probe must have reported, and the anchored rc
+          # field of every reported line must be 0. Other numeric fields on a line
+          # (an exit status that is the pass condition, a byte count) never count.
+          cat /tmp/b2-results.txt /tmp/probes.log > /tmp/b2-all.txt
+          . "$RUNNER_TEMP/strict-labels.sh" || exit 1
+          missing=0
+          labels="seed bun-build policy-dangling-link boot root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing probes-suite default-bind shutdown-after-probes"
+          strict_labels /tmp/b2-all.txt B2_RESULT $labels || missing=1
+          if grep -E '^B2_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/b2-all.txt; then
+            echo "::error::at least one probe reported a non-zero rc; see the B2_RESULT lines above"
+            exit 1
+          fi
+          if [ "$missing" = 1 ]; then
+            echo "::error::at least one expected probe did not report; see above"
+            exit 1
+          fi
+          echo "every expected probe reported rc=0"
+
+  # Design v0.8 §11 B3: the CLI end to end from a git checkout, the built
+  # Bun server image and its read-back, on the host's Docker daemon with Bun
+  # 1.4.5 from the pinned release zip (sha256 checked) and no Node on PATH.
+  cli-docker:
+    name: CLI and image (Bun, no Node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: bun-server
+    if: ${{ always() }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Bun 1.4.5 from the pinned release zip (sha256 checked)
+        run: |
+          set -euo pipefail
+          BUN_SHA=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
+          [ "${#BUN_SHA}" = 64 ]
+          ARCH_DIR="$RUNNER_TEMP/b3-bun"
+          rm -rf "$ARCH_DIR"
+          mkdir -p "$ARCH_DIR"
+          curl -fsSL -o "$RUNNER_TEMP/bun-linux-x64.zip" \
+            https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip
+          printf '%s  %s\n' "$BUN_SHA" "$RUNNER_TEMP/bun-linux-x64.zip" | sha256sum -c -
+          unzip -q -o "$RUNNER_TEMP/bun-linux-x64.zip" -d "$ARCH_DIR"
+          BUN_BIN_DIR="$ARCH_DIR/bun-linux-x64"
+          test -x "$BUN_BIN_DIR/bun"
+          echo "node before strip: $(command -v node || echo no-node)"
+          NODE_BIN=$(command -v node || true)
+          NEWPATH="$BUN_BIN_DIR:$PATH"
+          if [ -n "$NODE_BIN" ]; then
+            NODE_DIR=$(dirname "$NODE_BIN")
+            NEWPATH=$(printf '%s' "$NEWPATH" | tr ':' '\n' \
+              | grep -v -x "$NODE_DIR" \
+              | grep -v -e '/bun-node-fallback-bin$' -e '/__e/node' -e '/hostedtoolcache/node/' \
+              | paste -sd:)
+          fi
+          { printf 'export PATH='; printf '%q' "$NEWPATH"; printf '\n'; } > /tmp/nonode.env
+          cat >> /tmp/nonode.env <<'EOF'
+          no_node() {
+            [ "$(command -v node || echo no-node)" = no-node ] || { echo "::error::node is on PATH: $(command -v node)"; exit 1; }
+          }
+          EOF
+          . /tmp/nonode.env
+          no_node
+          echo "node after strip: no-node"
+          echo "bun: $(command -v bun) ($(bun --version))"
+          [ "$(bun --version)" = "1.4.5" ]
+
+      - name: Download the packed tarball and fixture lock (b3-pack)
+        uses: actions/download-artifact@v4
+        with:
+          name: b3-pack
+          path: b3-artifacts
+
+      - name: Install the packed CLI locally and prove its resolution
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          echo "node after strip: no-node"
+          : > /tmp/b3-results.txt || exit 1
+          WS="$RUNNER_TEMP/b3-cli-ws"
+          rm -rf "$WS"
+          mkdir -p "$WS"
+          printf '{"name":"b3-cli-ws","private":true,"type":"module"}\n' > "$WS/package.json"
+          # F7: one invocation shape — the installed scoped file, never a bare
+          # fallback resolution. A missing file fails with the not-installed
+          # line and installs nothing.
+          cat > /tmp/b3-strata <<'EOS' || exit 1
+          #!/usr/bin/env bash
+          set -u
+          site=$1; shift
+          file="$site/node_modules/@nevrlabs/strata/cli/bin.ts"
+          if [ ! -f "$file" ]; then
+            echo "strata CLI not installed at $file; refusing fallback resolution" >&2
+            exit 127
+          fi
+          resolved=$(readlink -f "$site/node_modules/.bin/strata" 2>/dev/null || true)
+          expected=$(readlink -f "$file")
+          if [ "$resolved" != "$expected" ]; then
+            echo "strata bin resolves to $resolved, not $expected" >&2
+            exit 127
+          fi
+          exec bun "$file" "$@"
+          EOS
+          chmod +x /tmp/b3-strata || exit 1
+          cd "$WS" || exit 1
+          bun add "$GITHUB_WORKSPACE/b3-artifacts/nevrlabs-strata-0.0.0.tgz" > /tmp/b3-cli-add.log 2>&1
+          test -d node_modules/@nevrlabs/strata
+          CLI_FILE="$WS/node_modules/@nevrlabs/strata/cli/bin.ts"
+          test -f "$CLI_FILE"
+          resolved=$(readlink -f "$WS/node_modules/.bin/strata")
+          expected=$(readlink -f "$CLI_FILE")
+          echo "strata bin resolves to: $resolved"
+          [ "$resolved" = "$expected" ]
+          version=$(/tmp/b3-strata "$WS" --version)
+          echo "strata --version: $version"
+          [ "$version" = "0.0.0" ]
+          echo "B2_RESULT label=seed-local-cli rc=0 version=$version" >> /tmp/b3-results.txt
+          # F7 negative proof: remove the package's bin and repeat the same
+          # invocation; it must fail offline with the not-installed line and
+          # leave the workspace request and lock untouched.
+          before=$(sha256sum "$WS/package.json" "$WS/bun.lock" | sha256sum)
+          mv "$WS/node_modules/@nevrlabs/strata" "$WS/node_modules/@nevrlabs/strata.removed"
+          set +e
+          neg_out=$(/tmp/b3-strata "$WS" --version 2>&1)
+          neg_rc=$?
+          set -e
+          mv "$WS/node_modules/@nevrlabs/strata.removed" "$WS/node_modules/@nevrlabs/strata"
+          after=$(sha256sum "$WS/package.json" "$WS/bun.lock" | sha256sum)
+          echo "$neg_out"
+          [ "$neg_rc" = 127 ]
+          printf '%s\n' "$neg_out" | grep -q 'strata CLI not installed at'
+          [ "$before" = "$after" ]
+          echo "B2_RESULT label=fallback-refused rc=0 exit=$neg_rc workspace_unchanged=true" >> /tmp/b3-results.txt
+
+      - name: Prepare the fixture git checkout (tarball and bun.lock committed)
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          echo "node after strip: no-node"
+          SITE="$RUNNER_TEMP/b3-site"
+          rm -rf "$SITE"
+          mkdir -p "$SITE"
+          cp -R test/fixtures/consumer/. "$SITE/"
+          mkdir -p "$SITE/public"
+          cp public/_headers "$SITE/public/_headers"
+          cp b3-artifacts/nevrlabs-strata-0.0.0.tgz "$SITE/nevrlabs-strata-0.0.0.tgz"
+          cp b3-artifacts/consumer.bun.lock "$SITE/bun.lock"
+          printf 'node_modules/\ndist/\n.astro/\n.wrangler/\n' > "$SITE/.gitignore"
+          git -C "$SITE" init -q
+          git -C "$SITE" add -A
+          git -C "$SITE" -c user.name=ci -c user.email=ci@example.invalid commit -qm 'fixture'
+          test -z "$(git -C "$SITE" status --porcelain)"
+          echo "SITE=$SITE" >> "$GITHUB_ENV"
+
+      - name: Run the CLI end to end, boot the image and probe it
+        run: |
+          set -uo pipefail
+          set +e
+          . /tmp/nonode.env || exit 1
+          no_node || exit 1
+          echo "node after strip: no-node"
+          RESULTS=/tmp/b3-results.txt
+          SITE="$SITE"
+          CLI_WS="$RUNNER_TEMP/b3-cli-ws"
+          EMPTY_DATA="$RUNNER_TEMP/b3-empty-data"
+          rm -rf "$EMPTY_DATA" || exit 1
+          mkdir -p "$EMPTY_DATA" || exit 1
+          chmod 700 "$EMPTY_DATA" || exit 1
+          BUILD_ID_FILE=/tmp/b3-build-id.txt
+          IMAGE_ID_FILE=/tmp/b3-image-id.txt
+          : > "$BUILD_ID_FILE" || exit 1
+          : > "$IMAGE_ID_FILE" || exit 1
+          ENV_FILE="$RUNNER_TEMP/b3-env.txt"
+          # Throwaway constants for the probes' IdP discovery; not credentials.
+          cat > "$ENV_FILE" <<'EOF' || exit 1
+          OIDC_ISSUER=http://host.docker.internal:4600
+          OIDC_CLIENT_ID=b3-client
+          OIDC_CLIENT_SECRET=b3-client-secret
+          OIDC_PROJECT_ID=b3-project
+          SESSION_SECRET=b3-session-secret-0123456789abcdef
+          EOF
+          cleanup() {
+            docker rm -f b3-run >/dev/null 2>&1 || true
+            if [ -n "${idp:-}" ]; then kill "$idp" 2>/dev/null || true; fi
+            if [ -n "${EXTRACT:-}" ]; then rm -rf "$EXTRACT" >/dev/null 2>&1 || true; fi
+            if [ -n "${DATA:-}" ]; then rm -rf "$DATA" >/dev/null 2>&1 || true; fi
+          }
+          trap cleanup EXIT
+
+          # F1/F7: no --build-id — the default is what a user gets — and the
+          # installed scoped file is invoked directly.
+          (cd "$CLI_WS" && STRATA_DATA_DIR="$EMPTY_DATA" /tmp/b3-strata "$CLI_WS" build \
+            --site demo --source "$SITE" --target docker --runner local \
+            --env-file "$ENV_FILE" \
+            > /tmp/b3-cli-build.json 2> /tmp/b3-cli-build.log)
+          cli_rc=$?
+          cat /tmp/b3-cli-build.log
+          cat /tmp/b3-cli-build.json || true
+          run_by_image_id=no
+          grep -q '^run by image id: yes$' /tmp/b3-cli-build.log && run_by_image_id=yes
+          pull_policy=allowed
+          grep -q '^pull policy: never$' /tmp/b3-cli-build.log && pull_policy=never
+          echo "run by image id: $run_by_image_id"
+          echo "pull policy: $pull_policy"
+          if [ "$cli_rc" = 0 ] && CLI_JSON=/tmp/b3-cli-build.json BUILD_ID_FILE="$BUILD_ID_FILE" IMAGE_ID_FILE="$IMAGE_ID_FILE" bun -e '
+            const { readFileSync, writeFileSync } = require("node:fs");
+            const r = JSON.parse(readFileSync(process.env.CLI_JSON, "utf8"));
+            writeFileSync(process.env.BUILD_ID_FILE, r.build_id ?? "");
+            writeFileSync(process.env.IMAGE_ID_FILE, r.deploy?.image?.id ?? "");
+            if (!/^local-\d{8}t\d{6}z-[0-9a-f]{8}$/.test(r.build_id ?? "")) throw new Error("build_id format");
+            if (r.deploy?.witness !== r.build_id) throw new Error("witness");
+            if (r.deploy?.image?.status !== "staged locally") throw new Error("image status");
+            if (!/^sha256:[0-9a-f]{64}$/.test(r.deploy?.image?.id ?? "")) throw new Error("image id");
+            if (JSON.stringify(r.deploy).includes("strata:strata-")) throw new Error("image named by tag");
+            console.log(`build id: ${r.build_id}`);
+            console.log(`image: ${r.deploy.image.id}`);
+          ' > /tmp/b3-image.log 2>&1 && [ "$run_by_image_id" = yes ] && [ "$pull_policy" = never ]; then
+            BUILD_ID=$(cat "$BUILD_ID_FILE")
+            echo "build id: $BUILD_ID"
+            echo "image: $(cat "$IMAGE_ID_FILE")"
+            echo "B2_RESULT label=bun-build rc=0 build_id=$BUILD_ID image=$(cat "$IMAGE_ID_FILE") status=staged-locally run_by_image_id=$run_by_image_id pull_policy=$pull_policy" | tee -a "$RESULTS"
+          else
+            cat /tmp/b3-image.log 2>/dev/null || true
+            echo "B2_RESULT label=bun-build rc=1 cli_exit=$cli_rc run_by_image_id=$run_by_image_id pull_policy=$pull_policy" | tee -a "$RESULTS"
+          fi
+          IMAGE_ID=$(cat "$IMAGE_ID_FILE" 2>/dev/null || true)
+          # N10: a failed CLI build leaves no image — say so once and stop here.
+          # Nothing below (IdP stub, seed, docker run, probes) can report anything
+          # about an image that does not exist; the Verdict step prints this line
+          # and fails the job once.
+          if [ -z "$IMAGE_ID" ]; then
+            echo "container probes not run: no image"
+            : > /tmp/b3-no-image || exit 1
+            exit 0
+          fi
+          rm -f /tmp/b3-no-image
+
+          # A host-gateway IdP stub so the container can answer /_strata/login.
+          bun -e '
+            Bun.serve({
+              hostname: "0.0.0.0",
+              port: 4600,
+              fetch(request) {
+                const { pathname } = new URL(request.url);
+                if (pathname === "/.well-known/openid-configuration") {
+                  return Response.json({
+                    authorization_endpoint: "http://host.docker.internal:4600/authorize",
+                    token_endpoint: "http://host.docker.internal:4600/token",
+                    jwks_uri: "http://host.docker.internal:4600/jwks",
+                  });
+                }
+                return new Response("not found", { status: 404 });
+              },
+            });
+          ' > /tmp/b3-idp.log 2>&1 &
+          idp=$!
+          for _ in $(seq 1 100); do
+            curl -s -o /dev/null http://127.0.0.1:4600/.well-known/openid-configuration && break
+            sleep 0.05
+          done
+
+          DATA=$(mktemp -d) || exit 1
+          chmod 700 "$DATA" || exit 1
+          STRATA_DATA_DIR="$DATA" bun test ./test/bun/http-seed.test.ts > /tmp/b3-seed.log 2>&1
+          seed_rc=$?
+          if [ "$seed_rc" = 0 ] && grep -q '^B2_RESULT label=seed rc=0' /tmp/b3-seed.log; then
+            echo "B2_RESULT label=seed rc=0" | tee -a "$RESULTS"
+          else
+            echo "B2_RESULT label=seed rc=1 seed_exit=$seed_rc" | tee -a "$RESULTS"
+            cat /tmp/b3-seed.log
+          fi
+
+          # F1: the container runs by the immutable image id from the CLI's
+          # receipt, with pull disabled.
+          docker run -d --pull=never --name b3-run --user "$(id -u):$(id -g)" \
+            --add-host host.docker.internal:host-gateway \
+            -p 127.0.0.1:4599:4321 -v "$DATA:/data" --env-file "$ENV_FILE" "$IMAGE_ID" \
+            > /tmp/b3-container.id 2> /tmp/b3-run.err
+          run_rc=$?
+          code=000
+          if [ "$run_rc" = 0 ]; then
+            for _ in $(seq 1 200); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4599/docs/ 2>/dev/null || true)
+              [ "$code" = 200 ] && break
+              sleep 0.05
+            done
+          fi
+          if [ "$code" = 200 ]; then
+            echo "B2_RESULT label=boot rc=0 status=$code port=4599" | tee -a "$RESULTS"
+          else
+            echo "B2_RESULT label=boot rc=1 status=$code docker_run=$run_rc" | tee -a "$RESULTS"
+            cat /tmp/b3-run.err 2>/dev/null || true
+            docker logs b3-run 2>&1 | tail -20 || true
+          fi
+
+          # F8: plant the stray in the running image's tree before probing.
+          plant_rc=0
+          if [ "$code" = 200 ]; then
+            docker exec --user 0 b3-run sh -c "printf '%s\n' '$STRATA_PROBE_STRAY_MARKER' > /app/dist/client/not-in-manifest.txt" || plant_rc=1
+          else
+            plant_rc=1
+          fi
+          if [ "$plant_rc" != 0 ]; then echo "::error::could not plant not-in-manifest.txt in the running image"; fi
+
+          EXTRACT=$(mktemp -d) || exit 1
+          probe_rc=1
+          if [ "$code" = 200 ] && [ "$plant_rc" = 0 ] && docker cp b3-run:/app/dist/client "$EXTRACT/client" > /dev/null 2>&1; then
+            asset=$(cd "$EXTRACT/client" && find _astro -maxdepth 1 -type f | head -1)
+            if [ -n "$asset" ]; then
+              STRATA_PROBE_BASE=http://127.0.0.1:4599 \
+                STRATA_PROBE_CLIENT_DIR="$EXTRACT/client" \
+                HEADERS_FILE="$EXTRACT/client/_headers" \
+                DATA_DIR="$DATA" OIDC_ISSUER=http://host.docker.internal:4600 \
+                OIDC_CLIENT_ID=b3-client ASSET="/$asset" \
+                bash test/bun/http-probes.sh > /tmp/b3-probes.log 2>&1
+              probe_rc=$?
+            fi
+          fi
+          cat /tmp/b3-probes.log 2>/dev/null || true
+          echo "B2_RESULT label=probes-suite rc=$([ "$probe_rc" = 0 ] && [ "$plant_rc" = 0 ] && echo 0 || echo 1) probes=$probe_rc planted=$plant_rc" | tee -a "$RESULTS"
+
+          # One more audit row after a cleared page read, counted inside the
+          # container with bun:sqlite over /data/db.sqlite.
+          count_in() {
+            docker exec b3-run bun -e '
+              const { Database } = require("bun:sqlite");
+              const db = new Database("/data/db.sqlite");
+              const row = db.prepare("SELECT count(*) AS n FROM audit WHERE action = ?").get("read");
+              db.close();
+              console.log(Number(row.n));
+            ' 2>/dev/null
+          }
+          before=$(count_in)
+          cookie=$(cat "$DATA/session-cookie.txt" 2>/dev/null || true)
+          read_code=$(curl -s -o /tmp/b3-page.html -H "Cookie: __Host-strata=$cookie" -w '%{http_code}' http://127.0.0.1:4599/docs/top-secret)
+          after=$(count_in)
+          ok_audit=0
+          case "$before" in ''|*[!0-9]*) ok_audit=0 ;; *)
+            case "$after" in ''|*[!0-9]*) ok_audit=0 ;;
+              *) [ "$after" = "$((before + 1))" ] && ok_audit=1 ;;
+            esac ;;
+          esac
+          if [ "$read_code" = 200 ] && grep -q 'Level 4 body' /tmp/b3-page.html && [ "$ok_audit" = 1 ]; then
+            echo "audit rows after one read: +$((after - before))"
+            echo "B2_RESULT label=k12-container-audit-row rc=0 status=$read_code rows_before=$before rows_after=$after" | tee -a "$RESULTS"
+          else
+            echo "B2_RESULT label=k12-container-audit-row rc=1 status=$read_code rows_before=$before rows_after=$after" | tee -a "$RESULTS"
+          fi
+
+          # A dangling _headers link must fail the image's boot.
+          timeout 15 docker run --rm --user 0 --entrypoint sh "$IMAGE_ID" -c \
+            'rm -f dist/client/_headers && ln -s /nonexistent/_headers dist/client/_headers && bun ./dist/server/entry.mjs' \
+            > /tmp/b3-dangling.log 2>&1
+          dangling_rc=$?
+          dangling_named=no
+          grep -q '_headers' /tmp/b3-dangling.log && dangling_named=yes
+          if [ "$dangling_rc" -ne 0 ] && [ "$dangling_rc" -ne 124 ] && [ "$dangling_named" = yes ]; then
+            echo "B2_RESULT label=policy-dangling-link rc=0 exit=$dangling_rc named=$dangling_named" | tee -a "$RESULTS"
+          else
+            echo "B2_RESULT label=policy-dangling-link rc=1 exit=$dangling_rc named=$dangling_named" | tee -a "$RESULTS"
+            head -5 /tmp/b3-dangling.log
+          fi
+
+          host_env=$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE_ID" | grep -c '^HOST=0\.0\.0\.0$' || true)
+          if [ "$host_env" = 1 ]; then
+            echo "B2_RESULT label=default-bind rc=0 image_host=0.0.0.0" | tee -a "$RESULTS"
+          else
+            echo "B2_RESULT label=default-bind rc=1 image_host=missing" | tee -a "$RESULTS"
+          fi
+
+          docker stop b3-run > /dev/null 2>&1
+          stop_rc=$?
+          docker rm -f b3-run > /dev/null 2>&1 || true
+          closed=no
+          for _ in $(seq 1 100); do
+            if ! (exec 3<>/dev/tcp/127.0.0.1/4599) 2>/dev/null; then closed=yes; break; fi
+            sleep 0.1
+          done
+          if [ "$stop_rc" = 0 ] && [ "$closed" = yes ]; then
+            echo "port closed after stop: $closed"
+            echo "B2_RESULT label=shutdown-after-probes rc=0 stop_exit=$stop_rc port_closed=$closed" | tee -a "$RESULTS"
+          else
+            echo "B2_RESULT label=shutdown-after-probes rc=1 stop_exit=$stop_rc port_closed=$closed" | tee -a "$RESULTS"
+          fi
+          exit 0
+
+      - name: Build and prove Dockerfile.runner
+        if: always()
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          echo "node after strip: no-node"
+          RUNTIME_CTX=$(mktemp -d)
+          cp Dockerfile.runner "$RUNTIME_CTX/Dockerfile.runner"
+          cp b3-artifacts/nevrlabs-strata-0.0.0.tgz "$RUNTIME_CTX/nevrlabs-strata-0.0.0.tgz"
+          docker build --build-arg STRATA_TARBALL=nevrlabs-strata-0.0.0.tgz \
+            --tag strata-runner:ci --file "$RUNTIME_CTX/Dockerfile.runner" "$RUNTIME_CTX" \
+            > /tmp/b3-runner-build.log 2>&1
+          out=$(docker run --rm strata-runner:ci --version)
+          echo "runner --version: $out"
+          [ "$out" = "0.0.0" ]
+          echo "B3_DOCKER label=runner-image rc=0 version=$out"
+
+      - name: Verdict (CLI and image)
+        if: always()
+        run: |
+          set -euo pipefail
+          . /tmp/nonode.env; no_node
+          echo "node after strip: no-node"
+          echo "=== all results ==="
+          cat /tmp/b3-results.txt 2>/dev/null || echo "no results"
+          echo "=== probe lines ==="
+          grep '^B2_RESULT' /tmp/b3-probes.log 2>/dev/null || true
+          if [ -f /tmp/b3-no-image ]; then
+            echo "::error::container probes not run: no image"
+            exit 1
+          fi
+          : > /tmp/b3-all.txt
+          cat /tmp/b3-results.txt >> /tmp/b3-all.txt 2>/dev/null || true
+          cat /tmp/b3-probes.log >> /tmp/b3-all.txt 2>/dev/null || true
+          labels="seed seed-local-cli fallback-refused bun-build policy-dangling-link boot root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing probes-suite default-bind shutdown-after-probes k12-container-audit-row"
+          missing=0
+          for label in $labels; do
+            if grep -qE "^B2_RESULT label=$label rc=0( |$)" /tmp/b3-all.txt; then continue; fi
+            if grep -q "^B2_RESULT label=$label " /tmp/b3-all.txt; then echo "malformed result: $label"; missing=1; else echo "missing result: $label"; missing=1; fi
+          done
+          while IFS= read -r line; do
+            lbl=${line#*label=}; lbl=${lbl%% *}
+            case " $labels " in *" $lbl "*) ;; *) echo "unexpected result label: $lbl"; missing=1; continue ;; esac
+            if ! printf '%s\n' "$line" | grep -qE '^B2_RESULT label=[a-z0-9-]+ rc=0( |$)'; then
+              echo "malformed result line: $line"; missing=1
+            fi
+          done < <(grep '^B2_RESULT' /tmp/b3-all.txt || true)
+          if grep -E '^B2_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/b3-all.txt; then
+            echo "::error::at least one CLI/image probe reported a non-zero rc"
+            exit 1
+          fi
+          if [ "$missing" = 1 ]; then
+            echo "::error::at least one expected probe did not report; see above"
+            exit 1
+          fi
+          echo "every expected CLI/image probe reported rc=0"

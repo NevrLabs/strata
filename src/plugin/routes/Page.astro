@@ -34,7 +34,7 @@ if (!page) {
   rendered = renderMarkdown(page.body_md, { currentPath: path, visible, fromIndex, title: page.title });
   sidebar = buildSidebar(await listPages(reader));
 
-  // K12: a top-level read is audited after the response, never inside it.
+  // K12: a top-level read is audited inline, before the response.
   await auditTopRead(Astro.locals, Astro.request.method, page);
 }
 ---

@@ -17,9 +17,9 @@ export const parseId = (value: string | undefined): number | null =>
   value !== undefined && /^[1-9]\d{0,15}$/.test(value) ? Number(value) : null;
 
 /**
- * K12: every route that returns a top-level body audits it here, after the
- * response (`waitUntil`). Without `waitUntil` (a bare `astro dev`, a test) the
- * row is written inline rather than dropped. `HEAD` returns no body: not a read.
+ * K12: every route that returns a top-level body audits it here, inline,
+ * before the response is returned (O13: on every runtime; an unauditable read
+ * is refused). `HEAD` returns no body: not a read.
  */
 export async function auditTopRead(
   locals: App.Locals,
@@ -29,6 +29,5 @@ export async function auditTopRead(
 ): Promise<void> {
   if (method === 'HEAD') return;
   const read = auditRead(locals.reader, target, TOP_LEVEL, via);
-  if (read && locals.cfContext) locals.cfContext.waitUntil(read);
-  else if (read) await read;
+  if (read) await read;
 }
