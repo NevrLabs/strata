@@ -202,8 +202,11 @@ describe('generation, pause and withdrawals triggers (N1, K20, L6)', () => {
       { path: '/wd-draft', title: 'Draft', level: 1, draft: true, body_md: 'draft body' },
     ]);
     const draft = (await getPage(operator(), '/wd-draft'))!;
+    const beforeArchive = await siteGeneration();
     await archive('/wd-draft');
     expect(await withdrawalsFor(draft.id)).toEqual([]);
+    // Nor does it move the generation: nothing a reader could see changed.
+    expect(await siteGeneration()).toBe(beforeArchive);
 
     // Archiving a published public page writes one row.
     await importPages(operator(), [{ path: '/wd-arch', title: 'Arch', level: 1, body_md: 'arch body' }]);

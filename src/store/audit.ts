@@ -21,9 +21,13 @@ export interface AuditEntry {
 export const auditStatement = (actor: Reader, entry: AuditEntry): D1PreparedStatement =>
   env.DB.prepare(
     `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (COALESCE(?, (SELECT project_id FROM pages WHERE id = ?)), ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(
     entry.projectId ?? null,
+    // §4.3: a page-linked row carries its page's project when the caller names
+    // none (the editor, diff and API revision reads); a site-level event has no
+    // page, so its row keeps NULL, which is what NULL is reserved for.
+    entry.pageId ?? null,
     actor.sub ?? 'anonymous',
     entry.action,
     entry.pageId ?? null,

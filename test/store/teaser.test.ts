@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 import { resolveTeaser } from '../../src/plugin/teaser';
 import { listAudit } from '../../src/store/audit';
@@ -13,8 +13,12 @@ const auditOf = async (action: string) =>
   (await listAudit(operator(), 500)).filter((row) => row.action === action);
 
 describe('teaser mode behind site.restricted_mode (N1, K2 teaser, K3, L7)', () => {
-  it('in teaser mode a restricted page is listed with title and level only, never the body', async () => {
+  // Once for the file, so any case also stands alone under `-t`.
+  beforeAll(async () => {
     await seed();
+  });
+
+  it('in teaser mode a restricted page is listed with title and level only, never the body', async () => {
     await importPages(operator(), [
       { path: '/draft-teaser', title: 'Draft teaser', level: 2, draft: true, body_md: 'draft teaser body' },
     ]);

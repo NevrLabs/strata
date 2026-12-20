@@ -1,3 +1,4 @@
+import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 
 import { listAudit } from '../../src/store/audit';
@@ -61,6 +62,9 @@ describe('the namespace rule (N1, K2, K9, K14, L10)', () => {
       `INSERT INTO attachments (id, project_id, page_id, r2_key, sniffed_type, bytes, sha256, level) VALUES (250, ?, 200, 'b/secret.png', 'image/png', 4, 'x', 1)`,
       bId,
     );
+    // Stored, so the assertion below fails if readAttachment loses its namespace
+    // predicate: a missing object also reads as null, which would prove nothing.
+    await env.FILES.put('b/secret.png', 'bytes');
 
     const root = await getPage(anonymousReader, '/public');
     expect(root?.title).toBe('Public');
@@ -149,6 +153,9 @@ describe('the namespace rule (N1, K2, K9, K14, L10)', () => {
   });
 
   it('L10: an ingest naming another project is refused, audited and writes nothing', async () => {
+    // Created here as well, so the case stands alone under `-t`.
+    await exec(`INSERT OR IGNORE INTO projects (id, slug, source_kind) VALUES (3, 'a', 'wysiwyg')`);
+    await exec(`INSERT OR IGNORE INTO projects (id, slug, source_kind) VALUES (4, 'x', 'wysiwyg')`);
     const aId = await projectId('a');
     const xId = await projectId('x');
 

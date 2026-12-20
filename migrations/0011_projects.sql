@@ -455,12 +455,17 @@ BEGIN
   UPDATE site SET generation = generation + 1 WHERE id = 1;
 END;
 
+-- A change is projection-visible only if the old or the new state is published:
+-- archiving a never-published draft moves nothing a reader could have seen.
 CREATE TRIGGER pages_generation_update AFTER UPDATE ON pages
-WHEN OLD.status <> NEW.status
-  OR OLD.published_revision_id IS NOT NEW.published_revision_id
-  OR OLD.path <> NEW.path
-  OR OLD.project_id <> NEW.project_id
-  OR (NEW.status = 'published' AND (OLD.title <> NEW.title OR OLD."order" <> NEW."order"))
+WHEN (OLD.status = 'published' OR NEW.status = 'published')
+  AND (
+    OLD.status <> NEW.status
+    OR OLD.published_revision_id IS NOT NEW.published_revision_id
+    OR OLD.path <> NEW.path
+    OR OLD.project_id <> NEW.project_id
+    OR (NEW.status = 'published' AND (OLD.title <> NEW.title OR OLD."order" <> NEW."order"))
+  )
 BEGIN
   UPDATE site SET generation = generation + 1 WHERE id = 1;
 END;
