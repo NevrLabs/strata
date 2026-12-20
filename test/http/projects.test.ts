@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { env } from 'cloudflare:workers';
+import { describe, expect, it, vi } from 'vitest';
 
 import { POST as importPost } from '../../src/plugin/routes/import';
 import { POST as projectsPost } from '../../src/plugin/routes/projects';
@@ -6,6 +7,7 @@ import { listAudit } from '../../src/store/audit';
 import { importPages } from '../../src/store/import';
 import { listProjects } from '../../src/store/projects';
 import { anonymousReader } from '../../src/store/types';
+import { exec } from '../archive';
 import { operator } from '../store/fixtures';
 import { fakeContext } from './context';
 
@@ -91,9 +93,39 @@ describe('POST /_strata/admin/projects (K8, K15, A3)', () => {
     expect(rows.response.status).toBe(400);
     expect((await listProjects()).map((project) => project.slug)).toEqual(before);
 
-    const huge = [...kept, { slug: 'root', compiler_path: 'x'.repeat(70 * 1024) }];
+    // Valid apart from its size: a unique slug, so only the byte limit can refuse it.
+    const huge = [...kept, { slug: 'cap-huge', compiler_path: 'x'.repeat(70 * 1024) }];
     const big = await post(huge, TOKEN);
     expect(big.response.status).toBe(400);
+    expect(await big.response.json()).toMatchObject({ error: 'projection body is over 65536 bytes' });
     expect((await listProjects()).map((project) => project.slug)).toEqual(before);
+  });
+
+  it('answers the same 409 when the database itself refuses the capture: a page landing after the check', async () => {
+    const root = (await listProjects()).find((project) => project.slug === 'root');
+    if (!root) throw new Error('the root project is missing');
+    // The store checks, then batches. A page that lands under the new slug in
+    // between is refused by the database (0011's projects_no_capture_insert);
+    // the store answers as its check would, with the counts.
+    const raced = vi
+      .spyOn(env.DB, 'batch')
+      .mockImplementationOnce(async () => {
+        await exec(
+          `INSERT INTO pages (project_id, path, title, status, source) VALUES (?, '/notes/x', 'Note', 'draft', 'web')`,
+          root.id,
+        );
+        throw new Error('D1_ERROR: strata: a new project cannot take a path that already has pages: SQLITE_CONSTRAINT');
+      });
+    try {
+      const { response } = await post([{ slug: 'root' }, { slug: 'notes' }], TOKEN);
+      expect(response.status).toBe(409);
+      const body = (await response.json()) as { error: string; counts: Record<string, number>; slugs: string[] };
+      expect(body.error).toMatch(/"notes" would capture pages of another project/);
+      expect(body.counts).toMatchObject({ pages: 1, revisions: 0, attachments: 0 });
+      expect(body.slugs).toEqual(['notes']);
+      expect((await listProjects()).map((project) => project.slug)).not.toContain('notes');
+    } finally {
+      raced.mockRestore();
+    }
   });
 });

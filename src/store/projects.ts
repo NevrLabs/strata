@@ -220,6 +220,46 @@ function validateRows(rows: readonly unknown[]): ProjectRow[] {
 }
 
 /**
+ * The capture check, as the store's conflict: what the given new slugs would
+ * take from other projects, with counts — or null when they take nothing.
+ * Called before the projection's batch, and again if the database refuses it.
+ */
+const CAPTURE_REFUSAL = /a new project cannot take a path that already has pages/;
+const captureConflict = async (newSlugs: readonly string[]): Promise<ProjectError | null> => {
+  if (newSlugs.length === 0) return null;
+  const captured = { pages: 0, revisions: 0, attachments: 0 };
+  const capturing: string[] = [];
+  for (const slug of newSlugs) {
+    const exact = `/${slug}`;
+    const prefix = `/${slug}/`;
+    const row = await env.DB.prepare(
+      `SELECT
+         (SELECT count(*) FROM pages p WHERE p.path = ? OR substr(p.path, 1, ?) = ?) AS pages,
+         (SELECT count(*) FROM revisions r
+            JOIN pages p ON p.id = r.page_id AND p.project_id = r.project_id
+           WHERE p.path = ? OR substr(p.path, 1, ?) = ?) AS revisions,
+         (SELECT count(*) FROM attachments a
+            JOIN pages p ON p.id = a.page_id AND p.project_id = a.project_id
+           WHERE p.path = ? OR substr(p.path, 1, ?) = ?) AS attachments`,
+    )
+      .bind(exact, prefix.length, prefix, exact, prefix.length, prefix, exact, prefix.length, prefix)
+      .first<typeof captured>();
+    if (row && row.pages + row.revisions + row.attachments > 0) {
+      captured.pages += row.pages;
+      captured.revisions += row.revisions;
+      captured.attachments += row.attachments;
+      capturing.push(slug);
+    }
+  }
+  if (capturing.length === 0) return null;
+  return new ProjectError(
+    409,
+    `project slug ${capturing.map((slug) => JSON.stringify(slug)).join(', ')} would capture pages of another project`,
+    { counts: captured, slugs: capturing },
+  );
+};
+
+/**
  * A3: the projection write. Upserts by slug; a stored project absent from the
  * submission is deleted only when it owns no content, otherwise the whole
  * request is refused with a count per table and nothing changes. One
@@ -239,39 +279,8 @@ export async function applyProjects(reader: Reader, rows: readonly unknown[]): P
   // would orphan them under the read filter (p.project_id = projectOfPathSql);
   // refuse with counts, nothing changed.
   const newSlugs = parsed.filter((row) => !bySlug.has(row.slug)).map((row) => row.slug);
-  if (newSlugs.length > 0) {
-    const captured = { pages: 0, revisions: 0, attachments: 0 };
-    const capturing: string[] = [];
-    for (const slug of newSlugs) {
-      const exact = `/${slug}`;
-      const prefix = `/${slug}/`;
-      const row = await env.DB.prepare(
-        `SELECT
-           (SELECT count(*) FROM pages p WHERE p.path = ? OR substr(p.path, 1, ?) = ?) AS pages,
-           (SELECT count(*) FROM revisions r
-              JOIN pages p ON p.id = r.page_id AND p.project_id = r.project_id
-             WHERE p.path = ? OR substr(p.path, 1, ?) = ?) AS revisions,
-           (SELECT count(*) FROM attachments a
-              JOIN pages p ON p.id = a.page_id AND p.project_id = a.project_id
-             WHERE p.path = ? OR substr(p.path, 1, ?) = ?) AS attachments`,
-      )
-        .bind(exact, prefix.length, prefix, exact, prefix.length, prefix, exact, prefix.length, prefix)
-        .first<typeof captured>();
-      if (row && row.pages + row.revisions + row.attachments > 0) {
-        captured.pages += row.pages;
-        captured.revisions += row.revisions;
-        captured.attachments += row.attachments;
-        capturing.push(slug);
-      }
-    }
-    if (capturing.length > 0) {
-      throw new ProjectError(
-        409,
-        `project slug ${capturing.map((slug) => JSON.stringify(slug)).join(', ')} would capture pages of another project`,
-        { counts: captured, slugs: capturing },
-      );
-    }
-  }
+  const conflict = await captureConflict(newSlugs);
+  if (conflict) throw conflict;
 
   const counts = { pages: 0, revisions: 0, attachments: 0, sync_sources: 0 };
   for (const project of toDelete) {
@@ -346,6 +355,19 @@ export async function applyProjects(reader: Reader, rows: readonly unknown[]): P
       ).bind(actor, JSON.stringify({ slug: project.slug, action: 'delete' })),
     );
   }
-  if (statements.length > 0) await env.DB.batch(statements);
+  if (statements.length > 0) {
+    try {
+      await env.DB.batch(statements);
+    } catch (error) {
+      // The database holds the same rule (0011's projects_no_capture_insert): a
+      // page that lands under a new slug between the check above and this batch
+      // is refused there. Answer as the check would — the same conflict, with
+      // its counts — and let any other failure propagate.
+      if (error instanceof Error && CAPTURE_REFUSAL.test(error.message)) {
+        throw (await captureConflict(newSlugs)) ?? error;
+      }
+      throw error;
+    }
+  }
   return listProjects();
 }

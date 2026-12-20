@@ -81,7 +81,10 @@ it('seeds the Bun HTTP probe data directory through the real store', async () =>
   const publicPage = await getPage(operator, '/');
   if (!publicPage) throw new Error('the migration seed page / is missing');
   const publicBody = 'b2-public-image-bytes';
-  await seedObject('b2/logo.png', publicBody);
+  // The project is the object key's prefix (§4.2): the store records the
+  // attachment under `<project id>/<key>` for the key it is given, so the
+  // object is stored there and the key passed without the prefix.
+  await seedObject(`${publicPage.project_id}/b2/logo.png`, publicBody);
   const publicAttachment = await createAttachment(operator, publicPage.id, {
     r2Key: 'b2/logo.png',
     sniffedType: 'image/png',
@@ -92,7 +95,7 @@ it('seeds the Bun HTTP probe data directory through the real store', async () =>
   const secretPage = await getPage(operator, '/top-secret');
   if (!secretPage) throw new Error('the seeded /top-secret page is missing');
   const hiddenBody = 'b2-hidden-image-bytes';
-  await seedObject('b2/secret.png', hiddenBody);
+  await seedObject(`${secretPage.project_id}/b2/secret.png`, hiddenBody);
   const hiddenAttachment = await createAttachment(operator, secretPage.id, {
     r2Key: 'b2/secret.png',
     sniffedType: 'image/png',
