@@ -10,7 +10,6 @@ import { operator } from '../store/fixtures';
 import { fakeContext } from './context';
 
 const TOKEN = 'test-operator-token';
-const admin = { authorization: `Bearer ${TOKEN}` };
 
 const post = async (body: unknown, token?: string) => {
   const { context, rewrites } = fakeContext({
