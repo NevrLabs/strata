@@ -435,7 +435,12 @@ WHEN OLD.level <= 1
   )
   -- The page's own BEFORE DELETE trigger already wrote the row with every
   -- attachment key; a cascade delete of the child must not write a second.
-  AND NOT EXISTS (SELECT 1 FROM withdrawals w WHERE w.page_id = OLD.page_id AND w.state = 'pending')
+  -- Match this key in the pending row, not just the page id: a recycled page id
+  -- must not suppress a new page's withdrawal.
+  AND NOT EXISTS (
+    SELECT 1 FROM withdrawals w, json_each(w.keys_json) k
+    WHERE w.page_id = OLD.page_id AND w.state = 'pending' AND k.value = OLD.r2_key
+  )
 BEGIN
   INSERT INTO withdrawals (page_id, generation, state, keys_json)
   SELECT p.id, COALESCE((SELECT generation FROM site WHERE id = 1), 1), 'pending',

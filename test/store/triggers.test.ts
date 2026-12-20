@@ -209,24 +209,6 @@ describe('generation, pause and withdrawals triggers (N1, K20, L6)', () => {
     expect(archived[0].generation).toBe(await siteGeneration());
     expect(JSON.parse(archived[0].keys_json)).toEqual(expect.arrayContaining(['/docs/wd-arch', '/docs/wd-arch.md']));
 
-    // Deleting a published page writes one row with its attachment objects.
-    await importPages(operator(), [{ path: '/wd-del', title: 'Del', level: 1, body_md: 'del body' }]);
-    const del = (await getPage(operator(), '/wd-del'))!;
-    await env.FILES.put('1/wd-del.png', 'bytes');
-    await createAttachment(operator(), del.id, {
-      r2Key: 'wd-del.png',
-      sniffedType: 'image/png',
-      bytes: 5,
-      sha256: 'd',
-    });
-    await exec('DELETE FROM pages WHERE id = ?', del.id);
-    const deleted = await withdrawalsFor(del.id);
-    expect(deleted).toHaveLength(1);
-    expect(deleted[0].generation).toBe(await siteGeneration());
-    expect(JSON.parse(deleted[0].keys_json)).toEqual(
-      expect.arrayContaining(['/docs/wd-del', '/docs/wd-del.md', '1/wd-del.png']),
-    );
-
     // An attachment of a published page that stops being public writes one row.
     await importPages(operator(), [{ path: '/wd-attdel', title: 'AttDel', level: 1, body_md: 'att body' }]);
     const attPage = (await getPage(operator(), '/wd-attdel'))!;
@@ -250,6 +232,26 @@ describe('generation, pause and withdrawals triggers (N1, K20, L6)', () => {
     expect(revRaised).toHaveLength(1);
     expect(revRaised[0].generation).toBe(await siteGeneration());
     expect(JSON.parse(revRaised[0].keys_json)).toEqual(expect.arrayContaining(['/docs/wd-rev']));
+
+    // Deleting a published page writes one row with its attachment objects. Run
+    // last: a deleted max rowid is reused by SQLite, which would make this
+    // page's id alias an earlier page's withdrawals row in this test.
+    await importPages(operator(), [{ path: '/wd-del', title: 'Del', level: 1, body_md: 'del body' }]);
+    const del = (await getPage(operator(), '/wd-del'))!;
+    await env.FILES.put('1/wd-del.png', 'bytes');
+    await createAttachment(operator(), del.id, {
+      r2Key: 'wd-del.png',
+      sniffedType: 'image/png',
+      bytes: 5,
+      sha256: 'd',
+    });
+    await exec('DELETE FROM pages WHERE id = ?', del.id);
+    const deleted = await withdrawalsFor(del.id);
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0].generation).toBe(await siteGeneration());
+    expect(JSON.parse(deleted[0].keys_json)).toEqual(
+      expect.arrayContaining(['/docs/wd-del', '/docs/wd-del.md', '1/wd-del.png']),
+    );
   });
 
   it('K12/L6: audit_no_delete refuses outside the maintenance window, admits inside it, and the maintenance row cannot be deleted', async () => {
