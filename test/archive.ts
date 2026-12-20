@@ -83,10 +83,10 @@ export async function restoreMaintenance(): Promise<void> {
  * write that races the check — and then fails with `message`, as the database
  * refuses it. Returns the restore function; call it in a `finally`.
  */
-export function failNextBatchAfter(land: () => Promise<void>, message: string): () => void {
+export function failNextBatchAfter(land: () => Promise<unknown>, message: string): () => void {
   const db = env.DB as { batch: (...args: unknown[]) => Promise<unknown> };
   const original = db.batch.bind(db);
-  db.batch = async (...args: unknown[]) => {
+  db.batch = async (..._args: unknown[]) => {
     db.batch = original;
     await land();
     throw new Error(message);
