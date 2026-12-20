@@ -20,13 +20,14 @@ seed_db() {
       { bad "could not seed R2 object $key"; tail -20 seed.log; return 1; }
   done
 }
-seed_db || exit 1
-
 # The preview reads a throwaway secret from .dev.vars (never committed), and the
-# trap below removes that file on exit. Refuse to run over a developer's own.
+# trap below removes that file on exit. Refuse to run over a developer's own —
+# before anything is seeded or written.
 for file in .dev.vars dist/server/.dev.vars; do
   if [ -e "$file" ] || [ -L "$file" ]; then echo "smoke: refusing to overwrite $file" >&2; exit 1; fi
 done
+
+seed_db || exit 1
 
 pnpm exec astro preview --port "$PORT" > preview.log 2>&1 &
 SERVER=$!
