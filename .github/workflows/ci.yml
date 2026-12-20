@@ -458,6 +458,7 @@ jobs:
             test/store/levels.test.ts:2 \
             test/store/attachments.test.ts:4 \
             test/write/save.test.ts:27 \
+            test/store/l10-invariant.test.ts:2 \
             test/store/projects.test.ts:8 \
             test/store/namespaces.test.ts:4 \
             test/store/teaser.test.ts:3 \

@@ -1,0 +1,63 @@
+import { describe, expect, it } from 'vitest';
+
+import { applyProjects, listProjects } from '../../src/store/projects';
+import { allRows, exec } from '../archive';
+import { operator } from './fixtures';
+
+const rejection = async (run: Promise<unknown>): Promise<Error> => {
+  try {
+    await run;
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error));
+  }
+  throw new Error('expected rejection');
+};
+
+const idOf = async (slug: string): Promise<number> => {
+  const project = (await listProjects()).find((row) => row.slug === slug);
+  if (!project) throw new Error(`no project ${slug}`);
+  return project.id;
+};
+
+// L10 is an invariant of the database (0011), not a lookup before a write: each
+// refusal below happens inside the statement it guards, so a projection change
+// cannot slip between a store's check and its batch. This file loads no seed:
+// the seed drops the page guard to model rows that predate the rule (K2).
+describe('the namespace invariant (N1, L10, K14)', () => {
+  it('a page cannot be written, or moved, under a project its path does not name', async () => {
+    await applyProjects(operator(), [{ slug: 'root' }, { slug: 'inv' }]);
+    const root = await idOf('root');
+    const inv = await idOf('inv');
+
+    const wrong = await rejection(
+      exec(`INSERT INTO pages (project_id, path, title, status, source) VALUES (?, '/inv/x', 'Wrong', 'draft', 'web')`, root),
+    );
+    expect(wrong.message).toMatch(/another project/);
+    expect(await allRows('SELECT id FROM pages WHERE path = ?', '/inv/x')).toEqual([]);
+
+    await exec(`INSERT INTO pages (project_id, path, title, status, source) VALUES (?, '/inv/y', 'Right', 'draft', 'web')`, inv);
+    expect(await allRows('SELECT id FROM pages WHERE path = ?', '/inv/y')).toHaveLength(1);
+
+    const moved = await rejection(exec(`UPDATE pages SET path = '/elsewhere' WHERE path = '/inv/y'`));
+    expect(moved.message).toMatch(/another project/);
+    expect((await allRows<{ path: string }>('SELECT path FROM pages WHERE path = ?', '/inv/y'))).toHaveLength(1);
+  });
+
+  it('a new or renamed project cannot take a path that already has pages; one that owns its pages still upserts', async () => {
+    await applyProjects(operator(), [{ slug: 'root' }, { slug: 'inv' }]);
+    const root = await idOf('root');
+    const inv = await idOf('inv');
+    await exec(`INSERT OR IGNORE INTO pages (id, project_id, path, title, status, source) VALUES (700, ?, '/inv/y', 'Right', 'draft', 'web')`, inv);
+    await exec(`INSERT INTO pages (project_id, path, title, status, source) VALUES (?, '/notes/x', 'Note', 'draft', 'web')`, root);
+
+    const capture = await rejection(exec(`INSERT INTO projects (slug, source_kind) VALUES ('notes', 'wysiwyg')`));
+    expect(capture.message).toMatch(/cannot take a path/);
+
+    const rename = await rejection(exec(`UPDATE projects SET slug = 'notes' WHERE id = ?`, inv));
+    expect(rename.message).toMatch(/cannot take a path/);
+
+    // The store's upsert of a project that already owns its pages is not a capture.
+    const stored = await applyProjects(operator(), [{ slug: 'root' }, { slug: 'inv' }]);
+    expect(stored.map((project) => project.slug)).toEqual(['root', 'inv']);
+  });
+});

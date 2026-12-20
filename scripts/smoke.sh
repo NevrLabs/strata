@@ -25,7 +25,7 @@ seed_db || exit 1
 # The preview reads a throwaway secret from .dev.vars (never committed), and the
 # trap below removes that file on exit. Refuse to run over a developer's own.
 for file in .dev.vars dist/server/.dev.vars; do
-  if [ -e "$file" ]; then echo "smoke: refusing to overwrite $file" >&2; exit 1; fi
+  if [ -e "$file" ] || [ -L "$file" ]; then echo "smoke: refusing to overwrite $file" >&2; exit 1; fi
 done
 
 pnpm exec astro preview --port "$PORT" > preview.log 2>&1 &

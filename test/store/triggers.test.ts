@@ -324,5 +324,19 @@ describe('generation, pause and withdrawals triggers (N1, K20, L6)', () => {
 
     expect([0, 1]).toContain(afterDefaulted - before);
     expect((await siteGeneration()) - afterDefaulted).toBe(afterDefaulted - before);
+
+    // A draft page: the insert moves the generation not at all, whichever
+    // project it names — nothing a reader could see has changed.
+    await importPages(operator(), [
+      { path: '/f2/draft-only', title: 'Draft only', level: 1, draft: true, body_md: 'draft body' },
+    ]);
+    const draftPage = (await getPage(operator(), '/f2/draft-only'))!;
+    const beforeDraft = await siteGeneration();
+    await exec(
+      `INSERT INTO attachments (page_id, r2_key, sniffed_type, bytes, sha256, level) VALUES (?, 'f2-draft.png', 'image/png', 4, 'f2d', 1)`,
+      draftPage.id,
+    );
+    expect((await firstRow<{ project_id: number }>(`SELECT project_id FROM attachments WHERE r2_key = 'f2-draft.png'`))?.project_id).toBe(f2.id);
+    expect(await siteGeneration()).toBe(beforeDraft);
   });
 });

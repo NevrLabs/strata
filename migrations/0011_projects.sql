@@ -194,12 +194,15 @@ END;
 
 -- Rebuild the four content tables with project_id NOT NULL, the project FKs
 -- and the project-leading unique constraints. The default is the root
--- project's id (1): the old binary's attachment insert omits the column, and
--- attachments_project_insert moves that row to its page's project (the old
--- binary's revision inserts never arrive — their save batches fail at
--- prepare against the new schema). The children detach themselves during
--- the swap (the 0008 pattern): each FK column flips negative, the copy
--- restores its abs, and the old tables drop with no unresolved violation.
+-- project's id (1): the test seeds rely on it, and no deployed binary can
+-- misuse it — the old binary's save batches fail at prepare against the new
+-- schema and it has no upload route; the new binary names the column on
+-- every insert. The two *_project_insert triggers below are a net for any
+-- other writer: a row that omitted the project is moved to its page's, not
+-- left in root where no read would find it. The children detach themselves
+-- during the swap (the 0008 pattern): each FK column flips negative, the
+-- copy restores its abs, and the old tables drop with no unresolved
+-- violation.
 PRAGMA defer_foreign_keys = ON;
 
 UPDATE pages SET sync_source_id = -sync_source_id WHERE sync_source_id IS NOT NULL;
@@ -561,3 +564,56 @@ BEGIN SELECT RAISE(ABORT, 'strata: writes are paused for a publishing build'); E
 CREATE TRIGGER projects_pause_delete BEFORE DELETE ON projects
 WHEN (SELECT publishing_build_id FROM site WHERE id = 1) IS NOT NULL
 BEGIN SELECT RAISE(ABORT, 'strata: writes are paused for a publishing build'); END;
+
+-- L10 as an invariant of the database, not a lookup before a write: the
+-- project is a function of the path (the same longest-prefix rule the reads
+-- use, `src/store/projects.ts:58`). The store's capture check runs before its
+-- batch, so a concurrent content write could otherwise land between the two.
+-- A page cannot be written under a project its path does not name, and a new
+-- or renamed project cannot take a path that already has pages. Rows that
+-- predate this rule are hidden by the reads (K2); the fixture that models
+-- them drops the first trigger.
+CREATE TRIGGER pages_owner_insert BEFORE INSERT ON pages
+WHEN NEW.project_id IS NOT NULL
+ AND NEW.project_id IS NOT (
+   SELECT pr.id FROM projects pr
+   WHERE pr.slug = 'root'
+      OR NEW.path = '/' || pr.slug
+      OR substr(NEW.path, 1, length(pr.slug) + 2) = '/' || pr.slug || '/'
+   ORDER BY (pr.slug = 'root'), length(pr.slug) DESC LIMIT 1
+ )
+BEGIN
+  SELECT RAISE(ABORT, 'strata: the path belongs to another project');
+END;
+
+CREATE TRIGGER pages_owner_update BEFORE UPDATE OF path, project_id ON pages
+WHEN NEW.project_id IS NOT NULL
+ AND NEW.project_id IS NOT (
+   SELECT pr.id FROM projects pr
+   WHERE pr.slug = 'root'
+      OR NEW.path = '/' || pr.slug
+      OR substr(NEW.path, 1, length(pr.slug) + 2) = '/' || pr.slug || '/'
+   ORDER BY (pr.slug = 'root'), length(pr.slug) DESC LIMIT 1
+ )
+BEGIN
+  SELECT RAISE(ABORT, 'strata: the path belongs to another project');
+END;
+
+CREATE TRIGGER projects_no_capture_insert BEFORE INSERT ON projects
+WHEN NEW.slug <> 'root'
+ AND NOT EXISTS (SELECT 1 FROM projects pr WHERE pr.slug = NEW.slug)
+ AND EXISTS (SELECT 1 FROM pages WHERE path = '/' || NEW.slug OR path GLOB '/' || NEW.slug || '/*')
+BEGIN
+  SELECT RAISE(ABORT, 'strata: a new project cannot take a path that already has pages');
+END;
+
+CREATE TRIGGER projects_no_capture_update BEFORE UPDATE OF slug ON projects
+WHEN NEW.slug <> OLD.slug
+ AND NEW.slug <> 'root'
+ AND EXISTS (
+   SELECT 1 FROM pages
+   WHERE (path = '/' || NEW.slug OR path GLOB '/' || NEW.slug || '/*') AND project_id <> NEW.id
+ )
+BEGIN
+  SELECT RAISE(ABORT, 'strata: a renamed project cannot take a path that already has pages');
+END;
