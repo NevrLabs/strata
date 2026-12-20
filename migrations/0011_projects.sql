@@ -9,12 +9,14 @@
 -- (path) uniqueness is replaced in this same migration. Old ON CONFLICT (path)
 -- statements fail closed against the new schema (no row is written).
 --
--- A2: the preflight opens the file and refuses, naming every offender, before
--- a table is altered. It checks push rows only (branch IS NULL): a pull
--- source's path_prefix is a repository folder, not a wiki mount, so it derives
--- no project and is stamped into the root (R1 fix 1). The three triggers raise
--- on a no-op UPDATE of sync_sources (which fires them per row without changing
--- a value). Each RAISE message carries the offending value through a subquery.
+-- A2: the preflight opens the file and refuses before a table is altered. It
+-- checks push rows only (branch IS NULL): a pull source's path_prefix is a
+-- repository folder, not a wiki mount, so it derives no project and is stamped
+-- into the root (R1 fix 1). The three triggers raise on a no-op UPDATE of
+-- sync_sources (which fires them per row without changing a value). Each RAISE
+-- message is a string literal: an expression there needs SQLite 3.47.0, and
+-- the version D1 runs cannot be read (`sqlite_version()` is refused). To find
+-- the offending rows, run the trigger's WHEN clause as a SELECT.
 
 -- Duplicate non-empty path_prefix (after the trailing slash is dropped).
 CREATE TRIGGER _preflight_0011_duplicate BEFORE UPDATE ON sync_sources
@@ -24,14 +26,7 @@ WHEN EXISTS (
   GROUP BY rtrim(path_prefix, '/') HAVING count(*) > 1
 )
 BEGIN
-  SELECT RAISE(ABORT, (
-    SELECT '0011 preflight: duplicate sync_sources.path_prefix "' || rtrim(path_prefix, '/') || '"'
-    FROM sync_sources
-    WHERE branch IS NULL AND rtrim(path_prefix, '/') <> ''
-    GROUP BY rtrim(path_prefix, '/')
-    HAVING count(*) > 1
-    ORDER BY rtrim(path_prefix, '/') LIMIT 1
-  ));
+  SELECT RAISE(ABORT, '0011 preflight: two push sources share a path_prefix; nothing changed');
 END;
 
 -- One non-empty prefix is a path-segment prefix of another (non-overlapping).
@@ -45,17 +40,7 @@ WHEN EXISTS (
    AND substr(rtrim(b.path_prefix, '/'), 1, length(rtrim(a.path_prefix, '/')) + 1) = rtrim(a.path_prefix, '/') || '/'
 )
 BEGIN
-  SELECT RAISE(ABORT, (
-    SELECT '0011 preflight: sync_sources.path_prefix "' || rtrim(a.path_prefix, '/')
-        || '" overlaps "' || rtrim(b.path_prefix, '/') || '"'
-    FROM sync_sources a JOIN sync_sources b
-      ON a.branch IS NULL AND b.branch IS NULL
-     AND rtrim(a.path_prefix, '/') <> ''
-     AND rtrim(b.path_prefix, '/') <> ''
-     AND rtrim(a.path_prefix, '/') <> rtrim(b.path_prefix, '/')
-     AND substr(rtrim(b.path_prefix, '/'), 1, length(rtrim(a.path_prefix, '/')) + 1) = rtrim(a.path_prefix, '/') || '/'
-    ORDER BY rtrim(a.path_prefix, '/'), rtrim(b.path_prefix, '/') LIMIT 1
-  ));
+  SELECT RAISE(ABORT, '0011 preflight: one push source path_prefix is a path-segment prefix of another; nothing changed');
 END;
 
 -- A derived slug fails A1's grammar or equals the reserved slug 'root'. The
@@ -76,22 +61,7 @@ WHEN EXISTS (
     )
 )
 BEGIN
-  SELECT RAISE(ABORT, (
-    SELECT '0011 preflight: sync_sources.path_prefix "' || rtrim(path_prefix, '/')
-        || '" yields a refused project slug'
-    FROM sync_sources
-    WHERE branch IS NULL
-      AND rtrim(path_prefix, '/') <> ''
-      AND (
-        rtrim(path_prefix, '/') = 'root'
-        OR NOT (
-          rtrim(path_prefix, '/') GLOB '[A-Za-z0-9]*'
-          AND NOT rtrim(path_prefix, '/') GLOB '*[^A-Za-z0-9._/-]*'
-          AND NOT rtrim(path_prefix, '/') GLOB '*/[./_-]*'
-        )
-      )
-    ORDER BY rtrim(path_prefix, '/') LIMIT 1
-  ));
+  SELECT RAISE(ABORT, '0011 preflight: a push source path_prefix yields a refused project slug; nothing changed');
 END;
 
 -- Fire the three triggers without altering a row.

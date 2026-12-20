@@ -303,16 +303,23 @@ describe('generation, pause and withdrawals triggers (N1, K20, L6)', () => {
     );
     expect((await firstRow<{ project_id: number }>(`SELECT project_id FROM revisions WHERE title = 'Old Root'`))?.project_id).toBe(1);
 
+    // A defaulted attachment insert moves the generation exactly as a correct
+    // one does: never on its own, once at most through the corrective UPDATE.
+    const before = await siteGeneration();
     await exec(
       `INSERT INTO attachments (page_id, r2_key, sniffed_type, bytes, sha256, level) VALUES (?, 'f2-old.png', 'image/png', 4, 'f2', 1)`,
       nonRoot.id,
     );
     expect((await firstRow<{ project_id: number }>(`SELECT project_id FROM attachments WHERE r2_key = 'f2-old.png'`))?.project_id).toBe(f2.id);
+    const afterDefaulted = await siteGeneration();
 
     await exec(
       `INSERT INTO attachments (page_id, r2_key, sniffed_type, bytes, sha256, level) VALUES (?, 'f2-old-root.png', 'image/png', 4, 'f2r', 1)`,
       rootPage.id,
     );
     expect((await firstRow<{ project_id: number }>(`SELECT project_id FROM attachments WHERE r2_key = 'f2-old-root.png'`))?.project_id).toBe(1);
+
+    expect([0, 1]).toContain(afterDefaulted - before);
+    expect((await siteGeneration()) - afterDefaulted).toBe(afterDefaulted - before);
   });
 });

@@ -290,13 +290,13 @@ describe('migration 0011 on a populated database (R1 fix 1, 2, 7)', () => {
     expect(duplicate.message).toMatch(/UNIQUE constraint failed/i);
   });
 
-  it('preflight refuses two push sources with the same prefix, naming it, and changes nothing', async () => {
+  it('preflight refuses two push sources with the same prefix and changes nothing', async () => {
     await freshPre0011(async () => {
       await run(`INSERT INTO sync_sources (id, repo, branch, path_prefix) VALUES (1, 'a', NULL, 'dup/')`);
       await run(`INSERT INTO sync_sources (id, repo, branch, path_prefix) VALUES (2, 'b', NULL, 'dup')`);
     });
     const error = await failure(applyFrom0011());
-    expect(error.message).toMatch(/0011 preflight: duplicate sync_sources\.path_prefix "dup"/);
+    expect(error.message).toMatch(/0011 preflight: two push sources share a path_prefix/);
     await expectNothingChanged();
     expect(await all(`SELECT id, repo, path_prefix FROM sync_sources ORDER BY id`)).toEqual([
       { id: 1, repo: 'a', path_prefix: 'dup/' },
@@ -310,7 +310,7 @@ describe('migration 0011 on a populated database (R1 fix 1, 2, 7)', () => {
       await run(`INSERT INTO sync_sources (id, repo, branch, path_prefix) VALUES (2, 'b', NULL, 'docs/sub/')`);
     });
     const error = await failure(applyFrom0011());
-    expect(error.message).toMatch(/0011 preflight: sync_sources\.path_prefix "docs" overlaps "docs\/sub"/);
+    expect(error.message).toMatch(/0011 preflight: one push source path_prefix is a path-segment prefix of another/);
     await expectNothingChanged();
   });
 
@@ -323,8 +323,9 @@ describe('migration 0011 on a populated database (R1 fix 1, 2, 7)', () => {
         );
       });
       const error = await failure(applyFrom0011());
-      expect(error.message).toMatch(/0011 preflight: sync_sources\.path_prefix .* yields a refused project slug/);
-      expect(error.message).toContain(prefix.replace(/\/$/, ''));
+      // The message is a string literal (an expression there needs SQLite
+      // 3.47.0, and D1's version cannot be read): the WHEN clause names the rows.
+      expect(error.message).toMatch(/0011 preflight: a push source path_prefix yields a refused project slug/);
       await expectNothingChanged();
     }
   });
