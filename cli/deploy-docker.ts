@@ -342,11 +342,20 @@ export async function deployDocker(input: DockerDeployInput): Promise<DockerDepl
 
     const rootResponse = await fetch(`${base}/`, { signal: AbortSignal.timeout(5000), redirect: 'manual' });
     await rootResponse.arrayBuffer();
-    if (rootResponse.status >= 300 && rootResponse.status < 400) {
-      throw new Error(`read-back: GET / answered ${rootResponse.status} (redirects are refused)`);
+    let pageStatus = rootResponse.status;
+    if (pageStatus >= 300 && pageStatus < 400) {
+      // The install's own `/` is a same-origin redirect (the plugin's 302 to its
+      // home path); follow it by hand, never off this listener.
+      const location = rootResponse.headers.get('location') ?? '';
+      if (!location.startsWith('/') || location.startsWith('//')) {
+        throw new Error(`read-back: GET / answered ${pageStatus} (redirects are refused: ${JSON.stringify(location)})`);
+      }
+      const followed = await fetch(`${base}${location}`, { signal: AbortSignal.timeout(5000), redirect: 'manual' });
+      await followed.arrayBuffer();
+      pageStatus = followed.status;
     }
-    if (rootResponse.status < 200 || rootResponse.status >= 400) {
-      throw new Error(`read-back: GET / answered ${rootResponse.status}`);
+    if (pageStatus < 200 || pageStatus >= 300) {
+      throw new Error(`read-back: GET / answered ${pageStatus}`);
     }
 
     const stopped = await runCommand(['docker', 'stop', containerRef]);
