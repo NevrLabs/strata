@@ -422,11 +422,14 @@ else
   bad "k2-projects-same-path: a row of another project reached a reader"
 fi
 
-# K15: the projection route without the operator secret is the one 404, same bytes.
+# K15: the projection route without the operator secret is the one 404, same bytes
+# as a fresh miss (the sidebar changed since page404.html was fetched after the
+# K5 flip hid a page).
 curl -s -o projects404.html -X POST "$BASE/_strata/admin/projects" -d '[]'
+curl -s -o miss-now.html "$BASE/docs/nothing-now"
 proj404_code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Authorization: Bearer wrong' \
   "$BASE/_strata/admin/projects" -d '[]')
-if [ "$proj404_code" = 404 ] && cmp -s projects404.html page404.html; then
+if [ "$proj404_code" = 404 ] && cmp -s projects404.html miss-now.html; then
   ok "k15-projects-route-404: the projects route without the secret is the one 404"
 else
   bad "k15-projects-route-404: the projects route answered $proj404_code or different bytes"
