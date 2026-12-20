@@ -569,10 +569,10 @@ BEGIN SELECT RAISE(ABORT, 'strata: writes are paused for a publishing build'); E
 -- project is a function of the path (the same longest-prefix rule the reads
 -- use, `src/store/projects.ts:58`). The store's capture check runs before its
 -- batch, so a concurrent content write could otherwise land between the two.
--- A page cannot be written under a project its path does not name, and a new
--- or renamed project cannot take a path that already has pages. Rows that
--- predate this rule are hidden by the reads (K2); the fixture that models
--- them drops the first trigger.
+-- A page cannot be written under a project its path does not name, and a
+-- new or renamed project cannot take a path that already has pages, nor be
+-- renamed away from its own. Rows that predate this rule are hidden by the
+-- reads (K2); the fixtures that model them drop the first trigger.
 CREATE TRIGGER pages_owner_insert BEFORE INSERT ON pages
 WHEN NEW.project_id IS NOT NULL
  AND NEW.project_id IS NOT (
@@ -609,11 +609,15 @@ END;
 
 CREATE TRIGGER projects_no_capture_update BEFORE UPDATE OF slug ON projects
 WHEN NEW.slug <> OLD.slug
- AND NEW.slug <> 'root'
- AND EXISTS (
-   SELECT 1 FROM pages
-   WHERE (path = '/' || NEW.slug OR path GLOB '/' || NEW.slug || '/*') AND project_id <> NEW.id
+ AND (
+   (NEW.slug <> 'root' AND EXISTS (
+     SELECT 1 FROM pages
+     WHERE (path = '/' || NEW.slug OR path GLOB '/' || NEW.slug || '/*') AND project_id <> NEW.id
+   ))
+   -- A project that owns pages cannot be renamed away from them either: by the
+   -- invariant its pages sit under its slug, so a new slug would orphan them.
+   OR EXISTS (SELECT 1 FROM pages WHERE project_id = OLD.id)
  )
 BEGIN
-  SELECT RAISE(ABORT, 'strata: a renamed project cannot take a path that already has pages');
+  SELECT RAISE(ABORT, 'strata: a project cannot be renamed onto pages, or away from its own');
 END;

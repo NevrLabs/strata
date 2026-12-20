@@ -54,10 +54,19 @@ describe('the namespace invariant (N1, L10, K14)', () => {
     expect(capture.message).toMatch(/cannot take a path/);
 
     const rename = await rejection(exec(`UPDATE projects SET slug = 'notes' WHERE id = ?`, inv));
-    expect(rename.message).toMatch(/cannot take a path/);
+    expect(rename.message).toMatch(/cannot be renamed onto pages/);
+
+    // … nor away from the pages it owns: they sit under its slug.
+    const away = await rejection(exec(`UPDATE projects SET slug = 'elsewhere' WHERE id = ?`, inv));
+    expect(away.message).toMatch(/away from its own/);
 
     // The store's upsert of a project that already owns its pages is not a capture.
     const stored = await applyProjects(operator(), [{ slug: 'root' }, { slug: 'inv' }]);
     expect(stored.map((project) => project.slug)).toEqual(['root', 'inv']);
+
+    // A project that owns nothing may be renamed.
+    await exec(`INSERT INTO projects (slug, source_kind) VALUES ('spare', 'wysiwyg')`);
+    await exec(`UPDATE projects SET slug = 'spare2' WHERE slug = 'spare'`);
+    expect((await listProjects()).map((project) => project.slug)).toContain('spare2');
   });
 });
