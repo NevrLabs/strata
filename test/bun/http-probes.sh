@@ -17,6 +17,9 @@ ISSUER=${OIDC_ISSUER:?OIDC_ISSUER}
 CLIENT_ID=${OIDC_CLIENT_ID:?OIDC_CLIENT_ID}
 ASSET=${ASSET:?ASSET path}
 HEADERS_FILE=${HEADERS_FILE:-public/_headers}
+# N9: the planted stray's content marker — the same constant the planters write,
+# so the 404 body check is not vacuous outside the repository job.
+STRAY_MARKER=${STRATA_PROBE_STRAY_MARKER:-b3-not-an-asset}
 # SQL the probes feed the fixture store goes through files private to this run
 # (never fixed names in a shared /tmp), each write checked. The statements that
 # undo a change exist before the change is made, and run on any exit.
@@ -219,10 +222,11 @@ else
 fi
 
 # --- A file on disk that is not in the asset manifest reaches app.render --------
+# The planted marker must not appear in the 404 body: a served copy would carry it.
 code=$(curl -s -o /tmp/b2-nonmanifest.out -w '%{http_code}' "$BASE/not-in-manifest.txt")
 if [ "$code" = 404 ] && grep -q 'This page could not be found' /tmp/b2-nonmanifest.out &&
-  ! grep -q 'b2-not-an-asset' /tmp/b2-nonmanifest.out; then
-  result non-manifest 0 "status=$code rendered_by=app_render file_bytes_served=false body_bytes=$(wc -c </tmp/b2-nonmanifest.out)"
+  ! grep -q "$STRAY_MARKER" /tmp/b2-nonmanifest.out; then
+  result non-manifest 0 "status=$code rendered_by=app_render file_bytes_served=false marker_absent=true body_bytes=$(wc -c </tmp/b2-nonmanifest.out)"
 else
   result non-manifest 1 "status=$code body='$(head -c 120 /tmp/b2-nonmanifest.out)'"
 fi

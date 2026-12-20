@@ -26,7 +26,7 @@ const IMAGE_ID = `sha256:${'a'.repeat(64)}`;
 const CONTAINER_ID = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 interface StubOptions {
-  mode: 'ok' | 'fail-start' | 'fail-rm' | 'redirect-witness' | 'no-witness';
+  mode: 'ok' | 'fail-start' | 'fail-rm' | 'redirect-witness' | 'redirect-root' | 'no-witness';
   buildMode?: 'emit-dist' | 'sleep';
   witness: string;
   extraInstall?: string;
@@ -62,6 +62,9 @@ function writeStubs(root: string, options: StubOptions): Stubs {
       "      if (mode === 'no-witness') return new Response('', { status: 404 });",
       "      if (mode === 'redirect-witness') return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:9/' } });",
       "      return new Response(witness, { status: 200, headers: { 'cache-control': 'no-store' } });",
+      '    }',
+      "    if (url.pathname === '/' && mode === 'redirect-root') {",
+      "      return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:9/' } });",
       '    }',
       "    return new Response('ok', { status: 200 });",
       '  },',
@@ -204,6 +207,7 @@ describe('B3 Docker target (F1/F4/F5)', () => {
     const stubs = writeStubs(root, { mode: 'ok', witness: buildId });
     process.env.PATH = `${stubs.binDir}:${prevPath ?? ''}`;
     try {
+      const before = readdirSync(tmpdir());
       const result = await deployDocker({ scratch, buildId, adapter: 'bun', log: () => undefined });
       expect(result.witness).toBe(buildId);
       expect(result.image).toEqual({ id: IMAGE_ID, status: 'staged locally' });
@@ -230,6 +234,12 @@ describe('B3 Docker target (F1/F4/F5)', () => {
       expect(readLog(stubs.bunLog).filter((args) => args[0] === 'install').length).toBe(1);
       // The staged image tree remains inside the scratch.
       expect(existsSync(join(scratch, 'image'))).toBe(true);
+      // N1: the context directory and the container's data directory are both
+      // removed by a successful run; nothing `strata-docker*` is left behind.
+      const left = readdirSync(tmpdir()).filter(
+        (name) => !before.includes(name) && (name.startsWith('strata-docker.') || name.startsWith('strata-docker-data.')),
+      );
+      if (left.length > 0) throw new Error(`left behind: ${left.join(' ')}`);
     } finally {
       process.env.PATH = prevPath;
       await runCleanup().catch(() => undefined);
@@ -355,6 +365,67 @@ describe('B3 Docker target (F1/F4/F5)', () => {
       process.env.PATH = prevPath;
       await runCleanup().catch(() => undefined);
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a redirecting root read instead of following it', async () => {
+    const buildId = 'local-20260101t000008z-abcdef12';
+    const { root, scratch } = makeScratch(buildId);
+    const prevPath = process.env.PATH;
+    const stubs = writeStubs(root, { mode: 'redirect-root', witness: buildId });
+    process.env.PATH = `${stubs.binDir}:${prevPath ?? ''}`;
+    try {
+      let message = '';
+      try {
+        await deployDocker({ scratch, buildId, adapter: 'bun', log: () => undefined });
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toMatch(/redirects are refused/);
+    } finally {
+      process.env.PATH = prevPath;
+      await runCleanup().catch(() => undefined);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('allows .env.example, .npmrc and a *.db fixture under node_modules and refuses them under dist', async () => {
+    const buildId = 'local-20260101t000009z-abcdef12';
+    const { root, scratch } = makeScratch(buildId);
+    const prevPath = process.env.PATH;
+    const stubs = writeStubs(root, {
+      mode: 'ok',
+      witness: buildId,
+      extraInstall:
+        "  mkdirSync('node_modules/dep', { recursive: true }); writeFileSync('node_modules/dep/.env.example', 'EXAMPLE=1\\n'); writeFileSync('node_modules/dep/.npmrc', 'registry=https://example.invalid/\\n'); writeFileSync('node_modules/dep/fixture.db', 'fixture\\n');",
+    });
+    process.env.PATH = `${stubs.binDir}:${prevPath ?? ''}`;
+    try {
+      const result = await deployDocker({ scratch, buildId, adapter: 'bun', log: () => undefined });
+      expect(result.image.id).toBe(IMAGE_ID);
+    } finally {
+      process.env.PATH = prevPath;
+      await runCleanup().catch(() => undefined);
+      rmSync(root, { recursive: true, force: true });
+    }
+
+    const otherBuildId = 'local-20260101t000010z-abcdef12';
+    const second = makeScratch(otherBuildId);
+    const moreStubs = writeStubs(second.root, { mode: 'ok', witness: otherBuildId });
+    process.env.PATH = `${moreStubs.binDir}:${prevPath ?? ''}`;
+    try {
+      writeFileSync(join(second.scratch, 'dist', 'client', '.env.example'), 'EXAMPLE=1\n');
+      let message = '';
+      try {
+        await deployDocker({ scratch: second.scratch, buildId: otherBuildId, adapter: 'bun', log: () => undefined });
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toMatch(/environment file in the image context/);
+    } finally {
+      process.env.PATH = prevPath;
+      await runCleanup().catch(() => undefined);
+      rmSync(second.root, { recursive: true, force: true });
     }
   });
 

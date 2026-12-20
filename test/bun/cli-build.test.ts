@@ -4,8 +4,10 @@
  * canary reaches no environment, log line, receipt or scratch file.
  */
 import { describe, expect, it } from 'bun:test';
+import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -127,7 +129,7 @@ describe('B3 build step boundaries', () => {
     const previousCanary = process.env.STRATA_TEST_CANARY;
     const root = tempDir('strata-cli-build-env-');
     process.env.TMPDIR = root;
-    const canary = 'c1'.repeat(16);
+    const canary = randomBytes(16).toString('hex');
     process.env.STRATA_TEST_CANARY = canary;
     const lines: string[] = [];
     let scratch = '';
@@ -214,7 +216,7 @@ describe('B3 build step boundaries', () => {
 
   it('F8: a scrubbed child error tail carries no environment value', () => {
     const previous = process.env.STRATA_TEST_CANARY;
-    const canary = 'ab'.repeat(16);
+    const canary = randomBytes(16).toString('hex');
     process.env.STRATA_TEST_CANARY = canary;
     try {
       const tail = scrub(`fatal: refused ${canary} and more`);
@@ -265,6 +267,39 @@ describe('B3 build step boundaries', () => {
       if (previousTmp === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = previousTmp;
       rmSync(fakeBin, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('N5: removes a planted build account before the build runs', async () => {
+    const previousTmp = process.env.TMPDIR;
+    const root = tempDir('strata-cli-build-account-');
+    process.env.TMPDIR = root;
+    let scratch = '';
+    try {
+      scratch = createScratch('test-account');
+      mkdirSync(join(scratch, 'node_modules', 'astro', 'bin'), { recursive: true });
+      mkdirSync(join(scratch, '.strata-build'), { recursive: true });
+      writeFileSync(join(scratch, '.strata-build', 'account.json'), JSON.stringify(['client/stray.txt']));
+      writeFileSync(
+        join(scratch, 'node_modules', 'astro', 'bin', 'astro.mjs'),
+        [
+          "import { mkdirSync, writeFileSync } from 'node:fs';",
+          "mkdirSync('dist/client', { recursive: true });",
+          "writeFileSync('dist/client/stray.txt', 'stray\\n');",
+          '',
+        ].join('\n'),
+      );
+      await buildStep(scratch, 'bun', () => undefined);
+      expect(existsSync(join(scratch, '.strata-build'))).toBe(false);
+      const { verify } = await import('../../cli/artifact');
+      const found = verify(join(scratch, 'dist'), 'server');
+      const missing = found.find((refusal) => refusal.reason === 'build account is missing');
+      if (!missing) throw new Error(`the planted account survived: ${JSON.stringify(found)}`);
+    } finally {
+      if (scratch !== '') rmSync(scratch, { recursive: true, force: true });
+      if (previousTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previousTmp;
       rmSync(root, { recursive: true, force: true });
     }
   });

@@ -7,10 +7,24 @@ import { describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { receipt, verify, witness } from '../../cli/artifact';
+import bunAdapter from '../../src/bun/adapter.js';
 
 const ASSETS = ['client/_headers', 'client/_astro/a.js', 'client/index.html', 'server/chunks/app.mjs', 'server/entry.mjs'];
+
+interface AdapterPlugin {
+  name?: string;
+  generateBundle: (options: unknown, bundle: Record<string, { type?: string }>) => void;
+}
+
+interface AdapterHooks {
+  'astro:config:setup': (options: { updateConfig: (config: { vite: { plugins: AdapterPlugin[] } }) => void }) => void;
+  'astro:config:done': (options: { config: { outDir: URL; base: string }; setAdapter: (adapter: unknown) => void }) => void;
+  'astro:build:ssr': (options: { manifest: { assets: string[] } }) => void;
+  'astro:build:done': (options: { dir: URL }) => void;
+}
 
 function cleanDist(): { base: string; dist: string } {
   const base = mkdtempSync(join(tmpdir(), 'strata-cli-artifact-'));
@@ -128,6 +142,12 @@ describe('B3/K21 artifact verification', () => {
         path: 'client/a.js.map',
         reason: /source map/,
       },
+      {
+        name: 'invalid path',
+        plant: (root) => writeFileSync(join(root, 'dist', 'client', 'bad\\name.txt'), 'x\n'),
+        path: 'client/bad\\name.txt',
+        reason: /invalid path/,
+      },
     ];
     for (const item of cases) {
       const { base, dist } = cleanDist();
@@ -171,6 +191,70 @@ describe('B3/K21 artifact verification', () => {
       const hit = found.find((refusal) => refusal.path === '.strata-build/account.json');
       if (!hit) throw new Error(`missing account was not refused: ${JSON.stringify(found)}`);
       expect(hit.reason).toMatch(/build account is missing/);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses an account entry whose path is invalid', () => {
+    const { base, dist } = cleanDist();
+    try {
+      writeFileSync(
+        join(base, '.strata-build', 'account.json'),
+        `${JSON.stringify([...ASSETS, '../escape.txt', 'client/../x'])}\n`,
+      );
+      const found = reasons(dist);
+      const hits = found.filter(
+        (refusal) => refusal.path === '.strata-build/account.json' && /invalid account entry/.test(refusal.reason),
+      );
+      expect(hits.length).toBe(2);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('N2: accounts an asset only on the side the build wrote it, so a stray on the other side is refused', () => {
+    const base = mkdtempSync(join(tmpdir(), 'strata-cli-adapter-'));
+    try {
+      const dist = join(base, 'dist');
+      const outDir = pathToFileURL(`${dist}/`);
+      mkdirSync(join(dist, 'client', '_astro'), { recursive: true });
+      mkdirSync(join(dist, 'server', '_astro'), { recursive: true });
+      writeFileSync(join(dist, 'client', '_headers'), '/_astro/*\n');
+      writeFileSync(join(dist, 'client', 'index.html'), '<!doctype html>\n');
+      writeFileSync(join(dist, 'server', 'entry.mjs'), 'export const entry = 1;\n');
+      // Astro 7.5 leaves the SSR-emitted asset in server/ while listing it as a
+      // client asset; the build wrote only the server/ copy.
+      writeFileSync(join(dist, 'server', '_astro', 'ec.0vx5m.js'), 'export const ec = 1;\n');
+      const hooks = bunAdapter().hooks as unknown as AdapterHooks;
+      let plugins: AdapterPlugin[] = [];
+      hooks['astro:config:setup']({
+        updateConfig: (config) => {
+          plugins = config.vite.plugins;
+        },
+      });
+      hooks['astro:config:done']({ config: { outDir, base: '/' }, setAdapter: () => undefined });
+      hooks['astro:build:ssr']({ manifest: { assets: ['/_headers', '/index.html'] } });
+      const plugin = plugins.find((item) => item.name === 'strata-bun:account');
+      if (!plugin) throw new Error('the adapter registered no account plugin');
+      plugin.generateBundle(
+        {},
+        {
+          '_astro/ec.0vx5m.js': { type: 'asset' },
+          'entry.mjs': { type: 'chunk' },
+        },
+      );
+      hooks['astro:build:done']({ dir: outDir });
+      const account = JSON.parse(readFileSync(join(base, '.strata-build', 'account.json'), 'utf8')) as string[];
+      expect(account).toContain('server/_astro/ec.0vx5m.js');
+      expect(account).not.toContain('client/_astro/ec.0vx5m.js');
+      expect(verify(dist, 'server')).toEqual([]);
+      // The emitted asset's exact name on the side the build did not write is refused.
+      writeFileSync(join(dist, 'client', '_astro', 'ec.0vx5m.js'), 'export const stray = 1;\n');
+      const found = verify(dist, 'server');
+      const hit = found.find((refusal) => refusal.path === 'client/_astro/ec.0vx5m.js');
+      if (!hit) throw new Error(`stray not refused: ${JSON.stringify(found)}`);
+      expect(hit.reason).toMatch(/not accounted for by the build account/);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

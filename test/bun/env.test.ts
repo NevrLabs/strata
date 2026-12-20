@@ -288,6 +288,22 @@ describe('Bun env activation boundaries (#66)', () => {
     }
   });
 
+  it('N6: prefers the installed package migrations over the bundle and the site migrations/', async () => {
+    const site = temp();
+    const previous = process.cwd();
+    try {
+      const installed = join(site, 'node_modules', '@nevrlabs', 'strata', 'migrations');
+      mkdirSync(installed, { recursive: true });
+      mkdirSync(join(site, 'migrations'), { recursive: true });
+      writeFileSync(join(site, 'migrations', '001_bogus.sql'), 'NOT VALID SQL AT ALL;\n');
+      process.chdir(site);
+      expect(defaultMigrations()).toBe(installed);
+    } finally {
+      process.chdir(previous);
+      rmSync(site, { recursive: true, force: true });
+    }
+  });
+
   it('loadWitness refuses linked witnesses and returns null when absent', () => {
     const base = temp();
     const outside = temp();

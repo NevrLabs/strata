@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # N9: the planted stray's content marker — one constant for the three planters
+  # (repo tree, packed tree, running image) and the probes' 404 body check.
+  STRATA_PROBE_STRAY_MARKER: b3-not-an-asset
+
 jobs:
   migrations:
     name: Migration history is immutable
@@ -732,6 +737,37 @@ jobs:
           . /tmp/nonode.env; no_node
           bun node_modules/typescript/bin/tsc -p tsconfig.bun.json
 
+      # N11: the strict verdict is a shell function shared by the two verdicts in
+      # this job (the packed one and the repository one); the cli-docker job is a
+      # different job with its own copy and cannot source this file.
+      - name: Strict verdict helper (B3)
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/strict-labels.sh" <<'EOF'
+          # strict_labels file prefix labels… → 0 only when every expected label
+          # reports rc=0 on its own line and no malformed or unknown line hides
+          # beside it.
+          strict_labels() {
+            local file="$1" prefix="$2"
+            shift 2
+            local labels="$*" missing=0 label line lbl
+            for label in $labels; do
+              if grep -qE "^$prefix label=$label rc=0( |$)" "$file"; then continue; fi
+              if grep -q "^$prefix label=$label " "$file"; then echo "malformed $prefix result: $label"; else echo "missing $prefix result: $label"; fi
+              missing=1
+            done
+            while IFS= read -r line; do
+              lbl=${line#*label=}; lbl=${lbl%% *}
+              case " $labels " in *" $lbl "*) ;; *) echo "unexpected $prefix result label: $lbl"; missing=1; continue ;; esac
+              if ! printf '%s\n' "$line" | grep -qE "^$prefix label=[a-z0-9-]+ rc=0( |$)"; then
+                echo "malformed $prefix result line: $line"; missing=1
+              fi
+            done < <(grep "^$prefix" "$file" || true)
+            return "$missing"
+          }
+          EOF
+          cat "$RUNNER_TEMP/strict-labels.sh"
+
       - name: Bun env boundaries (#66)
         run: |
           set -euo pipefail
@@ -757,7 +793,7 @@ jobs:
           }
           log=/tmp/b2-env-test.log
           bun test ./test/bun/env.test.ts 2>&1 | tee "$log"
-          check_summary "$log" 9
+          check_summary "$log" 10
 
       - name: Seed the Bun HTTP data directory through the store
         if: ${{ !cancelled() }}
@@ -797,7 +833,8 @@ jobs:
             if (refusals.length > 0) { console.error(JSON.stringify(refusals)); process.exit(1); }
             console.log("verify: ok (Astro 7.5.1 build account)");
           '
-          printf 'b2-not-an-asset\n' > dist/client/not-in-manifest.txt
+          echo "account: ec.* client=$(find dist/client -name 'ec.*' -type f | wc -l) server=$(find dist/server -name 'ec.*' -type f | wc -l)"
+          printf '%s\n' "$STRATA_PROBE_STRAY_MARKER" > dist/client/not-in-manifest.txt
           STRATA_DIST="$PWD/dist" STRATA_CLI="$PWD/cli/artifact.ts" bun -e '
             const { verify } = await import(process.env.STRATA_CLI);
             const refusals = verify(process.env.STRATA_DIST, "server");
@@ -851,7 +888,7 @@ jobs:
 
           # A file on disk that is not in the asset manifest: the entry must pass
           # it to app.render, never serve it from disk.
-          printf 'b2-not-an-asset\n' > dist/client/not-in-manifest.txt
+          printf '%s\n' "$STRATA_PROBE_STRAY_MARKER" > dist/client/not-in-manifest.txt
 
           code=000
           for _ in $(seq 1 200); do
@@ -933,8 +970,8 @@ jobs:
           case "$skip" in ''|*[!0-9]*) skip=-1 ;; esac
           grep -q '^Ran ' "$log"
           # F8: zero skipped, and the count needs all cases across the five files.
-          if [ "$pass" -lt 36 ] || [ "$fail" -ne 0 ] || [ "$skip" -ne 0 ] || [ "$ran" -lt 36 ] || [ "$ran" -ne "$pass" ]; then
-            echo "::error::short CLI test summary: pass=$pass fail=$fail skip=$skip ran=$ran, need >= 36 passed and zero skipped"
+          if [ "$pass" -lt 41 ] || [ "$fail" -ne 0 ] || [ "$skip" -ne 0 ] || [ "$ran" -lt 41 ] || [ "$ran" -ne "$pass" ]; then
+            echo "::error::short CLI test summary: pass=$pass fail=$fail skip=$skip ran=$ran, need >= 41 passed and zero skipped"
             exit 1
           fi
           echo "- b3-cli-tests.log: $pass pass, $fail fail, $skip skip, $ran tests"
@@ -976,8 +1013,9 @@ jobs:
             if (refusals.length > 0) { console.error(JSON.stringify(refusals)); process.exit(1); }
             console.log("verify: ok (Astro 7.5.2 packed build account)");
           '
+          echo "account: ec.* client=$(find dist/client -name 'ec.*' -type f | wc -l) server=$(find dist/server -name 'ec.*' -type f | wc -l)"
           echo "B3_PACKED label=packed-build rc=0 entry_exists=1 adapter=bun verify=ok" | tee -a /tmp/b3-packed-results.txt
-          printf 'b3-not-an-asset\n' > dist/client/not-in-manifest.txt
+          printf '%s\n' "$STRATA_PROBE_STRAY_MARKER" > dist/client/not-in-manifest.txt
           STRATA_DIST="$PACK/site/dist" STRATA_CLI="$GITHUB_WORKSPACE/cli/artifact.ts" bun -e '
             const { verify } = await import(process.env.STRATA_CLI);
             const refusals = verify(process.env.STRATA_DIST, "server");
@@ -1028,7 +1066,7 @@ jobs:
           cd "$SITE" || exit 1
           # F8: plant the stray in the packed tree before probing, so a plain 404
           # cannot pass for the manifest-only rule.
-          printf 'b3-not-an-asset\n' > "$SITE/dist/client/not-in-manifest.txt" || exit 1
+          printf '%s\n' "$STRATA_PROBE_STRAY_MARKER" > "$SITE/dist/client/not-in-manifest.txt" || exit 1
           STRATA_DATA_DIR="$DATA" HOST=127.0.0.1 PORT=4599 \
             OIDC_ISSUER=http://127.0.0.1:4601 OIDC_CLIENT_ID=b3-client OIDC_CLIENT_SECRET=b3-client-secret \
             OIDC_PROJECT_ID=b3-project SESSION_SECRET=b3-session-secret-0123456789abcdef \
@@ -1103,35 +1141,15 @@ jobs:
           echo "B3_PACKED label=default-bind rc=$([ "$dcode" = 200 ] && [ -n "$host_ip" ] && [ "$ext_rc" -ne 0 ] && echo 0 || echo 1) loopback=$dcode address=${host_ip:-none} external_curl_exit=$ext_rc" | tee -a "$RESULTS"
 
           # Strict verdict: every expected packed/probe label reports rc=0 on its
-          # own line, and no malformed or unknown line hides beside it.
+          # own line, and no malformed or unknown line hides beside it. The one
+          # function is shared with the repository verdict in this job.
           probe_labels="root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing"
           packed_labels="packed-build packed-seed packed-boot packed-probes packed-shutdown policy-dangling-link default-bind"
           cat "$RESULTS" /tmp/b3-packed-probes.log > /tmp/b3-packed-all.txt 2>/dev/null || exit 1
+          . "$RUNNER_TEMP/strict-labels.sh" || exit 1
           missing=0
-          for label in $packed_labels; do
-            if grep -qE "^B3_PACKED label=$label rc=0( |$)" /tmp/b3-packed-all.txt; then continue; fi
-            if grep -q "^B3_PACKED label=$label " /tmp/b3-packed-all.txt; then echo "malformed packed result: $label"; else echo "missing packed result: $label"; fi
-            missing=1
-          done
-          for label in $probe_labels; do
-            if grep -qE "^B2_RESULT label=$label rc=0( |$)" /tmp/b3-packed-all.txt; then continue; fi
-            if grep -q "^B2_RESULT label=$label " /tmp/b3-packed-all.txt; then echo "malformed packed probe: $label"; else echo "missing packed probe: $label"; fi
-            missing=1
-          done
-          while IFS= read -r line; do
-            lbl=${line#*label=}; lbl=${lbl%% *}
-            case " $probe_labels " in *" $lbl "*) ;; *) echo "unexpected packed probe label: $lbl"; missing=1; continue ;; esac
-            if ! printf '%s\n' "$line" | grep -qE '^B2_RESULT label=[a-z0-9-]+ rc=0( |$)'; then
-              echo "malformed packed probe line: $line"; missing=1
-            fi
-          done < <(grep '^B2_RESULT' /tmp/b3-packed-all.txt || true)
-          while IFS= read -r line; do
-            lbl=${line#*label=}; lbl=${lbl%% *}
-            case " $packed_labels " in *" $lbl "*) ;; *) echo "unexpected packed label: $lbl"; missing=1; continue ;; esac
-            if ! printf '%s\n' "$line" | grep -qE '^B3_PACKED label=[a-z0-9-]+ rc=0( |$)'; then
-              echo "malformed packed line: $line"; missing=1
-            fi
-          done < <(grep '^B3_PACKED' /tmp/b3-packed-all.txt || true)
+          strict_labels /tmp/b3-packed-all.txt B3_PACKED $packed_labels || missing=1
+          strict_labels /tmp/b3-packed-all.txt B2_RESULT $probe_labels || missing=1
           if grep -E '^(B2_RESULT|B3_PACKED) label=[a-z0-9-]+ rc=[1-9]' /tmp/b3-packed-all.txt; then
             echo "::error::a packed probe reported a non-zero rc"
             missing=1
@@ -1172,21 +1190,10 @@ jobs:
           # field of every reported line must be 0. Other numeric fields on a line
           # (an exit status that is the pass condition, a byte count) never count.
           cat /tmp/b2-results.txt /tmp/probes.log > /tmp/b2-all.txt
+          . "$RUNNER_TEMP/strict-labels.sh" || exit 1
           missing=0
           labels="seed bun-build policy-dangling-link boot root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing probes-suite default-bind shutdown-after-probes"
-          for label in $labels; do
-            if grep -qE "^B2_RESULT label=$label rc=0( |$)" /tmp/b2-all.txt; then continue; fi
-            if grep -q "^B2_RESULT label=$label " /tmp/b2-all.txt; then echo "malformed result: $label"; missing=1; else echo "missing result: $label"; missing=1; fi
-          done
-          # Every result-prefixed line must carry a known label and a complete zero:
-          # a valid record never hides a malformed one printed beside it.
-          while IFS= read -r line; do
-            lbl=${line#*label=}; lbl=${lbl%% *}
-            case " $labels " in *" $lbl "*) ;; *) echo "unexpected result label: $lbl"; missing=1; continue ;; esac
-            if ! printf '%s\n' "$line" | grep -qE '^B2_RESULT label=[a-z0-9-]+ rc=0( |$)'; then
-              echo "malformed result line: $line"; missing=1
-            fi
-          done < <(grep '^B2_RESULT' /tmp/b2-all.txt || true)
+          strict_labels /tmp/b2-all.txt B2_RESULT $labels || missing=1
           if grep -E '^B2_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/b2-all.txt; then
             echo "::error::at least one probe reported a non-zero rc; see the B2_RESULT lines above"
             exit 1
@@ -1404,6 +1411,16 @@ jobs:
             echo "B2_RESULT label=bun-build rc=1 cli_exit=$cli_rc run_by_image_id=$run_by_image_id pull_policy=$pull_policy" | tee -a "$RESULTS"
           fi
           IMAGE_ID=$(cat "$IMAGE_ID_FILE" 2>/dev/null || true)
+          # N10: a failed CLI build leaves no image — say so once and stop here.
+          # Nothing below (IdP stub, seed, docker run, probes) can report anything
+          # about an image that does not exist; the Verdict step prints this line
+          # and fails the job once.
+          if [ -z "$IMAGE_ID" ]; then
+            echo "container probes not run: no image"
+            : > /tmp/b3-no-image || exit 1
+            exit 0
+          fi
+          rm -f /tmp/b3-no-image
 
           # A host-gateway IdP stub so the container can answer /_strata/login.
           bun -e '
@@ -1466,7 +1483,7 @@ jobs:
           # F8: plant the stray in the running image's tree before probing.
           plant_rc=0
           if [ "$code" = 200 ]; then
-            docker exec --user 0 b3-run sh -c "printf 'b3-not-an-asset\n' > /app/dist/client/not-in-manifest.txt" || plant_rc=1
+            docker exec --user 0 b3-run sh -c "printf '%s\n' '$STRATA_PROBE_STRAY_MARKER' > /app/dist/client/not-in-manifest.txt" || plant_rc=1
           else
             plant_rc=1
           fi
@@ -1581,6 +1598,10 @@ jobs:
           cat /tmp/b3-results.txt 2>/dev/null || echo "no results"
           echo "=== probe lines ==="
           grep '^B2_RESULT' /tmp/b3-probes.log 2>/dev/null || true
+          if [ -f /tmp/b3-no-image ]; then
+            echo "::error::container probes not run: no image"
+            exit 1
+          fi
           : > /tmp/b3-all.txt
           cat /tmp/b3-results.txt >> /tmp/b3-all.txt 2>/dev/null || true
           cat /tmp/b3-probes.log >> /tmp/b3-all.txt 2>/dev/null || true
