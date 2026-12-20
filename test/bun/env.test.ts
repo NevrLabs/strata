@@ -22,7 +22,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { openBunDb, type BunPreparedStatement } from '../../src/store/bun-db';
-import { closeBunEnv, env, initBunEnv } from '../../src/store/bun-env';
+import { closeBunEnv, defaultMigrations, env, initBunEnv } from '../../src/store/bun-env';
+import { loadWitness } from '../../src/bun/witness';
 
 const temp = (): string => mkdtempSync(join(tmpdir(), 'strata-b2-env-'));
 const currentUid = (): number => (process.getuid ? process.getuid() : -1);
@@ -263,6 +264,85 @@ describe('Bun env activation boundaries (#66)', () => {
       expect(stolen).toBe('not seen');
     } finally {
       db.close();
+    }
+  });
+
+  it('resolves migrations from the package first, not a conflicting cwd', async () => {
+    const dir = temp();
+    const other = temp();
+    const previous = process.cwd();
+    try {
+      mkdirSync(join(other, 'migrations'), { recursive: true });
+      writeFileSync(join(other, 'migrations', '001_bogus.sql'), 'NOT VALID SQL AT ALL;\n');
+      process.chdir(other);
+      expect(defaultMigrations()).not.toBe(join(other, 'migrations'));
+      const bindings = initBunEnv(dir);
+      const { prepare } = bindings.DB;
+      const row = await prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
+      expect(row?.n).toBe(8);
+    } finally {
+      process.chdir(previous);
+      closeBunEnv();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('N6: prefers the installed package migrations over the bundle and the site migrations/', async () => {
+    const site = temp();
+    const previous = process.cwd();
+    try {
+      const installed = join(site, 'node_modules', '@nevrlabs', 'strata', 'migrations');
+      mkdirSync(installed, { recursive: true });
+      mkdirSync(join(site, 'migrations'), { recursive: true });
+      writeFileSync(join(site, 'migrations', '001_bogus.sql'), 'NOT VALID SQL AT ALL;\n');
+      process.chdir(site);
+      expect(defaultMigrations()).toBe(installed);
+    } finally {
+      process.chdir(previous);
+      rmSync(site, { recursive: true, force: true });
+    }
+  });
+
+  it('loadWitness refuses linked witnesses and returns null when absent', () => {
+    const base = temp();
+    const outside = temp();
+    try {
+      const client = join(base, 'client');
+      mkdirSync(join(client, '_strata'), { recursive: true });
+      // Absent build-id in a real directory is the one 404.
+      expect(loadWitness(client)).toBeNull();
+      writeFileSync(join(client, '_strata', 'build-id'), 'w1');
+      expect(loadWitness(client)).toBe('w1');
+      // A linked witness file is refused and its target is never read as the witness.
+      writeFileSync(join(outside, 'build-id'), 'outside');
+      rmSync(join(client, '_strata', 'build-id'));
+      symlinkSync(join(outside, 'build-id'), join(client, '_strata', 'build-id'));
+      let fileMessage = '';
+      try {
+        loadWitness(client);
+      } catch (error) {
+        fileMessage = error instanceof Error ? error.message : String(error);
+      }
+      expect(fileMessage).toMatch(/symlink/);
+      expect(readFileSync(join(outside, 'build-id'), 'utf8')).toBe('outside');
+      // A linked witness directory is refused too.
+      rmSync(join(client, '_strata'), { recursive: true, force: true });
+      symlinkSync(outside, join(client, '_strata'));
+      let dirMessage = '';
+      try {
+        loadWitness(client);
+      } catch (error) {
+        dirMessage = error instanceof Error ? error.message : String(error);
+      }
+      expect(dirMessage).toMatch(/symlink/);
+      // Absent _strata directory.
+      const emptyClient = join(base, 'empty');
+      mkdirSync(emptyClient);
+      expect(loadWitness(emptyClient)).toBeNull();
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
     }
   });
 });

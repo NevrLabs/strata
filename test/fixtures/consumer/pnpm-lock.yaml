@@ -982,6 +982,7 @@ packages:
   '@nevrlabs/strata@file:nevrlabs-strata-0.0.0.tgz':
     resolution: {integrity: sha512-t8iJZK0YDMlHtUeWwbC4M//munF5CYHFWGXdOfvytKdG6mY02VkIhmFDtKcAomP9d4ysLk1xAzhXPSrEwKPmWg==, tarball: file:nevrlabs-strata-0.0.0.tgz}
     version: 0.0.0
+    hasBin: true
     peerDependencies:
       '@astrojs/cloudflare': ^14.4.10
       '@astrojs/starlight': ^0.43.2
