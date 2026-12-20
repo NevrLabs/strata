@@ -51,7 +51,7 @@ export const POST: APIRoute = async ({ request, rewrite }) => {
     return jsonResponse(created, created.rotated ? 200 : 201);
   } catch (error) {
     if (error instanceof PushSourceConflict) {
-      return jsonResponse({ error: 'a live source with this name and path_prefix exists; revoke it first' }, 409);
+      return jsonResponse({ error: error.message }, 409);
     }
     throw error;
   }

@@ -1,29 +1,33 @@
 -- N1 — projects as namespaces (design v0.8 §4.2, §11; L6, L10).
 --
--- Forward-only and old-binary-compatible: the new columns carry defaults the
--- old binary ignores, the pause triggers fire only while the pause is set
--- (which nothing sets until the control plane does), the generation and
--- withdrawals triggers act on the old binary's writes too (nothing reads or
--- runs them until the control plane does), and the (path) uniqueness is
--- replaced in this same migration.
+-- Forward-only. The migrate→deploy window (old binary, new schema) is stated
+-- in the PR body: the new columns carry defaults the old binary ignores, the
+-- pause triggers fire only while the pause is set (which nothing sets until
+-- the control plane does), the generation and withdrawals triggers act on the
+-- old binary's writes too, the AFTER INSERT triggers on revisions and
+-- attachments move a defaulted project_id to the page's project, and the
+-- (path) uniqueness is replaced in this same migration. Old ON CONFLICT (path)
+-- statements fail closed against the new schema (no row is written).
 --
 -- A2: the preflight opens the file and refuses, naming every offender, before
--- a table is altered. The three triggers raise on a no-op UPDATE of
--- sync_sources (which fires them per row without changing a value). Each
--- RAISE message carries the offending value through a subquery.
+-- a table is altered. It checks push rows only (branch IS NULL): a pull
+-- source's path_prefix is a repository folder, not a wiki mount, so it derives
+-- no project and is stamped into the root (R1 fix 1). The three triggers raise
+-- on a no-op UPDATE of sync_sources (which fires them per row without changing
+-- a value). Each RAISE message carries the offending value through a subquery.
 
 -- Duplicate non-empty path_prefix (after the trailing slash is dropped).
 CREATE TRIGGER _preflight_0011_duplicate BEFORE UPDATE ON sync_sources
 WHEN EXISTS (
   SELECT 1 FROM sync_sources
-  WHERE rtrim(path_prefix, '/') <> ''
+  WHERE branch IS NULL AND rtrim(path_prefix, '/') <> ''
   GROUP BY rtrim(path_prefix, '/') HAVING count(*) > 1
 )
 BEGIN
   SELECT RAISE(ABORT, (
     SELECT '0011 preflight: duplicate sync_sources.path_prefix "' || rtrim(path_prefix, '/') || '"'
     FROM sync_sources
-    WHERE rtrim(path_prefix, '/') <> ''
+    WHERE branch IS NULL AND rtrim(path_prefix, '/') <> ''
     GROUP BY rtrim(path_prefix, '/')
     HAVING count(*) > 1
     ORDER BY rtrim(path_prefix, '/') LIMIT 1
@@ -34,7 +38,8 @@ END;
 CREATE TRIGGER _preflight_0011_overlap BEFORE UPDATE ON sync_sources
 WHEN EXISTS (
   SELECT 1 FROM sync_sources a JOIN sync_sources b
-    ON rtrim(a.path_prefix, '/') <> ''
+    ON a.branch IS NULL AND b.branch IS NULL
+   AND rtrim(a.path_prefix, '/') <> ''
    AND rtrim(b.path_prefix, '/') <> ''
    AND rtrim(a.path_prefix, '/') <> rtrim(b.path_prefix, '/')
    AND substr(rtrim(b.path_prefix, '/'), 1, length(rtrim(a.path_prefix, '/')) + 1) = rtrim(a.path_prefix, '/') || '/'
@@ -44,7 +49,8 @@ BEGIN
     SELECT '0011 preflight: sync_sources.path_prefix "' || rtrim(a.path_prefix, '/')
         || '" overlaps "' || rtrim(b.path_prefix, '/') || '"'
     FROM sync_sources a JOIN sync_sources b
-      ON rtrim(a.path_prefix, '/') <> ''
+      ON a.branch IS NULL AND b.branch IS NULL
+     AND rtrim(a.path_prefix, '/') <> ''
      AND rtrim(b.path_prefix, '/') <> ''
      AND rtrim(a.path_prefix, '/') <> rtrim(b.path_prefix, '/')
      AND substr(rtrim(b.path_prefix, '/'), 1, length(rtrim(a.path_prefix, '/')) + 1) = rtrim(a.path_prefix, '/') || '/'
@@ -52,16 +58,20 @@ BEGIN
   ));
 END;
 
--- A derived slug fails A1's grammar or equals the reserved slug 'root'.
+-- A derived slug fails A1's grammar or equals the reserved slug 'root'. The
+-- segment rule is the store's (`src/store/projects.ts:13`, R1 fix 7):
+-- [A-Za-z0-9][A-Za-z0-9._-]* segments joined by single slashes.
 CREATE TRIGGER _preflight_0011_slug BEFORE UPDATE ON sync_sources
 WHEN EXISTS (
   SELECT 1 FROM sync_sources
-  WHERE rtrim(path_prefix, '/') <> ''
+  WHERE branch IS NULL
+    AND rtrim(path_prefix, '/') <> ''
     AND (
       rtrim(path_prefix, '/') = 'root'
       OR NOT (
         rtrim(path_prefix, '/') GLOB '[A-Za-z0-9]*'
         AND NOT rtrim(path_prefix, '/') GLOB '*[^A-Za-z0-9._/-]*'
+        AND NOT rtrim(path_prefix, '/') GLOB '*/[./_-]*'
       )
     )
 )
@@ -70,12 +80,14 @@ BEGIN
     SELECT '0011 preflight: sync_sources.path_prefix "' || rtrim(path_prefix, '/')
         || '" yields a refused project slug'
     FROM sync_sources
-    WHERE rtrim(path_prefix, '/') <> ''
+    WHERE branch IS NULL
+      AND rtrim(path_prefix, '/') <> ''
       AND (
         rtrim(path_prefix, '/') = 'root'
         OR NOT (
           rtrim(path_prefix, '/') GLOB '[A-Za-z0-9]*'
           AND NOT rtrim(path_prefix, '/') GLOB '*[^A-Za-z0-9._/-]*'
+          AND NOT rtrim(path_prefix, '/') GLOB '*/[./_-]*'
         )
       )
     ORDER BY rtrim(path_prefix, '/') LIMIT 1
@@ -136,14 +148,15 @@ CREATE TABLE withdrawals (
   done_at TEXT
 );
 
--- The root project (empty prefix, A1) and one project per existing source.
+-- The root project (empty prefix, A1) and one project per existing push source.
+-- Pull sources (branch IS NOT NULL) keep their repository folder as path_prefix
+-- and are stamped into the root project (R1 fix 1).
 INSERT INTO projects (id, slug, source_kind) VALUES (1, 'root', 'wysiwyg');
 
 INSERT INTO projects (slug, source_kind)
-SELECT rtrim(path_prefix, '/'),
-       CASE WHEN MAX(branch IS NULL) = 1 THEN 'github_push' ELSE 'github_pull' END
+SELECT rtrim(path_prefix, '/'), 'github_push'
 FROM sync_sources
-WHERE rtrim(path_prefix, '/') <> ''
+WHERE branch IS NULL AND rtrim(path_prefix, '/') <> ''
 GROUP BY rtrim(path_prefix, '/');
 
 INSERT INTO site (id, registry_site_id, restricted_mode, home, generation, publishing_build_id)
@@ -169,10 +182,13 @@ UPDATE pages SET project_id = COALESCE((
   ORDER BY length(pr.slug) DESC LIMIT 1
 ), 1);
 
--- A source's project is the one its path_prefix names (empty -> root).
+-- A push source's project is the one its path_prefix names; a pull source and
+-- an empty prefix join the root.
 UPDATE sync_sources SET project_id = COALESCE((
   SELECT pr.id FROM projects pr
-  WHERE pr.slug <> 'root' AND rtrim(sync_sources.path_prefix, '/') = pr.slug
+  WHERE sync_sources.branch IS NULL
+    AND pr.slug <> 'root'
+    AND rtrim(sync_sources.path_prefix, '/') = pr.slug
 ), 1);
 
 UPDATE revisions SET project_id = COALESCE((
@@ -330,11 +346,15 @@ DROP TABLE attachments_stage;
 DROP TABLE sync_sources_stage;
 
 CREATE INDEX pages_published ON pages (project_id, status, published_revision_id);
+CREATE INDEX pages_path ON pages (path);
 CREATE INDEX revisions_page ON revisions (project_id, page_id, id);
 CREATE INDEX attachments_page ON attachments (project_id, page_id);
 
 CREATE UNIQUE INDEX sync_sources_pull ON sync_sources (project_id, repo, branch, path_prefix);
 CREATE UNIQUE INDEX sync_sources_push_token ON sync_sources (project_id, push_token_hash);
+-- R1 fix 5: `pushSourceByToken` looks up the hash alone and the hash must stay
+-- globally unique (NULLs are distinct, so revoked rows do not collide).
+CREATE UNIQUE INDEX sync_sources_push_token_hash ON sync_sources (push_token_hash);
 CREATE UNIQUE INDEX sync_sources_push_live
   ON sync_sources (project_id, repo, path_prefix) WHERE branch IS NULL AND push_token_hash IS NOT NULL;
 
@@ -344,6 +364,24 @@ CREATE UNIQUE INDEX sync_sources_push_live
 -- are created first so the generation triggers fire before them and a
 -- withdrawal row carries the generation the change produced.
 -- ---------------------------------------------------------------------------
+
+-- F2 (R1 fix 5): the old binary's INSERT for revisions/attachments omits
+-- project_id and takes the default root (1). The AFTER INSERT trigger moves the
+-- row to its page's project so reads (r.project_id = p.project_id) still find it
+-- in the window. Created before the generation triggers so they fire after them:
+-- a wrong-project insert bumps no generation on its own, and the corrective
+-- UPDATE fires the attachments generation update exactly once.
+CREATE TRIGGER revisions_project_insert AFTER INSERT ON revisions
+WHEN NEW.project_id <> (SELECT project_id FROM pages WHERE id = NEW.page_id)
+BEGIN
+  UPDATE revisions SET project_id = (SELECT project_id FROM pages WHERE id = NEW.page_id) WHERE id = NEW.id;
+END;
+
+CREATE TRIGGER attachments_project_insert AFTER INSERT ON attachments
+WHEN NEW.project_id <> (SELECT project_id FROM pages WHERE id = NEW.page_id)
+BEGIN
+  UPDATE attachments SET project_id = (SELECT project_id FROM pages WHERE id = NEW.page_id) WHERE id = NEW.id;
+END;
 
 -- Withdrawals: a public page that stops being public, or an attachment of a
 -- published page that stops being public. Keys: the served HTML path, its .md
@@ -390,24 +428,8 @@ BEGIN
     ));
 END;
 
--- A published revision raised above level 1 in place (reclassification).
-CREATE TRIGGER withdrawals_revisions_update AFTER UPDATE ON revisions
-WHEN OLD.level <= 1 AND NEW.level > 1
-  AND EXISTS (
-    SELECT 1 FROM pages p
-    WHERE p.published_revision_id = NEW.id AND p.project_id = NEW.project_id AND p.status = 'published'
-  )
-BEGIN
-  INSERT INTO withdrawals (page_id, generation, state, keys_json)
-  SELECT p.id, COALESCE((SELECT generation FROM site WHERE id = 1), 1), 'pending',
-    (SELECT json_group_array(k) FROM (
-      SELECT CASE WHEN p.path = '/' THEN '/docs/' ELSE '/docs' || p.path END AS k
-      UNION ALL SELECT CASE WHEN p.path = '/' THEN '/docs/index.md' ELSE '/docs' || p.path || '.md' END
-      UNION ALL SELECT a.r2_key FROM attachments a WHERE a.page_id = p.id AND a.project_id = p.project_id
-    ))
-  FROM pages p
-  WHERE p.published_revision_id = NEW.id AND p.project_id = NEW.project_id AND p.status = 'published';
-END;
+-- (R1 fix 8: `withdrawals_revisions_update` removed — revisions are immutable
+-- and have no update caller; the 0001 comment states the invariant.)
 
 CREATE TRIGGER withdrawals_attachments_update AFTER UPDATE ON attachments
 WHEN OLD.level <= 1 AND NEW.level > 1
@@ -477,15 +499,7 @@ BEGIN
   UPDATE site SET generation = generation + 1 WHERE id = 1;
 END;
 
-CREATE TRIGGER revisions_generation_update AFTER UPDATE ON revisions
-WHEN (OLD.level <> NEW.level OR OLD.body_md <> NEW.body_md OR OLD.title <> NEW.title)
-  AND EXISTS (
-    SELECT 1 FROM pages p
-    WHERE p.published_revision_id = NEW.id AND p.project_id = NEW.project_id AND p.status = 'published'
-  )
-BEGIN
-  UPDATE site SET generation = generation + 1 WHERE id = 1;
-END;
+-- (R1 fix 8: `revisions_generation_update` removed — revisions are immutable.)
 
 CREATE TRIGGER attachments_generation_insert AFTER INSERT ON attachments
 WHEN EXISTS (
@@ -515,28 +529,8 @@ BEGIN
   UPDATE site SET generation = generation + 1 WHERE id = 1;
 END;
 
--- A sync_sources cursor move alone is not a content write.
-CREATE TRIGGER sync_sources_generation_insert AFTER INSERT ON sync_sources
-BEGIN
-  UPDATE site SET generation = generation + 1 WHERE id = 1;
-END;
-
-CREATE TRIGGER sync_sources_generation_update AFTER UPDATE ON sync_sources
-WHEN OLD.project_id <> NEW.project_id
-  OR OLD.repo IS NOT NEW.repo
-  OR OLD.branch IS NOT NEW.branch
-  OR OLD.glob <> NEW.glob
-  OR OLD.path_prefix <> NEW.path_prefix
-  OR OLD.allow_empty <> NEW.allow_empty
-  OR OLD.push_token_hash IS NOT NEW.push_token_hash
-BEGIN
-  UPDATE site SET generation = generation + 1 WHERE id = 1;
-END;
-
-CREATE TRIGGER sync_sources_generation_delete AFTER DELETE ON sync_sources
-BEGIN
-  UPDATE site SET generation = generation + 1 WHERE id = 1;
-END;
+-- (R1 fix 8: `sync_sources_generation_*` removed — a source row is not
+-- projection-visible content; only the content tables bump the generation.)
 
 -- The write pause (L18, K20): BEFORE triggers on every content table, on
 -- INSERT, UPDATE and DELETE, firing only while publishing_build_id is set.

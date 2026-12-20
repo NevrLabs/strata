@@ -313,8 +313,13 @@ export interface PushOwner extends SyncOwner {
   allow_empty: number;
 }
 
-/** A second live source with the same name and prefix (R-P7 m2). */
-export class PushSourceConflict extends Error {}
+/** A second live source with the same name and prefix (R-P7 m2), or a prefix
+ * that names no project / would capture pages of another one (R1 fix 4). */
+export class PushSourceConflict extends Error {
+  constructor(message = 'a live source with this name and path_prefix exists; revoke it first') {
+    super(message);
+  }
+}
 
 /**
  * Push sync (P7): create a source and its token. The token is 32 random bytes,
@@ -337,9 +342,33 @@ export async function createPushSource(
   const pathPrefix = input.path_prefix ?? '';
   const glob = input.glob ?? null;
   const allowEmpty = input.allow_empty === undefined ? null : input.allow_empty ? 1 : 0;
+  // R1 fix 4 (ASSUMPTION, L3): the source's project is authoritative in the
+  // store, so both guards live here: a non-empty prefix that names no project
+  // would land pages in root beneath a namespace the projection may later add;
+  // and a prefix matching pages another project owns would capture them.
+  const clean = pathPrefix.replace(/^\/+/, '').replace(/\/+$/, '');
   const project = await projectForPrefix(pathPrefix);
-  if (!project) throw new PushSourceConflict();
+  if (!project) {
+    throw new PushSourceConflict(
+      `push source path_prefix ${JSON.stringify(pathPrefix)} names a project that does not exist`,
+    );
+  }
   const projectId = project.id;
+  if (clean !== '') {
+    const exact = `/${clean}`;
+    const prefix = `/${clean}/`;
+    const captured = await env.DB.prepare(
+      `SELECT count(*) AS n FROM pages p
+       WHERE (p.path = ? OR substr(p.path, 1, ?) = ?) AND p.project_id <> ?`,
+    )
+      .bind(exact, prefix.length, prefix, projectId)
+      .first<{ n: number }>();
+    if ((captured?.n ?? 0) > 0) {
+      throw new PushSourceConflict(
+        `push source path_prefix ${JSON.stringify(pathPrefix)} would capture ${captured?.n ?? 0} page(s) of another project`,
+      );
+    }
+  }
 
   const live = await env.DB.prepare(
     `SELECT id FROM sync_sources WHERE project_id = ? AND branch IS NULL AND repo = ? AND path_prefix = ? AND push_token_hash IS NOT NULL`,

@@ -225,7 +225,8 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
     env.DB.prepare(
       `INSERT INTO pages (project_id, path, title, "order", status, source)
        SELECT ?, ?, '', COALESCE(?, 0), 'draft', 'web' WHERE ? IS NULL
-       ON CONFLICT (project_id, path) DO NOTHING`,
+       ON CONFLICT (project_id, path) DO NOTHING
+       RETURNING id`,
     ).bind(projectId, path, input.order, base),
     // The CAS: only a client whose base is still the head gets a new revision.
     // `RETURNING` names the row this batch wrote, not a re-read head (F8).
@@ -273,7 +274,8 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
       `UPDATE pages SET head_revision_id = (
          SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id
        ), updated_at = datetime('now')
-       WHERE project_id = ? AND path = ? AND head_revision_id IS ? AND status <> 'archived'`,
+       WHERE project_id = ? AND path = ? AND head_revision_id IS ? AND status <> 'archived'
+       RETURNING id`,
     ).bind(projectId, path, base),
   ];
 
@@ -290,7 +292,10 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
     throw error;
   }
 
-  if (result[3].meta.changes !== 1) {
+  // Rule (F3): no reader of `meta.changes` on a statement that can fire a
+  // writing trigger — the engines disagree on whether a trigger's write counts.
+  // RETURNING names the row the CAS itself wrote (K20).
+  if (result[3].results.length !== 1) {
     const fresh = visible(reader, await readTarget(path));
     if (!fresh) throw new WriteError(404, 'not found');
     throw conflict(fresh);
@@ -300,7 +305,9 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
   return {
     page_id: inserted.page_id,
     revision_id: inserted.id,
-    created: result[0].meta.changes === 1,
+    // Rule (F3): no reader of `meta.changes` on a statement that can fire a
+    // writing trigger (the INSERT could fire one); RETURNING reports its row.
+    created: result[0].results.length === 1,
   };
 }
 

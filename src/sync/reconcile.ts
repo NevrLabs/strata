@@ -350,6 +350,10 @@ async function reconcileOne(
     } else {
       const outcome = await upsertRepoPage(systemReader, {
         source,
+        // L10: the pull source is bound to its own project (root after the
+        // migration); a tree path that names another project is refused and
+        // audited, nothing written (R1 fix 1).
+        projectId: source.project_id,
         path: file.pagePath,
         originPath: file.originPath,
         blobSha: file.blobSha,

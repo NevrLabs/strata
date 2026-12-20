@@ -10,12 +10,25 @@ import { operatorAuthorised, operatorReader } from '../../store/import';
 import { applyProjects, ProjectError } from '../../store/projects';
 import { jsonResponse } from '../http';
 
+/** R1 fix 6: the projection body is capped (about 100 rows; a byte cap too). */
+const MAX_ROWS = 100;
+const MAX_BYTES = 64 * 1024;
+
 export const POST: APIRoute = async ({ request, rewrite }) => {
   if (!(await operatorAuthorised(request))) return rewrite('/404');
 
+  let raw: string;
+  try {
+    raw = await request.text();
+  } catch {
+    return jsonResponse({ error: 'expected a JSON body' }, 400);
+  }
+  if (new TextEncoder().encode(raw).length > MAX_BYTES) {
+    return jsonResponse({ error: `projection body is over ${MAX_BYTES} bytes` }, 400);
+  }
   let body: unknown;
   try {
-    body = await request.json();
+    body = JSON.parse(raw);
   } catch {
     return jsonResponse({ error: 'expected a JSON body' }, 400);
   }
@@ -25,6 +38,7 @@ export const POST: APIRoute = async ({ request, rewrite }) => {
       ? ((body as { projects: unknown[] }).projects)
       : null;
   if (rows === null || rows === undefined) return jsonResponse({ error: 'expected an array of project rows' }, 400);
+  if (rows.length > MAX_ROWS) return jsonResponse({ error: `at most ${MAX_ROWS} project rows` }, 400);
 
   try {
     const projects = await applyProjects(operatorReader(), rows);

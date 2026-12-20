@@ -9,8 +9,9 @@ import type { Reader } from './types';
 
 export const ROOT_SLUG = 'root';
 
-/** A1: the slug grammar — also the route's refusal rule. */
-export const SLUG = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+/** A1: the slug grammar — also the route's refusal rule. Every segment matches
+ * [A-Za-z0-9][A-Za-z0-9._-]*, segments joined by single slashes (R1 fix 7). */
+export const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 
 export interface Project {
   id: number;
@@ -87,14 +88,17 @@ export async function projectForPath(path: string): Promise<Project | null> {
   return matchProject(await listProjects(), path);
 }
 
-/** A source's project: the project its path_prefix names, or the root project. */
+/**
+ * A source's project: the project its path_prefix names, or the root project
+ * for an empty prefix. A non-empty prefix that matches no non-root project
+ * returns null: its creation is refused (R1 fix 4).
+ */
 export async function projectForPrefix(prefix: string): Promise<Project | null> {
   const clean = prefix.replace(/^\/+/, '').replace(/\/+$/, '');
-  if (clean === '') {
-    const projects = await listProjects();
-    return projects.find((project) => project.slug === ROOT_SLUG) ?? null;
-  }
-  return projectForPath(`/${clean}`);
+  const projects = await listProjects();
+  if (clean === '') return projects.find((project) => project.slug === ROOT_SLUG) ?? null;
+  const project = matchProject(projects, `/${clean}`);
+  return project && project.slug !== ROOT_SLUG ? project : null;
 }
 
 export async function getSite(): Promise<Site | null> {
@@ -207,6 +211,11 @@ function validateRows(rows: readonly unknown[]): ProjectRow[] {
       }
     }
   }
+  // R1 fix 4: the root project is always part of the projection; a submission
+  // that omits it would otherwise try to delete it.
+  if (!parsed.some((row) => row.slug === ROOT_SLUG)) {
+    throw new ProjectError(400, 'the submission must include the root project');
+  }
   return parsed;
 }
 
@@ -222,6 +231,47 @@ export async function applyProjects(reader: Reader, rows: readonly unknown[]): P
   const bySlug = new Map(existing.map((project) => [project.slug, project]));
   const submitted = new Set(parsed.map((row) => row.slug));
   const toDelete = existing.filter((project) => !submitted.has(project.slug));
+
+  // R1 fix 4 (ASSUMPTION): L3 makes the projection row authoritative at the
+  // site, so the guard lives here in the store, next to validateRows, not in the
+  // route alone — every caller (the route and an in-process control plane) gets
+  // it. A new slug that would become the project of pages another project owns
+  // would orphan them under the read filter (p.project_id = projectOfPathSql);
+  // refuse with counts, nothing changed.
+  const newSlugs = parsed.filter((row) => !bySlug.has(row.slug)).map((row) => row.slug);
+  if (newSlugs.length > 0) {
+    const captured = { pages: 0, revisions: 0, attachments: 0 };
+    const capturing: string[] = [];
+    for (const slug of newSlugs) {
+      const exact = `/${slug}`;
+      const prefix = `/${slug}/`;
+      const row = await env.DB.prepare(
+        `SELECT
+           (SELECT count(*) FROM pages p WHERE p.path = ? OR substr(p.path, 1, ?) = ?) AS pages,
+           (SELECT count(*) FROM revisions r
+              JOIN pages p ON p.id = r.page_id AND p.project_id = r.project_id
+             WHERE p.path = ? OR substr(p.path, 1, ?) = ?) AS revisions,
+           (SELECT count(*) FROM attachments a
+              JOIN pages p ON p.id = a.page_id AND p.project_id = a.project_id
+             WHERE p.path = ? OR substr(p.path, 1, ?) = ?) AS attachments`,
+      )
+        .bind(exact, prefix.length, prefix, exact, prefix.length, prefix, exact, prefix.length, prefix)
+        .first<typeof captured>();
+      if (row && row.pages + row.revisions + row.attachments > 0) {
+        captured.pages += row.pages;
+        captured.revisions += row.revisions;
+        captured.attachments += row.attachments;
+        capturing.push(slug);
+      }
+    }
+    if (capturing.length > 0) {
+      throw new ProjectError(
+        409,
+        `project slug ${capturing.map((slug) => JSON.stringify(slug)).join(', ')} would capture pages of another project`,
+        { counts: captured, slugs: capturing },
+      );
+    }
+  }
 
   const counts = { pages: 0, revisions: 0, attachments: 0, sync_sources: 0 };
   for (const project of toDelete) {
