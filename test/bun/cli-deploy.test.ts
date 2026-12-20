@@ -26,7 +26,7 @@ const IMAGE_ID = `sha256:${'a'.repeat(64)}`;
 const CONTAINER_ID = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 interface StubOptions {
-  mode: 'ok' | 'fail-start' | 'fail-rm' | 'redirect-witness' | 'redirect-root' | 'no-witness';
+  mode: 'ok' | 'fail-start' | 'fail-rm' | 'redirect-witness' | 'redirect-root' | 'redirect-same' | 'no-witness';
   buildMode?: 'emit-dist' | 'sleep';
   witness: string;
   extraInstall?: string;
@@ -63,8 +63,9 @@ function writeStubs(root: string, options: StubOptions): Stubs {
       "      if (mode === 'redirect-witness') return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:9/' } });",
       "      return new Response(witness, { status: 200, headers: { 'cache-control': 'no-store' } });",
       '    }',
-      "    if (url.pathname === '/' && mode === 'redirect-root') {",
-      "      return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:9/' } });",
+      "    if (url.pathname === '/' && (mode === 'redirect-root' || mode === 'redirect-same')) {",
+      "      const location = mode === 'redirect-same' ? '/docs/' : 'http://127.0.0.1:9/';",
+      '      return new Response(null, { status: 302, headers: { location } });',
       '    }',
       "    return new Response('ok', { status: 200 });",
       '  },',
@@ -382,6 +383,22 @@ describe('B3 Docker target (F1/F4/F5)', () => {
         message = error instanceof Error ? error.message : String(error);
       }
       expect(message).toMatch(/redirects are refused/);
+    } finally {
+      process.env.PATH = prevPath;
+      await runCleanup().catch(() => undefined);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('follows a same-origin redirect from / by hand and refuses an off-listener one', async () => {
+    const buildId = 'local-20260101t000011z-abcdef12';
+    const { root, scratch } = makeScratch(buildId);
+    const prevPath = process.env.PATH;
+    const stubs = writeStubs(root, { mode: 'redirect-same', witness: buildId });
+    process.env.PATH = `${stubs.binDir}:${prevPath ?? ''}`;
+    try {
+      const result = await deployDocker({ scratch, buildId, adapter: 'bun', log: () => undefined });
+      expect(result.witness).toBe(buildId);
     } finally {
       process.env.PATH = prevPath;
       await runCleanup().catch(() => undefined);

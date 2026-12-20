@@ -970,8 +970,8 @@ jobs:
           case "$skip" in ''|*[!0-9]*) skip=-1 ;; esac
           grep -q '^Ran ' "$log"
           # F8: zero skipped, and the count needs all cases across the five files.
-          if [ "$pass" -lt 41 ] || [ "$fail" -ne 0 ] || [ "$skip" -ne 0 ] || [ "$ran" -lt 41 ] || [ "$ran" -ne "$pass" ]; then
-            echo "::error::short CLI test summary: pass=$pass fail=$fail skip=$skip ran=$ran, need >= 41 passed and zero skipped"
+          if [ "$pass" -lt 42 ] || [ "$fail" -ne 0 ] || [ "$skip" -ne 0 ] || [ "$ran" -lt 42 ] || [ "$ran" -ne "$pass" ]; then
+            echo "::error::short CLI test summary: pass=$pass fail=$fail skip=$skip ran=$ran, need >= 42 passed and zero skipped"
             exit 1
           fi
           echo "- b3-cli-tests.log: $pass pass, $fail fail, $skip skip, $ran tests"
