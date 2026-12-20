@@ -36,23 +36,31 @@ jobs:
 
       # The bookmark is the rollback target for whatever the next step applies
       # (Time Travel keeps 30 days on Paid, 7 on Free). Read-only. The step
-      # fails the deploy before any migration if the position cannot be read.
+      # fails the deploy before any migration if the position cannot be read
+      # or the output holds no bookmark. It also runs on deploys with no
+      # pending migration: that is the price of never migrating unrecorded.
       # `time-travel info` acts on the remote database only: it takes no
-      # --remote flag (wrangler 4.172.0, d1/timeTravel/info.ts).
+      # --remote flag (checked at wrangler 4.172.0 and at 4.173.1, the
+      # lockfile's version; d1/timeTravel/info.ts is identical in both).
       - name: Record the D1 bookmark before migrations
         run: |
           set -euo pipefail
           pnpm exec wrangler d1 time-travel info strata-wiki --json | tee /tmp/d1-bookmark.json
+          # Taken by shape, not parsed whole: a notice printed beside the JSON
+          # must not fail the step, and a bookmark-less answer must.
+          bookmark="$(grep -oE '"bookmark": *"[0-9a-f-]{32,}"' /tmp/d1-bookmark.json | head -n 1 | grep -oE '[0-9a-f-]{32,}')"
+          [[ "$bookmark" =~ ^[0-9a-f-]{32,}$ ]]
           {
             echo '### D1 position before migrations'
             echo
             echo '```json'
             cat /tmp/d1-bookmark.json
             echo '```'
-            echo 'Restore with the bookmark above:'
+            echo
+            echo 'The bookmark is a position, not a secret. A restore discards every write made after it.'
             echo
             echo '```'
-            echo 'wrangler d1 time-travel restore strata-wiki --bookmark=<bookmark>'
+            echo "wrangler d1 time-travel restore strata-wiki --bookmark=$bookmark"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
