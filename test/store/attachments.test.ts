@@ -14,7 +14,7 @@ describe('attachments (§2, K13)', () => {
   it('hides an attachment whose page the reader cannot see', async () => {
     await seed();
     const internal = await getPage(readerAt(2), '/internal');
-    await put('internal/diagram.png');
+    await put('1/internal/diagram.png');
     const id = await createAttachment(operator(), internal!.id, {
       r2Key: 'internal/diagram.png',
       sniffedType: 'image/png',
@@ -30,7 +30,7 @@ describe('attachments (§2, K13)', () => {
   it('hides the attachment again when the page level is raised (K13)', async () => {
     await seed();
     const page = await getPage(readerAt(2), '/internal');
-    await put('raised/photo.png');
+    await put('1/raised/photo.png');
     const id = await createAttachment(operator(), page!.id, {
       r2Key: 'raised/photo.png',
       sniffedType: 'image/png',
@@ -48,7 +48,7 @@ describe('attachments (§2, K13)', () => {
   it('hides the attachment of a draft from readers without page:write', async () => {
     await importPages(operator(), [{ path: '/gone', title: 'Gone', level: 1, draft: true, body_md: 'x' }]);
     const draft = await getPage(operator(), '/gone');
-    await put('gone/a.png');
+    await put('1/gone/a.png');
     const id = await createAttachment(operator(), draft!.id, {
       r2Key: 'gone/a.png',
       sniffedType: 'image/png',
@@ -62,7 +62,7 @@ describe('attachments (§2, K13)', () => {
   it('hides the attachment when its page is archived (K13)', async () => {
     await seed();
     const internal = await getPage(readerAt(2), '/internal');
-    await put('internal/archived.png');
+    await put('1/internal/archived.png');
     const id = await createAttachment(operator(), internal!.id, {
       r2Key: 'internal/archived.png',
       sniffedType: 'image/png',

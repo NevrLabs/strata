@@ -24,7 +24,7 @@ export const parseId = (value: string | undefined): number | null =>
 export async function auditTopRead(
   locals: App.Locals,
   method: string,
-  target: Pick<Page, 'id' | 'revision_id' | 'level'>,
+  target: Pick<Page, 'id' | 'revision_id' | 'level'> & { project_id?: number | null },
   via?: 'search',
 ): Promise<void> {
   if (method === 'HEAD') return;

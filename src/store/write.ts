@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import { TOP_LEVEL } from '../levels';
 import { canWrite } from './pages';
 import { canonicalPath } from './paths';
+import { projectForPath, projectOfPathSql } from './projects';
 import { getRevision } from './revisions';
 import type { Reader } from './types';
 
@@ -35,6 +36,7 @@ export interface Head {
 /** The write-side view of a page: the head revision is what the editor edits. */
 export interface EditTarget {
   id: number;
+  project_id: number;
   path: string;
   status: 'draft' | 'published' | 'archived';
   source: 'web' | 'repo';
@@ -52,17 +54,21 @@ export interface EditTarget {
 // The editor edits the head revision, so its title and order win over the page
 // row's (`pages.title`/`"order"` only cache the published ones, §4). A revision
 // with no order keeps the page's (N4).
-const TARGET_COLUMNS = `p.id, p.path, p.status, p.source, p.origin_path, p.head_revision_id, p.published_revision_id,
+const TARGET_COLUMNS = `p.id, p.project_id, p.path, p.status, p.source, p.origin_path, p.head_revision_id, p.published_revision_id,
   COALESCE(r."order", p."order") AS "order", r.level, r.description, r.body_md, COALESCE(r.title, p.title) AS title`;
 
 /**
  * The raw row, unfiltered. Every caller below gates it with `canWrite` and the
  * §2 head-level rule (`visible`), and answers the K2 404 when it is filtered
- * out; keep this helper unexported so no route can read around the gate.
+ * out; keep this helper unexported so no route can read around the gate. The
+ * project is equated on both sides (namespace rule §4.2): a row whose stored
+ * project is not the one its path names (L10) is absent.
  */
 const readTarget = async (path: string): Promise<EditTarget | null> =>
   (await env.DB.prepare(
-    `SELECT ${TARGET_COLUMNS} FROM pages p LEFT JOIN revisions r ON r.id = p.head_revision_id WHERE p.path = ?`,
+    `SELECT ${TARGET_COLUMNS} FROM pages p
+     LEFT JOIN revisions r ON r.id = p.head_revision_id AND r.project_id = p.project_id
+     WHERE p.path = ? AND p.project_id = ${projectOfPathSql('p')}`,
   )
     .bind(path)
     .first<EditTarget>()) ?? null;
@@ -205,22 +211,29 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
     }
   }
 
+  // L10: a new page's project is a function of its path; an existing page's
+  // project is the one its own row carries (the namespace rule §4.2).
+  const project = target !== null ? { id: target.project_id } : await projectForPath(path);
+  if (!project) throw new WriteError(404, 'not found');
+  const projectId = project.id;
+
   // No statement below reads `last_insert_rowid()` or `changes()`: D1 does not
   // carry those across a batch's statements, so each row is found by subselect.
   const statements = [
     // The page row appears only on a first save; a base against a missing path
     // writes no page (§6, K9).
     env.DB.prepare(
-      `INSERT INTO pages (path, title, "order", status, source)
-       SELECT ?, '', COALESCE(?, 0), 'draft', 'web' WHERE ? IS NULL
-       ON CONFLICT (path) DO NOTHING`,
-    ).bind(path, input.order, base),
+      `INSERT INTO pages (project_id, path, title, "order", status, source)
+       SELECT ?, ?, '', COALESCE(?, 0), 'draft', 'web' WHERE ? IS NULL
+       ON CONFLICT (project_id, path) DO NOTHING
+       RETURNING id`,
+    ).bind(projectId, path, input.order, base),
     // The CAS: only a client whose base is still the head gets a new revision.
     // `RETURNING` names the row this batch wrote, not a re-read head (F8).
     env.DB.prepare(
-      `INSERT INTO revisions (page_id, base_revision_id, body_md, title, level, description, "order", author_sub, author_name)
-       SELECT p.id, ?, ?, ?, ?, ?, ?, ?, ? FROM pages p
-       WHERE p.path = ? AND p.head_revision_id IS ? AND p.status <> 'archived'
+      `INSERT INTO revisions (project_id, page_id, base_revision_id, body_md, title, level, description, "order", author_sub, author_name)
+       SELECT p.project_id, p.id, ?, ?, ?, ?, ?, ?, ?, ? FROM pages p
+       WHERE p.project_id = ? AND p.path = ? AND p.head_revision_id IS ? AND p.status <> 'archived'
        RETURNING id, page_id`,
     ).bind(
       base,
@@ -231,6 +244,7 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
       input.order,
       actor.sub ?? 'anonymous',
       actor.kind === 'agent' ? 'Agent' : 'Editor',
+      projectId,
       path,
       base,
     ),
@@ -238,20 +252,31 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
     // the revision insert above can satisfy (a revision newer than the head).
     // It runs before the head moves, so `o.level` is still the old level.
     env.DB.prepare(
-      `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       SELECT ?, ?, p.id, n.id, o.level, ?, ?
+      `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+       SELECT p.project_id, ?, ?, p.id, n.id, o.level, ?, ?
        FROM pages p
-       LEFT JOIN revisions o ON o.id = p.head_revision_id
-       JOIN revisions n ON n.id = (SELECT max(id) FROM revisions x WHERE x.page_id = p.id)
-       WHERE p.path = ? AND n.id > COALESCE(p.head_revision_id, 0)`,
-    ).bind(actor.sub ?? 'anonymous', levelChange ? 'classify' : 'save', level, JSON.stringify({ path }), path),
+       LEFT JOIN revisions o ON o.id = p.head_revision_id AND o.project_id = p.project_id
+       JOIN revisions n ON n.id = (
+         SELECT max(id) FROM revisions x WHERE x.page_id = p.id AND x.project_id = p.project_id
+       )
+       WHERE p.project_id = ? AND p.path = ? AND n.id > COALESCE(p.head_revision_id, 0)`,
+    ).bind(
+      actor.sub ?? 'anonymous',
+      levelChange ? 'classify' : 'save',
+      level,
+      JSON.stringify({ path }),
+      projectId,
+      path,
+    ),
     // The head moves to the revision this batch wrote. Its `order` waits on the
     // revision until the publish, so a draft never reorders the live sidebar (F13).
     env.DB.prepare(
-      `UPDATE pages SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
-         updated_at = datetime('now')
-       WHERE path = ? AND head_revision_id IS ? AND status <> 'archived'`,
-    ).bind(path, base),
+      `UPDATE pages SET head_revision_id = (
+         SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id
+       ), updated_at = datetime('now')
+       WHERE project_id = ? AND path = ? AND head_revision_id IS ? AND status <> 'archived'
+       RETURNING id`,
+    ).bind(projectId, path, base),
   ];
 
   let result: D1Result[];
@@ -267,7 +292,10 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
     throw error;
   }
 
-  if (result[3].meta.changes !== 1) {
+  // Rule (F3): no reader of `meta.changes` on a statement that can fire a
+  // writing trigger — the engines disagree on whether a trigger's write counts.
+  // RETURNING names the row the CAS itself wrote (K20).
+  if (result[3].results.length !== 1) {
     const fresh = visible(reader, await readTarget(path));
     if (!fresh) throw new WriteError(404, 'not found');
     throw conflict(fresh);
@@ -277,7 +305,9 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
   return {
     page_id: inserted.page_id,
     revision_id: inserted.id,
-    created: result[0].meta.changes === 1,
+    // Rule (F3): no reader of `meta.changes` on a statement that can fire a
+    // writing trigger (the INSERT could fire one); RETURNING reports its row.
+    created: result[0].results.length === 1,
   };
 }
 
@@ -321,10 +351,12 @@ export async function publishRevision(
   // publish commit together (§6, K12) and nothing reads `changes()`.
   const result = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       SELECT ?, 'publish', p.id, ?, (SELECT level FROM revisions WHERE id = ?), ?, ?
+      `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+       SELECT p.project_id, ?, 'publish', p.id, ?, (
+         SELECT level FROM revisions r WHERE r.id = ? AND r.project_id = p.project_id
+       ), ?, ?
        FROM pages p
-       WHERE p.id = ? AND p.head_revision_id = ? AND p.published_revision_id IS ? AND p.status <> 'archived'`,
+       WHERE p.id = ? AND p.project_id = ? AND p.head_revision_id = ? AND p.published_revision_id IS ? AND p.status <> 'archived'`,
     ).bind(
       reader.sub ?? 'anonymous',
       revision.id,
@@ -332,17 +364,23 @@ export async function publishRevision(
       revision.level,
       JSON.stringify({ path, title: revision.title }),
       target.id,
+      target.project_id,
       revision.id,
       base,
     ),
     env.DB.prepare(
       `UPDATE pages SET published_revision_id = ?, title = ?, status = 'published',
-         "order" = COALESCE((SELECT "order" FROM revisions WHERE id = ?), "order"), updated_at = datetime('now')
-       WHERE id = ? AND head_revision_id = ? AND published_revision_id IS ? AND status <> 'archived'`,
-    ).bind(revision.id, revision.title, revision.id, target.id, revision.id, base),
+         "order" = COALESCE((
+           SELECT "order" FROM revisions r WHERE r.id = ? AND r.project_id = pages.project_id
+         ), "order"), updated_at = datetime('now')
+       WHERE id = ? AND project_id = ? AND head_revision_id = ? AND published_revision_id IS ? AND status <> 'archived'
+       RETURNING id`,
+    ).bind(revision.id, revision.title, revision.id, target.id, target.project_id, revision.id, base),
   ]);
 
-  if (result[1].meta.changes !== 1) {
+  // `meta.changes` also counts a trigger's own UPDATE on `site` (K20), so the
+  // CAS reports its row through RETURNING; a trigger change is not the guard.
+  if (result[1].results.length !== 1) {
     const fresh = visible(reader, await readTarget(path));
     if (!fresh) throw new WriteError(404, 'not found');
     throw conflict(fresh);
@@ -372,18 +410,28 @@ export async function archivePage(reader: Reader, path: string): Promise<{ page_
   // archive a no-op, answered from a fresh look-up.
   const result = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       SELECT ?, 'archive', p.id, p.head_revision_id, r.level, NULL, ?
-       FROM pages p LEFT JOIN revisions r ON r.id = p.head_revision_id
-       WHERE p.id = ? AND p.status <> 'archived' AND p.head_revision_id IS ?`,
-    ).bind(reader.sub ?? 'anonymous', JSON.stringify({ path: canonical }), row.id, row.head_revision_id),
+      `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+       SELECT p.project_id, ?, 'archive', p.id, p.head_revision_id, r.level, NULL, ?
+       FROM pages p
+       LEFT JOIN revisions r ON r.id = p.head_revision_id AND r.project_id = p.project_id
+       WHERE p.id = ? AND p.project_id = ? AND p.status <> 'archived' AND p.head_revision_id IS ?`,
+    ).bind(
+      reader.sub ?? 'anonymous',
+      JSON.stringify({ path: canonical }),
+      row.id,
+      row.project_id,
+      row.head_revision_id,
+    ),
     env.DB.prepare(
       `UPDATE pages SET status = 'archived', updated_at = datetime('now')
-       WHERE id = ? AND status <> 'archived' AND head_revision_id IS ?`,
-    ).bind(row.id, row.head_revision_id),
+       WHERE id = ? AND project_id = ? AND status <> 'archived' AND head_revision_id IS ?
+       RETURNING id`,
+    ).bind(row.id, row.project_id, row.head_revision_id),
   ]);
 
-  if (result[1].meta.changes !== 1) {
+  // RETURNING, not `meta.changes`: the generation trigger's UPDATE on `site`
+  // would otherwise inflate the count (K20).
+  if (result[1].results.length !== 1) {
     const fresh = await readTarget(canonical);
     if (!fresh || fresh.status === 'archived' || (fresh.level !== null && fresh.level > reader.clearance)) {
       throw new WriteError(404, 'not found');

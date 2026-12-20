@@ -34,3 +34,22 @@ INSERT INTO attachments (id, page_id, r2_key, sniffed_type, bytes, sha256, level
   (100, 100, 'seed/logo.png', 'image/png', 8, 'png-sha', 1),
   (101, 100, 'seed/hostile.html', 'text/html', 8, 'html-sha', 1),
   (102, 102, 'seed/secret.png', 'image/png', 8, 'secret-sha', 4);
+
+-- N1 K2: a second project holding the same path as the root's /public and an
+-- unseen /ghost-only. Its stored project is not the one its path names (L10),
+-- so no read may ever surface it; the smoke's k2-projects-same-path probes it.
+-- These model a row the reads must still hide (K2): the database refuses such
+-- a row (0011's pages_owner_insert), so the guard is dropped for this fixture.
+DROP TRIGGER IF EXISTS pages_owner_insert;
+INSERT INTO projects (id, slug, source_kind) VALUES (10, 'ghost', 'github_push');
+
+INSERT INTO pages (id, project_id, path, title, "order", status, source) VALUES
+  (200, 10, '/public', 'Ghost public', 5, 'published', 'web'),
+  (201, 10, '/ghost-only', 'Ghost only', 6, 'published', 'web');
+
+INSERT INTO revisions (id, project_id, page_id, base_revision_id, body_md, title, level, author_sub, author_name) VALUES
+  (200, 10, 200, NULL, '# Ghost public\n\nGhost marker body.\n', 'Ghost public', 1, 'system', 'Strata'),
+  (201, 10, 201, NULL, '# Ghost only\n\nGhost marker body.\n', 'Ghost only', 1, 'system', 'Strata');
+
+UPDATE pages SET head_revision_id = 200, published_revision_id = 200 WHERE id = 200;
+UPDATE pages SET head_revision_id = 201, published_revision_id = 201 WHERE id = 201;

@@ -4,6 +4,7 @@ import { GET } from '../../src/plugin/routes/api';
 import { listAudit } from '../../src/store/audit';
 import { importPages } from '../../src/store/import';
 import { anonymousReader, type Reader } from '../../src/store/types';
+import { setRestrictedMode } from '../archive';
 import { operator, readerAt, seed, TOP } from '../store/fixtures';
 import { fakeContext } from './context';
 
@@ -202,6 +203,29 @@ describe('agent search (N5)', () => {
     expect(await json<unknown[]>(await search('wombat', agentAt(TOP - 1)))).toEqual([]);
     // The page view above is the second audited read.
     expect(await reads()).toBe(before + 2);
+  });
+
+  it('a teaser hit through the API writes no read row, while a visible hit still does (K2 teaser, K12)', async () => {
+    await seed();
+    await importPages(operator(), [
+      { path: '/api-teaser-search', title: 'API teaser', level: TOP, body_md: 'api teaser body' },
+    ]);
+    await setRestrictedMode('teaser');
+    try {
+      const reads = async () => (await listAudit(operator(), 100)).filter((row) => row.action === 'read').length;
+      const before = await reads();
+
+      const teaser = await search('API teaser', agentAt(1));
+      const teaserHits = await json<{ path: string; teaser?: boolean }[]>(teaser);
+      expect(teaserHits.find((hit) => hit.path === '/api-teaser-search')).toMatchObject({ teaser: true });
+      expect(await reads()).toBe(before);
+
+      const visible = await search('API teaser', agentAt(TOP));
+      expect(await json<unknown[]>(visible)).toHaveLength(1);
+      expect(await reads()).toBe(before + 1);
+    } finally {
+      await setRestrictedMode('hidden');
+    }
   });
 });
 

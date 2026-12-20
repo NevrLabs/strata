@@ -23,10 +23,18 @@ const FILES = {
   },
 };
 
-const runtime: { DB: unknown; FILES: unknown; OPERATOR_TOKEN: string } = {
+const runtime: {
+  DB: unknown;
+  FILES: unknown;
+  OPERATOR_TOKEN: string;
+  MIGRATION_DB: unknown;
+  TEST_MIGRATIONS: { name: string; queries: string[] }[];
+} = {
   DB: null,
   FILES,
   OPERATOR_TOKEN: 'test-operator-token',
+  MIGRATION_DB: openBunDb(':memory:'),
+  TEST_MIGRATIONS: [],
 };
 (globalThis as unknown as { __STRATA_ENV__: typeof runtime }).__STRATA_ENV__ = runtime;
 
@@ -38,6 +46,10 @@ mock.module('virtual:strata/config', () => ({
 }));
 
 const allMigrations = loadMigrations('migrations');
+// The populated 0011 test (and any shared test file reading `TEST_MIGRATIONS`)
+// gets the raw SQL per migration; under Bun the helper runs it on the raw
+// connection, so one statement string is enough.
+runtime.TEST_MIGRATIONS = allMigrations.map((migration) => ({ name: migration.name, queries: [migration.sql] }));
 
 const prepare = (db: BunDb) => db.prepare.bind(db);
 const batch = (db: BunDb) => db.batch.bind(db);
@@ -79,6 +91,7 @@ if (process.env.STRATA_PRELOAD === '1') {
   const sessions = await import('../../src/auth/sessions');
   const cookies = await import('../../src/auth/cookies');
   const types = await import('../../src/store/types');
+  const projectsStore = await import('../../src/store/projects');
   const fixtures = await import('../store/fixtures');
   const archiveHelpers = await import('../archive');
   const syncDb = await import('../sync/db');
@@ -115,7 +128,7 @@ if (process.env.STRATA_PRELOAD === '1') {
         const db = openBunDb(':memory:');
         const applied = migrate(db.raw);
         expect(applied).toEqual(allMigrations.map((migration) => migration.name));
-        expect(applied).toHaveLength(8);
+        expect(applied).toHaveLength(9);
         const prep = prepare(db);
         expect(await prep('PRAGMA foreign_keys').first()).toEqual({ foreign_keys: 1 });
         expect((await prep('PRAGMA foreign_key_check').all()).results).toEqual([]);
@@ -154,7 +167,7 @@ if (process.env.STRATA_PRELOAD === '1') {
         )
           .bind(7, '/kept', 'Kept', 7, 'docs/kept.md')
           .run();
-        expect(applyMigrations(db.raw, allMigrations)).toEqual(['0008_push_sync.sql']);
+        expect(applyMigrations(db.raw, allMigrations)).toEqual(['0008_push_sync.sql', '0011_projects.sql']);
         runtime.DB = db;
         expect(await syncDb.readSyncSource(7)).toMatchObject({ id: 7, repo: 'acme/docs', branch: 'main' });
         expect(
@@ -416,7 +429,7 @@ if (process.env.STRATA_PRELOAD === '1') {
         await fixtures.seed();
         const prep = prepare(db);
         const internal = (await pages.getPage(fixtures.readerAt(2), '/internal'))!;
-        await FILES.put('files/k13-own.png', 'body');
+        await FILES.put('1/files/k13-own.png', 'body');
         const id = await attachments.createAttachment(fixtures.operator(), internal.id, {
           r2Key: 'files/k13-own.png',
           sniffedType: 'image/png',
@@ -446,7 +459,7 @@ if (process.env.STRATA_PRELOAD === '1') {
         await fresh();
         await fixtures.seed();
         const internal = (await pages.getPage(fixtures.readerAt(2), '/internal'))!;
-        await FILES.put('files/k13-page.png', 'body');
+        await FILES.put('1/files/k13-page.png', 'body');
         const id = await attachments.createAttachment(fixtures.operator(), internal.id, {
           r2Key: 'files/k13-page.png',
           sniffedType: 'image/png',
@@ -923,6 +936,7 @@ if (process.env.STRATA_PRELOAD === '1') {
         expect((await syncDb.readSyncSource(id1))?.last_applied_sha).toBe('sha-1');
         expect((await syncDb.readSyncSource(id1))?.cursor).toBeNull();
 
+        await projectsStore.applyProjects(fixtures.operator(), [{ slug: 'root' }, { slug: 'p' }]);
         const created = await sync.createPushSource(operator, { name: 'pushy', path_prefix: 'p/' });
         expect(created.rotated).toBe(false);
         expect(typeof created.id).toBe('number');

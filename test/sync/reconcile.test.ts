@@ -6,6 +6,7 @@ import { reconcileSource } from '../../src/sync/reconcile';
 import { listAudit } from '../../src/store/audit';
 import { importPages } from '../../src/store/import';
 import { getPage } from '../../src/store/pages';
+import { applyProjects } from '../../src/store/projects';
 import { getRevision, listRevisions } from '../../src/store/revisions';
 import { listRepoPages, systemReader, type RepoPage } from '../../src/store/sync';
 import { operator, readerAt } from '../store/fixtures';
@@ -428,5 +429,19 @@ describe('git sync in (P4)', () => {
     expect(await getPage(systemReader, '/big')).toBeNull();
     expect(mock.counts.blob).toBe(0);
     expect((await auditOf(repo, 'sync_error')).map((row) => detail(row).reason)).toEqual(['blob over 1 MB']);
+  });
+
+  it('L10: a pull source is a root project and refuses a tree path that names another project', async () => {
+    const repo = 't/pull-namespace';
+    await applyProjects(operator(), [{ slug: 'root' }, { slug: 'docs' }]);
+    const id = await seedSyncSource({ repo, path_prefix: '' });
+    const mock = githubMock(repo, [doc('docs/x.md', 1, 'Docs X'), doc('y.md', 1, 'Root Y')]);
+
+    await reconcile(id, mock);
+
+    expect(await getPage(operator(), '/y')).not.toBeNull();
+    expect(await getPage(operator(), '/docs/x')).toBeNull();
+    expect(await count(repo, 'sync_conflict')).toBe(1);
+    expect((await listRepoPages(id)).map((page) => page.path)).toEqual(['/y']);
   });
 });

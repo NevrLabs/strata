@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { GET } from '../../src/plugin/routes/search';
 import { listAudit } from '../../src/store/audit';
 import { importPages } from '../../src/store/import';
+import { setRestrictedMode } from '../archive';
 import { operator, readerAt, seed, TOP } from '../store/fixtures';
 import { fakeContext } from './context';
 
@@ -44,5 +45,30 @@ describe('search read audit (N7, K12)', () => {
     // HEAD sends no snippet: not a read.
     await call('platypus', readerAt(TOP), 'HEAD');
     expect(await reads()).toBe(1);
+  });
+
+  it('a teaser hit writes no read row while a visible hit still writes one (K2 teaser, K3, K12)', async () => {
+    await seed();
+    await importPages(operator(), [
+      { path: '/teaser-search', title: 'Teaser search', level: TOP, body_md: 'teaser search body' },
+    ]);
+    await setRestrictedMode('teaser');
+    try {
+      const before = await reads();
+
+      // A teaser hit carries title and level only; the reader saw no body.
+      const teaser = await call('Teaser search', readerAt(1));
+      expect(teaser.status).toBe(200);
+      const teaserHits = (await teaser.json()) as { path: string; teaser?: boolean }[];
+      expect(teaserHits.find((hit) => hit.path === '/teaser-search')).toMatchObject({ teaser: true });
+      expect(await reads()).toBe(before);
+
+      // The same page is a visible hit with a snippet at the top clearance.
+      const visible = await call('Teaser search', readerAt(TOP));
+      expect(visible.status).toBe(200);
+      expect(await reads()).toBe(before + 1);
+    } finally {
+      await setRestrictedMode('hidden');
+    }
   });
 });

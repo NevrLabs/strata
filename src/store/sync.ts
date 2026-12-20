@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import { randomToken, sha256Hex } from '../auth/cookies';
 import { TOP_LEVEL } from '../levels';
 import { auditStatement } from './audit';
+import { projectForPath, projectForPrefix, projectOfPathSql } from './projects';
 import type { Reader } from './types';
 
 /**
@@ -35,6 +36,7 @@ export const MAX_BODY_BYTES = 1048576;
 /** One `sync_sources` row (§4). */
 export interface SyncSource {
   id: number;
+  project_id: number;
   repo: string;
   branch: string;
   glob: string;
@@ -46,6 +48,7 @@ export interface SyncSource {
 /** A `source = 'repo'` page, the shape change detection and archiving need. */
 export interface RepoPage {
   id: number;
+  project_id: number;
   path: string;
   origin_path: string;
   origin_blob_sha: string | null;
@@ -55,6 +58,8 @@ export interface RepoPage {
 /** What a synced file becomes. `path` is canonical, `originPath` is the repo path. */
 export interface UpsertRepoPage {
   source: SyncOwner;
+  /** L10: the project this ingest names, when the caller binds one (push); a different one is refused. */
+  projectId?: number;
   path: string;
   originPath: string;
   blobSha: string;
@@ -66,16 +71,16 @@ export interface UpsertRepoPage {
 
 /**
  * §6: the ownership predicate every statement of the write batch carries. A
- * page is written only if this source owns it (`source`/`sync_source_id`) and
- * its `origin_blob_sha` is the one the batch's upsert just published, so a page
- * created or taken over while the blobs were being fetched makes the whole
- * batch a no-op instead of overwriting it (K14, F2/F3). Bind: path, source id,
- * blob sha.
+ * page is written only if this source owns it (`source`/`sync_source_id`) in
+ * the same project and its `origin_blob_sha` is the one the batch's upsert just
+ * published, so a page created or taken over while the blobs were being
+ * fetched makes the whole batch a no-op instead of overwriting it (K14,
+ * F2/F3). Bind: path, project id, source id, blob sha.
  */
-const OWNED = `p.path = ? AND p.source = 'repo' AND p.sync_source_id = ? AND p.origin_blob_sha = ?`;
+const OWNED = `p.path = ? AND p.project_id = ? AND p.source = 'repo' AND p.sync_source_id = ? AND p.origin_blob_sha = ?`;
 
 /** What a write needs of its source; push and pull sources both qualify. */
-export type SyncOwner = Pick<SyncSource, 'id' | 'repo'>;
+export type SyncOwner = Pick<SyncSource, 'id' | 'repo'> & { project_id?: number };
 
 /**
  * The sources the cron reconciles, least recently run first, so a source that
@@ -84,18 +89,19 @@ export type SyncOwner = Pick<SyncSource, 'id' | 'repo'>;
  */
 export async function listSyncSources(): Promise<SyncSource[]> {
   const { results } = await env.DB.prepare(
-    `SELECT id, repo, branch, glob, path_prefix, last_applied_sha, cursor
+    `SELECT id, project_id, repo, branch, glob, path_prefix, last_applied_sha, cursor
      FROM sync_sources WHERE branch IS NOT NULL ORDER BY last_run_seq, id`,
   ).all<SyncSource>();
   return results;
 }
 
 /** Send this source to the back of the queue: it has had its turn. */
-export async function markSourceRun(id: number): Promise<void> {
+export async function markSourceRun(id: number, projectId?: number): Promise<void> {
   await env.DB.prepare(
-    `UPDATE sync_sources SET last_run_seq = (SELECT max(last_run_seq) FROM sync_sources) + 1 WHERE id = ?`,
+    `UPDATE sync_sources SET last_run_seq = (SELECT max(last_run_seq) FROM sync_sources) + 1
+     WHERE id = ? AND project_id = COALESCE(?, project_id)`,
   )
-    .bind(id)
+    .bind(id, projectId ?? null)
     .run();
 }
 
@@ -113,8 +119,10 @@ async function batched(statements: readonly D1PreparedStatement[]): Promise<void
  */
 export async function listRepoPages(sourceId: number): Promise<RepoPage[]> {
   const { results } = await env.DB.prepare(
-    `SELECT id, path, origin_path, origin_blob_sha, status
-     FROM pages WHERE source = 'repo' AND sync_source_id = ? ORDER BY origin_path`,
+    `SELECT p.id, p.project_id, p.path, p.origin_path, p.origin_blob_sha, p.status
+     FROM pages p
+     WHERE p.source = 'repo' AND p.sync_source_id = ? AND p.project_id = ${projectOfPathSql('p')}
+     ORDER BY p.origin_path`,
   )
     .bind(sourceId)
     .all<RepoPage>();
@@ -131,8 +139,9 @@ export async function listRepoPages(sourceId: number): Promise<RepoPage[]> {
 export async function foreignPagePaths(paths: readonly string[], sourceId: number): Promise<Set<string>> {
   if (paths.length === 0) return new Set();
   const { results } = await env.DB.prepare(
-    `SELECT path FROM pages
-     WHERE path IN (SELECT value FROM json_each(?)) AND (source = 'web' OR sync_source_id IS NOT ?)`,
+    `SELECT p.path FROM pages p
+     WHERE p.path IN (SELECT value FROM json_each(?)) AND p.project_id = ${projectOfPathSql('p')}
+       AND (p.source = 'web' OR p.sync_source_id IS NOT ?)`,
   )
     .bind(JSON.stringify(paths), sourceId)
     .all<{ path: string }>();
@@ -148,28 +157,38 @@ export async function foreignPagePaths(paths: readonly string[], sourceId: numbe
  * statements, so the audit row names its revision by `max(id)` (#16).
  */
 export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Promise<'applied' | 'conflict'> {
-  const owned = [input.path, input.source.id, input.blobSha] as const;
+  // L10: the project is a function of the path. An ingest that names another
+  // project (a push source bound to one) is refused before any statement runs;
+  // the caller records the K14-style sync_conflict audit row.
+  const project = await projectForPath(input.path);
+  if (!project) return 'conflict';
+  if (input.projectId !== undefined && input.projectId !== project.id) return 'conflict';
+  const projectId = project.id;
+  const owned = [input.path, projectId, input.source.id, input.blobSha] as const;
   const results = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO pages (path, status, source, sync_source_id, origin_repo, origin_path, origin_blob_sha)
-       VALUES (?, 'published', 'repo', ?, ?, ?, ?)
-       ON CONFLICT (path) DO UPDATE SET
+      `INSERT INTO pages (project_id, path, status, source, sync_source_id, origin_repo, origin_path, origin_blob_sha)
+       VALUES (?, ?, 'published', 'repo', ?, ?, ?, ?)
+       ON CONFLICT (project_id, path) DO UPDATE SET
          origin_repo = excluded.origin_repo,
          origin_path = excluded.origin_path,
          origin_blob_sha = excluded.origin_blob_sha
        WHERE pages.source = 'repo' AND pages.sync_source_id = excluded.sync_source_id`,
-    ).bind(input.path, input.source.id, input.source.repo, input.originPath, input.blobSha),
+    ).bind(projectId, input.path, input.source.id, input.source.repo, input.originPath, input.blobSha),
     // base_revision_id = the current head, so history chains across syncs.
     env.DB.prepare(
-      `INSERT INTO revisions (page_id, base_revision_id, body_md, title, level, author_sub, author_name)
-       SELECT p.id, p.head_revision_id, ?, ?, ?, 'system', 'Strata'
+      `INSERT INTO revisions (project_id, page_id, base_revision_id, body_md, title, level, author_sub, author_name)
+       SELECT p.project_id, p.id, p.head_revision_id, ?, ?, ?, 'system', 'Strata'
        FROM pages p WHERE ${OWNED}`,
     ).bind(input.body, input.title, input.level, ...owned),
     // K12, in the same transaction.
     env.DB.prepare(
-      `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       SELECT ?, 'sync_import', p.id, (SELECT max(id) FROM revisions WHERE page_id = p.id), r.level, ?, ?
-       FROM pages p LEFT JOIN revisions r ON r.id = p.published_revision_id
+      `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+       SELECT p.project_id, ?, 'sync_import', p.id, (
+         SELECT max(id) FROM revisions x WHERE x.page_id = p.id AND x.project_id = p.project_id
+       ), r.level, ?, ?
+       FROM pages p
+       LEFT JOIN revisions r ON r.id = p.published_revision_id AND r.project_id = p.project_id
        WHERE ${OWNED}`,
     ).bind(
       reader.sub ?? 'system',
@@ -180,9 +199,12 @@ export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Pro
     // F12: a repo push that moves a page's level is its own audit row, before the
     // publish update, so `from_level` is the level that was published.
     env.DB.prepare(
-      `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       SELECT ?, 'sync_level_change', p.id, (SELECT max(id) FROM revisions WHERE page_id = p.id), r.level, ?, ?
-       FROM pages p LEFT JOIN revisions r ON r.id = p.published_revision_id
+      `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+       SELECT p.project_id, ?, 'sync_level_change', p.id, (
+         SELECT max(id) FROM revisions x WHERE x.page_id = p.id AND x.project_id = p.project_id
+       ), r.level, ?, ?
+       FROM pages p
+       LEFT JOIN revisions r ON r.id = p.published_revision_id AND r.project_id = p.project_id
        WHERE ${OWNED} AND r.level IS NOT NULL AND r.level <> ?`,
     ).bind(
       reader.sub ?? 'system',
@@ -193,10 +215,14 @@ export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Pro
     ),
     env.DB.prepare(
       `UPDATE pages
-       SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
-           published_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id),
+       SET head_revision_id = (
+             SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id
+           ),
+           published_revision_id = (
+             SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id
+           ),
            title = ?, "order" = ?, status = 'published', updated_at = datetime('now')
-       WHERE path = ? AND source = 'repo' AND sync_source_id = ? AND origin_blob_sha = ?`,
+       WHERE path = ? AND project_id = ? AND source = 'repo' AND sync_source_id = ? AND origin_blob_sha = ?`,
     ).bind(input.title, input.order, ...owned),
   ]);
   return results[1].meta.changes === 0 ? 'conflict' : 'applied';
@@ -210,14 +236,14 @@ export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Pro
  * one batch (an even chunk size keeps it so).
  */
 export async function archiveRepoPages(reader: Reader, pages: readonly RepoPage[], source: SyncOwner): Promise<void> {
-  const guard = `id = ? AND source = 'repo' AND sync_source_id = ? AND origin_path = ? AND status <> 'archived'`;
+  const guard = `id = ? AND project_id = ? AND source = 'repo' AND sync_source_id = ? AND origin_path = ? AND status <> 'archived'`;
   await batched(
     pages.flatMap((page) => {
-      const bind = [page.id, source.id, page.origin_path] as const;
+      const bind = [page.id, page.project_id, source.id, page.origin_path] as const;
       return [
         env.DB.prepare(
-          `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-           SELECT ?, 'sync_archive', id, NULL, NULL, NULL, ? FROM pages WHERE ${guard}`,
+          `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+           SELECT project_id, ?, 'sync_archive', id, NULL, NULL, NULL, ? FROM pages WHERE ${guard}`,
         ).bind(reader.sub ?? 'system', JSON.stringify({ repo: source.repo, originPath: page.origin_path }), ...bind),
         env.DB.prepare(`UPDATE pages SET status = 'archived', updated_at = datetime('now') WHERE ${guard}`).bind(...bind),
       ];
@@ -226,13 +252,17 @@ export async function archiveRepoPages(reader: Reader, pages: readonly RepoPage[
 }
 
 /** §6: bookkeeping on `sync_sources`. A capped run resumes; a finished one advances. */
-export async function saveCursor(id: number, cursor: string): Promise<void> {
-  await env.DB.prepare(`UPDATE sync_sources SET cursor = ? WHERE id = ?`).bind(cursor, id).run();
+export async function saveCursor(id: number, cursor: string, projectId?: number): Promise<void> {
+  await env.DB.prepare(`UPDATE sync_sources SET cursor = ? WHERE id = ? AND project_id = COALESCE(?, project_id)`)
+    .bind(cursor, id, projectId ?? null)
+    .run();
 }
 
-export async function completeSource(id: number, lastAppliedSha: string): Promise<void> {
-  await env.DB.prepare(`UPDATE sync_sources SET last_applied_sha = ?, cursor = NULL WHERE id = ?`)
-    .bind(lastAppliedSha, id)
+export async function completeSource(id: number, lastAppliedSha: string, projectId?: number): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE sync_sources SET last_applied_sha = ?, cursor = NULL WHERE id = ? AND project_id = COALESCE(?, project_id)`,
+  )
+    .bind(lastAppliedSha, id, projectId ?? null)
     .run();
 }
 
@@ -253,7 +283,13 @@ export type SyncAuditRow =
 /** A run's refusals, in batches of at most 50 statements. */
 export async function auditSyncRows(reader: Reader, source: SyncOwner, rows: readonly SyncAuditRow[]): Promise<void> {
   await batched(
-    rows.map(({ action, ...detail }) => auditStatement(reader, { action, detail: { repo: source.repo, ...detail } })),
+    rows.map(({ action, ...detail }) =>
+      auditStatement(reader, {
+        action,
+        projectId: source.project_id ?? null,
+        detail: { repo: source.repo, ...detail },
+      }),
+    ),
   );
 }
 
@@ -277,8 +313,13 @@ export interface PushOwner extends SyncOwner {
   allow_empty: number;
 }
 
-/** A second live source with the same name and prefix (R-P7 m2). */
-export class PushSourceConflict extends Error {}
+/** A second live source with the same name and prefix (R-P7 m2), or a prefix
+ * that names no project / would capture pages of another one (R1 fix 4). */
+export class PushSourceConflict extends Error {
+  constructor(message = 'a live source with this name and path_prefix exists; revoke it first') {
+    super(message);
+  }
+}
 
 /**
  * Push sync (P7): create a source and its token. The token is 32 random bytes,
@@ -301,19 +342,46 @@ export async function createPushSource(
   const pathPrefix = input.path_prefix ?? '';
   const glob = input.glob ?? null;
   const allowEmpty = input.allow_empty === undefined ? null : input.allow_empty ? 1 : 0;
+  // R1 fix 4 (ASSUMPTION, L3): the source's project is authoritative in the
+  // store, so both guards live here: a non-empty prefix that names no project
+  // would land pages in root beneath a namespace the projection may later add;
+  // and a prefix matching pages another project owns would capture them.
+  const clean = pathPrefix.replace(/^\/+/, '').replace(/\/+$/, '');
+  const project = await projectForPrefix(pathPrefix);
+  if (!project) {
+    throw new PushSourceConflict(
+      `push source path_prefix ${JSON.stringify(pathPrefix)} names a project that does not exist`,
+    );
+  }
+  const projectId = project.id;
+  if (clean !== '') {
+    const exact = `/${clean}`;
+    const prefix = `/${clean}/`;
+    const captured = await env.DB.prepare(
+      `SELECT count(*) AS n FROM pages p
+       WHERE (p.path = ? OR substr(p.path, 1, ?) = ?) AND p.project_id <> ?`,
+    )
+      .bind(exact, prefix.length, prefix, projectId)
+      .first<{ n: number }>();
+    if ((captured?.n ?? 0) > 0) {
+      throw new PushSourceConflict(
+        `push source path_prefix ${JSON.stringify(pathPrefix)} would capture ${captured?.n ?? 0} page(s) of another project`,
+      );
+    }
+  }
 
   const live = await env.DB.prepare(
-    `SELECT id FROM sync_sources WHERE branch IS NULL AND repo = ? AND path_prefix = ? AND push_token_hash IS NOT NULL`,
+    `SELECT id FROM sync_sources WHERE project_id = ? AND branch IS NULL AND repo = ? AND path_prefix = ? AND push_token_hash IS NOT NULL`,
   )
-    .bind(input.name, pathPrefix)
+    .bind(projectId, input.name, pathPrefix)
     .first();
   if (live !== null) throw new PushSourceConflict();
 
   const revoked = await env.DB.prepare(
-    `SELECT id FROM sync_sources WHERE branch IS NULL AND repo = ? AND path_prefix = ? AND push_token_hash IS NULL
+    `SELECT id FROM sync_sources WHERE project_id = ? AND branch IS NULL AND repo = ? AND path_prefix = ? AND push_token_hash IS NULL
      ORDER BY id DESC LIMIT 1`,
   )
-    .bind(input.name, pathPrefix)
+    .bind(projectId, input.name, pathPrefix)
     .first<{ id: number }>();
   const actor = reader.sub ?? 'operator';
 
@@ -326,22 +394,31 @@ export async function createPushSource(
       revoked === null
         ? await env.DB.batch([
             env.DB.prepare(
-              `INSERT INTO sync_sources (repo, branch, glob, path_prefix, push_token_hash, allow_empty)
-               VALUES (?, NULL, COALESCE(?, '**/*.md'), ?, ?, COALESCE(?, 0))`,
-            ).bind(input.name, glob, pathPrefix, hash, allowEmpty),
-            auditStatement(reader, { action: 'sync_source_create', detail: { repo: input.name, path_prefix: pathPrefix } }),
+              `INSERT INTO sync_sources (project_id, repo, branch, glob, path_prefix, push_token_hash, allow_empty)
+               VALUES (?, ?, NULL, COALESCE(?, '**/*.md'), ?, ?, COALESCE(?, 0))`,
+            ).bind(projectId, input.name, glob, pathPrefix, hash, allowEmpty),
+            auditStatement(reader, {
+              action: 'sync_source_create',
+              projectId,
+              detail: { repo: input.name, path_prefix: pathPrefix },
+            }),
           ])
         : await env.DB.batch([
             env.DB.prepare(
-              `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-               SELECT ?, 'sync_source_rotate', NULL, NULL, NULL, NULL, ?
-               FROM sync_sources WHERE id = ? AND branch IS NULL AND push_token_hash IS NULL`,
-            ).bind(actor, JSON.stringify({ repo: input.name, id: revoked.id, path_prefix: pathPrefix }), revoked.id),
+              `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+               SELECT project_id, ?, 'sync_source_rotate', NULL, NULL, NULL, NULL, ?
+               FROM sync_sources WHERE id = ? AND project_id = ? AND branch IS NULL AND push_token_hash IS NULL`,
+            ).bind(
+              actor,
+              JSON.stringify({ repo: input.name, id: revoked.id, path_prefix: pathPrefix }),
+              revoked.id,
+              projectId,
+            ),
             env.DB.prepare(
               `UPDATE sync_sources
                SET push_token_hash = ?, glob = COALESCE(?, glob), allow_empty = COALESCE(?, allow_empty)
-               WHERE id = ? AND branch IS NULL AND push_token_hash IS NULL`,
-            ).bind(hash, glob, allowEmpty, revoked.id),
+               WHERE id = ? AND project_id = ? AND branch IS NULL AND push_token_hash IS NULL`,
+            ).bind(hash, glob, allowEmpty, revoked.id, projectId),
           ]);
     // The statement that wrote the source: the insert, or the rotate's update (its audit row is first).
     written = results[revoked === null ? 0 : 1];
@@ -379,22 +456,23 @@ export async function listPushSources(): Promise<PushSource[]> {
  */
 export async function revokePushSource(reader: Reader, id: number): Promise<boolean> {
   const row = await env.DB.prepare(
-    `SELECT repo FROM sync_sources WHERE id = ? AND branch IS NULL AND push_token_hash IS NOT NULL`,
+    `SELECT repo, project_id FROM sync_sources WHERE id = ? AND branch IS NULL AND push_token_hash IS NOT NULL`,
   )
     .bind(id)
-    .first<{ repo: string }>();
+    .first<{ repo: string; project_id: number }>();
   if (row === null) return false;
   // The audit row goes first, under the update's own guard: a revoke that
   // matches nothing (another revoke got there first) records nothing (R2-P7 N3).
   await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       SELECT ?, 'sync_source_revoke', NULL, NULL, NULL, NULL, ?
-       FROM sync_sources WHERE id = ? AND branch IS NULL AND push_token_hash IS NOT NULL`,
-    ).bind(reader.sub ?? 'operator', JSON.stringify({ id, repo: row.repo }), id),
+      `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+       SELECT project_id, ?, 'sync_source_revoke', NULL, NULL, NULL, NULL, ?
+       FROM sync_sources WHERE id = ? AND project_id = ? AND branch IS NULL AND push_token_hash IS NOT NULL`,
+    ).bind(reader.sub ?? 'operator', JSON.stringify({ id, repo: row.repo }), id, row.project_id),
     env.DB.prepare(
-      `UPDATE sync_sources SET push_token_hash = NULL WHERE id = ? AND branch IS NULL AND push_token_hash IS NOT NULL`,
-    ).bind(id),
+      `UPDATE sync_sources SET push_token_hash = NULL
+       WHERE id = ? AND project_id = ? AND branch IS NULL AND push_token_hash IS NOT NULL`,
+    ).bind(id, row.project_id),
   ]);
   return true;
 }
@@ -405,7 +483,9 @@ export async function revokePushSource(reader: Reader, id: number): Promise<bool
  * tokens (the same trade as the session-id hash, §4).
  */
 export async function pushSourceByToken(token: string): Promise<PushOwner | null> {
-  return env.DB.prepare(`SELECT id, repo, glob, path_prefix, allow_empty FROM sync_sources WHERE push_token_hash = ?`)
+  return env.DB.prepare(
+    `SELECT id, project_id, repo, glob, path_prefix, allow_empty FROM sync_sources WHERE push_token_hash = ? ORDER BY id LIMIT 1`,
+  )
     .bind(await sha256Hex(token))
     .first<PushOwner>();
 }

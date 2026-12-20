@@ -30,6 +30,19 @@ describe('read audit (K12)', () => {
     expect(await listAudit(anonymousReader)).toEqual([]);
   });
 
+  it('a page-linked row carries its page’s project when the caller names none; a site event keeps NULL (§4.3)', async () => {
+    await seed();
+    const page = (await getPage(admin, '/public'))!;
+    await audit(admin, { action: 'read', pageId: page.id });
+    await audit(admin, { action: 'sync_source_create', detail: { repo: 'solo' } });
+
+    const rows = await listAudit(admin, 100);
+    const reads = rows.filter((row) => row.action === 'read' && row.page_id === page.id);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((row) => row.project_id === page.project_id)).toBe(true);
+    expect(rows.find((row) => row.detail_json === '{"repo":"solo"}')).toMatchObject({ project_id: null, page_id: null });
+  });
+
   it('shows a manager with limited clearance only the rows they may see (K2)', async () => {
     await seed();
     const secret = await getPage(readerAt(TOP), '/secret');

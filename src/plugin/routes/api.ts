@@ -28,7 +28,8 @@ export const GET: APIRoute = async ({ params, locals, request, url }) => {
   if (kind === 'search') {
     const query = (url.searchParams.get('q') ?? '').trim().slice(0, 200);
     const hits = query ? await searchPages(reader, query) : [];
-    for (const hit of hits) await auditTopRead(scope, method, hit, 'search');
+    // A teaser hit carries title and level only: no body read, no read row (R1 fix 3).
+    for (const hit of hits) if (!hit.teaser) await auditTopRead(scope, method, hit, 'search');
     return jsonResponse(hits, 200, method);
   }
 

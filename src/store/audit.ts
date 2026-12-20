@@ -1,9 +1,11 @@
 import { env } from 'cloudflare:workers';
 
+import { projectOfPathSql } from './projects';
 import type { Page, Reader } from './types';
 
 export interface AuditEntry {
   action: string;
+  projectId?: number | null;
   pageId?: number | null;
   revisionId?: number | null;
   fromLevel?: number | null;
@@ -13,13 +15,19 @@ export interface AuditEntry {
 
 /**
  * Append-only (K12): this module inserts and nothing else. Schema triggers in
- * `migrations/0001_init.sql` reject any UPDATE or DELETE on `audit`.
+ * `migrations/0001_init.sql` reject any UPDATE or DELETE on `audit` (the L6
+ * maintenance window is the one admitted exception).
  */
 export const auditStatement = (actor: Reader, entry: AuditEntry): D1PreparedStatement =>
   env.DB.prepare(
-    `INSERT INTO audit (actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+     VALUES (COALESCE(?, (SELECT project_id FROM pages WHERE id = ?)), ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(
+    entry.projectId ?? null,
+    // §4.3: a page-linked row carries its page's project when the caller names
+    // none (the editor, diff and API revision reads); a site-level event has no
+    // page, so its row keeps NULL, which is what NULL is reserved for.
+    entry.pageId ?? null,
     actor.sub ?? 'anonymous',
     entry.action,
     entry.pageId ?? null,
@@ -40,13 +48,14 @@ export async function audit(actor: Reader, entry: AuditEntry): Promise<void> {
  */
 export function auditRead(
   reader: Reader,
-  page: Pick<Page, 'id' | 'revision_id' | 'level'>,
+  page: Pick<Page, 'id' | 'revision_id' | 'level'> & { project_id?: number | null },
   topLevel: number,
   via?: 'search',
 ): Promise<void> | undefined {
   if (page.level !== topLevel) return undefined;
   return audit(reader, {
     action: 'read',
+    projectId: page.project_id ?? null,
     pageId: page.id,
     revisionId: page.revision_id,
     toLevel: page.level,
@@ -60,6 +69,7 @@ export interface AuditRow {
   at: string;
   actor_sub: string;
   action: string;
+  project_id: number | null;
   page_id: number | null;
   revision_id: number | null;
   from_level: number | null;
@@ -81,7 +91,8 @@ export interface AuditRow {
  *
  * A page's level is the higher of its head and its published level: a reader
  * may not read a page whose published level is above them, whatever its draft
- * says (R-P8 m2).
+ * says (R-P8 m2). The project is equated on both sides of every join, and a
+ * page whose stored project is not the one its path names (L10) is absent.
  */
 export async function listAudit(reader: Reader, limit = 50): Promise<AuditRow[]> {
   if (!reader.perms.includes('space:manage')) return [];
@@ -95,8 +106,9 @@ export async function listAudit(reader: Reader, limit = 50): Promise<AuditRow[]>
        SELECT p.id,
               h.id IS NOT NULL AND MAX(h.level, COALESCE(s.level, 0)) <= ?1 AS ok
        FROM pages p
-       LEFT JOIN revisions h ON h.id = p.head_revision_id
-       LEFT JOIN revisions s ON s.id = p.published_revision_id
+       LEFT JOIN revisions h ON h.id = p.head_revision_id AND h.project_id = p.project_id
+       LEFT JOIN revisions s ON s.id = p.published_revision_id AND s.project_id = p.project_id
+       WHERE p.project_id = ${projectOfPathSql('p')}
      ),
      rows AS (
        SELECT a.*,
@@ -104,7 +116,7 @@ export async function listAudit(reader: Reader, limit = 50): Promise<AuditRow[]>
               json_extract(CASE WHEN json_valid(a.detail_json) THEN a.detail_json END, '$.originPath') AS origin_path
        FROM audit a
      )
-     SELECT id, at, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json
+     SELECT id, at, actor_sub, action, project_id, page_id, revision_id, from_level, to_level, detail_json
      FROM rows
      WHERE (page_id IS NOT NULL
             AND (SELECT ok FROM seen WHERE id = page_id) = 1
@@ -114,6 +126,7 @@ export async function listAudit(reader: Reader, limit = 50): Promise<AuditRow[]>
             AND NOT EXISTS (
               SELECT 1 FROM pages d
               WHERE (SELECT ok FROM seen WHERE id = d.id) = 0
+                AND d.project_id = ${projectOfPathSql('d')}
                 AND (d.path = rows.page_path OR d.origin_path = rows.origin_path)))
      ORDER BY id DESC LIMIT ?2`,
   )

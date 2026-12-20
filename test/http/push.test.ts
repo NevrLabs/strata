@@ -1,14 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
+import { sha256Hex } from '../../src/auth/cookies';
 import { POST as importPost } from '../../src/plugin/routes/import';
 import { POST as pushPost } from '../../src/plugin/routes/push';
 import { DELETE, GET, POST as sourcesPost } from '../../src/plugin/routes/sync-sources';
 import { listAudit } from '../../src/store/audit';
 import { importPages } from '../../src/store/import';
 import { getPage } from '../../src/store/pages';
+import { applyProjects, listProjects } from '../../src/store/projects';
 import { listRevisions } from '../../src/store/revisions';
 import { MAX_SYNC_BATCH, listRepoPages, systemReader, upsertRepoPage } from '../../src/store/sync';
 import { anonymousReader } from '../../src/store/types';
+import { exec } from '../archive';
 import { operator } from '../store/fixtures';
 import { readSyncSource } from '../sync/db';
 import { fakeContext } from './context';
@@ -83,6 +86,15 @@ const auditFor = async (name: string, action: string): Promise<AuditLine[]> =>
   (await listAudit(operator(), 500)).filter((row) => row.action === action && detail(row).repo === name);
 
 describe('push sync (P7)', () => {
+  beforeAll(async () => {
+    await applyProjects(operator(), [
+      { slug: 'root' },
+      { slug: 'docs' },
+      { slug: 'acme' },
+      { slug: 'ns' },
+    ]);
+  });
+
   it('creates pages at their frontmatter levels, and a replay writes nothing', async () => {
     const { token } = await createSource('levels-owner');
     const files = [
@@ -472,7 +484,7 @@ describe('push sync (P7)', () => {
   });
 
   it('still finishes a listing that repeats files the source refused, as long as it names the pages', async () => {
-    const created = (await (await createRaw({ name: 'glob-owner', glob: 'docs/**' })).json()) as { token: string };
+    const created = (await (await createRaw({ name: 'glob-owner', glob: 'docs/**', path_prefix: 'docs/' })).json()) as { token: string };
     const { response } = await pushFiles(created.token, [
       { path: 'docs/g.md', body: 'g body' },
       { path: 'other/h.md', body: 'h body' },
@@ -554,5 +566,52 @@ describe('push sync (P7)', () => {
     });
     await importPost(context);
     expect(importRewrites).toEqual(rewrites);
+  });
+
+  it('refuses a cross-project collision and a project mismatch as sync_conflict (K14, L10)', async () => {
+    const current = (await listProjects()).map((project) => ({ slug: project.slug }));
+    await applyProjects(operator(), [...current, { slug: 'a' }, { slug: 'x' }]);
+    const projects = await listProjects();
+    const aId = projects.find((project) => project.slug === 'a')!.id;
+    await importPages(operator(), [{ path: '/x/y', title: 'X page', level: 1, body_md: 'x body' }]);
+
+    const token = 'cross-project-push-token';
+    await exec(
+      `INSERT INTO sync_sources (project_id, repo, branch, glob, path_prefix, push_token_hash)
+       VALUES (?, 'a-push', NULL, '**/*.md', 'x/', ?)`,
+      aId,
+      await sha256Hex(token),
+    );
+
+    // K14: project x owns /x/y; the source bound to project a pushes x/y.md.
+    const collision = await pushFiles(token, [{ path: 'x/y.md', body: 'evil body' }]);
+    expect(await collision.response.json()).toEqual({ applied: 0, unchanged: 0, conflicts: ['/x/y'], errors: [] });
+    expect(await getPage(operator(), '/x/y')).toMatchObject({ title: 'X page', body_md: 'x body' });
+    expect((await auditFor('a-push', 'sync_conflict')).some((row) => detail(row).path === '/x/y')).toBe(true);
+
+    // L10: no page exists, but the source bound to project a names project a for
+    // a path that belongs to project x: refused, audited, nothing written.
+    const mismatch = await pushFiles(token, [{ path: 'x/clean.md', body: 'clean body' }]);
+    expect(await mismatch.response.json()).toEqual({ applied: 0, unchanged: 0, conflicts: ['/x/clean'], errors: [] });
+    expect(await getPage(operator(), '/x/clean')).toBeNull();
+    expect((await auditFor('a-push', 'sync_conflict')).some((row) => detail(row).path === '/x/clean')).toBe(true);
+  });
+
+  it('refuses a push source whose prefix names a missing project or would capture foreign pages', async () => {
+    const missing = await createRaw({ name: 'ghost-owner', path_prefix: 'ghost/' });
+    expect(missing.status).toBe(409);
+    expect(((await missing.json()) as { error: string }).error).toContain('ghost');
+
+    await importPages(operator(), [
+      { path: '/capture/x', title: 'Captured', level: 1, body_md: 'captured body' },
+    ]);
+    // The database refuses a project over existing pages (0011's
+    // projects_no_capture_insert), so the guard is dropped here to prove the
+    // store's own refusal, which names the prefix.
+    await exec(`DROP TRIGGER IF EXISTS projects_no_capture_insert`);
+    await exec(`INSERT INTO projects (slug, source_kind) VALUES ('capture', 'github_push')`);
+    const capturing = await createRaw({ name: 'capture-owner', path_prefix: 'capture/' });
+    expect(capturing.status).toBe(409);
+    expect(((await capturing.json()) as { error: string }).error).toContain('capture');
   });
 });

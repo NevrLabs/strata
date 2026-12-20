@@ -166,6 +166,7 @@ async function applyFiles(source: PushOwner, data: { files?: unknown }): Promise
     } else {
       const outcome = await upsertRepoPage(systemReader, {
         source,
+        projectId: source.project_id,
         path: file.pagePath,
         originPath: file.originPath,
         blobSha: file.blobSha,

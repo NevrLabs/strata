@@ -94,6 +94,7 @@ seed_db() {
       { bad "could not seed R2 object $key"; tail -20 seed.log; return 1; }
   done
 }
+
 seed_db || exit 1
 
 # The preview reads its worker config and local bindings from the output
@@ -643,6 +644,148 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: applicat
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
   -H "Origin: $BASE" -d '{"action":"save","level":1}' "$BASE/_strata/edit/write/public")
 [ "$code" = 403 ] && ok "/_strata/edit/write needs page:write" || bad "editor write answered $code without a session"
+
+# --- N1: projects as namespaces, teaser mode, the projection, triggers --------
+# K2: a row of another project at the same path is absent from every read.
+d1_exec() { wr d1 execute strata-wiki --yes --command "$1" > d1.log 2>&1; }
+d1_scalar() {
+  wr d1 execute strata-wiki --yes --json --command "$1" 2>/dev/null |
+    node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>{const m=s.match(/\[[\s\S]*\]/);if(!m){process.stdout.write("ERR");return}try{const j=JSON.parse(m[0]);const row=j[0]&&j[0].results&&j[0].results[0];process.stdout.write(row?String(Object.values(row)[0]):"ERR")}catch(e){process.stdout.write("ERR")}})'
+}
+
+curl -s "$BASE/docs/public" -o proj-public.html
+ghost_code=$(curl -s -o proj-ghost.html -w '%{http_code}' "$BASE/docs/ghost-only")
+missing_code=$(curl -s -o proj-missing.html -w '%{http_code}' "$BASE/docs/nothing-ghost")
+ghost_search=$(curl -s "$BASE/_strata/search?q=Ghost")
+if grep -q 'Public notes' proj-public.html && ! grep -q 'Ghost public' proj-public.html &&
+  ! grep -q 'Ghost public' page.html &&
+  [ "$ghost_code" = 404 ] && [ "$missing_code" = 404 ] && cmp -s proj-ghost.html proj-missing.html &&
+  [ "$ghost_search" = "[]" ]; then
+  ok "k2-projects-same-path: a row of another project at the same path is absent (page, sidebar, search)"
+else
+  bad "k2-projects-same-path: a row of another project reached a reader"
+fi
+
+# K15: the projection route without the operator secret is the one 404, same bytes
+# as a fresh miss (the sidebar changed since page404.html was fetched after the
+# K5 flip hid a page).
+curl -s -o projects404.html -X POST "$BASE/_strata/admin/projects" -d '[]'
+curl -s -o miss-now.html "$BASE/docs/nothing-now"
+proj404_code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Authorization: Bearer wrong' \
+  "$BASE/_strata/admin/projects" -d '[]')
+if [ "$proj404_code" = 404 ] && cmp -s projects404.html miss-now.html; then
+  ok "k15-projects-route-404: the projects route without the secret is the one 404"
+else
+  bad "k15-projects-route-404: the projects route answered $proj404_code or different bytes"
+fi
+
+# Teaser mode (A5: nothing in N1 writes the column; the smoke sets it directly).
+d1_exec "UPDATE site SET restricted_mode = 'teaser' WHERE id = 1"
+teaser_before=$(d1_scalar "SELECT count(*) AS n FROM audit WHERE action = 'teaser_view'")
+teaser_code=$(curl -s -D teaser.hdr -o teaser.html -w '%{http_code}' "$BASE/docs/internal")
+teaser_cache=$(tr -d '\r' < teaser.hdr | grep -i '^cache-control:' | sed 's/^[^:]*: *//' | tr '[:upper:]' '[:lower:]')
+teaser_after=$(d1_scalar "SELECT count(*) AS n FROM audit WHERE action = 'teaser_view'")
+if [ "$teaser_code" = 403 ] && [ "$teaser_cache" = "private, no-store" ] &&
+  grep -q 'Internal notes' teaser.html && grep -q 'level 2' teaser.html &&
+  grep -q '/_strata/login?next=%2Fdocs%2Finternal' teaser.html && ! grep -q 'Internal needle body' teaser.html &&
+  [ "$teaser_before" != ERR ] && [ "$teaser_after" = "$((teaser_before + 1))" ]; then
+  ok "k2-teaser-view: GET is 403 Restricted (title, level, sign-in link, K5 headers) with one teaser_view row"
+else
+  bad "k2-teaser-view: answered $teaser_code cache ${teaser_cache:-missing} or wrong body/audit ($teaser_before -> $teaser_after)"
+fi
+head_before=$(d1_scalar "SELECT count(*) AS n FROM audit WHERE action = 'teaser_view'")
+head_read=$(curl -s -I -o /dev/null -w '%{http_code} %{size_download}' "$BASE/docs/internal")
+head_code=${head_read%% *}
+head_size=${head_read##* }
+head_after=$(d1_scalar "SELECT count(*) AS n FROM audit WHERE action = 'teaser_view'")
+if [ "$head_code" = 403 ] && [ "$head_size" = 0 ] && [ "$head_after" = "$((head_before + 1))" ]; then
+  ok "k2-teaser-head: HEAD is the same 403, no body, and one teaser_view row"
+else
+  bad "k2-teaser-head: HEAD answered $head_code size $head_size audit $head_before -> $head_after"
+fi
+curl -s "$BASE/docs/" -o teaser-index.html
+teaser_search=$(curl -s "$BASE/_strata/search?q=Internal")
+if grep -q 'Internal notes (level 2)' teaser-index.html && ! grep -q 'Internal needle body' teaser-index.html &&
+  echo "$teaser_search" | grep -q '"title":"Internal notes"' && echo "$teaser_search" | grep -q '"level":2' &&
+  echo "$teaser_search" | grep -q '"snippet":""' && ! echo "$teaser_search" | grep -q 'Internal needle body'; then
+  ok "k3-teaser-listing: the sidebar and search list title and level only, never the body"
+else
+  bad "k3-teaser-listing: the teaser listing leaked the body or omitted the title and level"
+fi
+d1_exec "UPDATE site SET restricted_mode = 'hidden' WHERE id = 1"
+
+# Triggers (K20, L6): generation, the write pause, withdrawals.
+gen_before=$(d1_scalar "SELECT generation FROM site WHERE id = 1")
+d1_exec "UPDATE pages SET title = 'Public notes probe' WHERE id = 100"
+d1_exec "INSERT INTO pages (id, project_id, path, title, status, source) VALUES (303, 1, '/draft-gen', 'Draft gen', 'draft', 'web')"
+gen_after=$(d1_scalar "SELECT generation FROM site WHERE id = 1")
+d1_exec "UPDATE pages SET title = 'Public notes' WHERE id = 100"
+d1_exec "DELETE FROM pages WHERE id = 303"
+if [ "$gen_before" != ERR ] && [ "$gen_after" = "$((gen_before + 1))" ]; then
+  ok "projects-trigger-generation: a published write bumps generation, a draft insert does not"
+else
+  bad "projects-trigger-generation: generation $gen_before -> $gen_after"
+fi
+d1_exec "UPDATE site SET publishing_build_id = 'smoke-pause' WHERE id = 1"
+pause_output=$(wr d1 execute strata-wiki --yes \
+  --command "UPDATE pages SET title = 'paused' WHERE id = 100" 2>&1)
+pause_rc=$?
+d1_exec "INSERT INTO audit (actor_sub, action) VALUES ('smoke', 'pause-ok')"
+audit_pause_rc=$?
+pause_title=$(d1_scalar "SELECT title FROM pages WHERE id = 100")
+d1_exec "UPDATE site SET publishing_build_id = NULL WHERE id = 1"
+if [ "$pause_rc" != 0 ] && echo "$pause_output" | grep -qi 'paused' && [ "$audit_pause_rc" = 0 ] &&
+  [ "$pause_title" = "Public notes" ]; then
+  ok "projects-trigger-pause: a paused write is refused, nothing lands, and an audit write passes"
+else
+  bad "projects-trigger-pause: rc=$pause_rc audit_rc=$audit_pause_rc title=$pause_title"
+fi
+# Withdrawals write on the forbidding write itself: a published public page deleted
+# under the trigger writes one row with its key list (the revision triggers are gone:
+# revisions are immutable).
+d1_exec "INSERT INTO pages (id, project_id, path, title, \"order\", status, source) VALUES (304, 1, '/wd-smoke', 'Withdraw', 9, 'published', 'web')"
+d1_exec "INSERT INTO revisions (id, project_id, page_id, body_md, title, level) VALUES (304, 1, 304, 'wd', 'Withdraw', 1)"
+d1_exec "UPDATE pages SET head_revision_id = 304, published_revision_id = 304 WHERE id = 304"
+d1_exec "DELETE FROM pages WHERE id = 304"
+wd_count=$(d1_scalar "SELECT count(*) AS n FROM withdrawals WHERE page_id = 304")
+wd_keys=$(d1_scalar "SELECT keys_json FROM withdrawals WHERE page_id = 304 ORDER BY id DESC LIMIT 1")
+if [ "$wd_count" != ERR ] && [ "$wd_count" -ge 1 ] && echo "$wd_keys" | grep -q '/docs/wd-smoke'; then
+  ok "projects-trigger-withdrawal: deleting a published page wrote one withdrawals row with its key list"
+else
+  bad "projects-trigger-withdrawal: count=$wd_count keys=$wd_keys"
+fi
+
+# The projection route with the operator token (K15, K8, A3): restart the one
+# preview with the token added to its throwaway bindings file (never committed;
+# the preview reads it from the output directory the build recorded).
+stop_preview
+printf 'OPERATOR_TOKEN=smoke-operator-token\n' >> "$THROWAWAY"
+grep -q '^OPERATOR_TOKEN=smoke-operator-token$' "$THROWAWAY" || { echo "the operator token was not added to $THROWAWAY" >&2; exit 1; }
+port_closed || { echo "port $PORT still answers after the preview was stopped" >&2; exit 1; }
+astro preview --root "$SITE" --host 127.0.0.1 --port "$PORT" --ignore-lock > preview2.log 2>&1 &  # foreground: as above
+SERVER=$!
+for _ in $(seq 1 60); do
+  curl -fsS "$BASE/docs/" -o /dev/null && break
+  sleep 1
+done
+proj_resp=$(curl -s -w '\n%{http_code}' -X POST \
+  -H 'Authorization: Bearer smoke-operator-token' -H 'content-type: application/json' \
+  -d '[{"slug":"root"},{"slug":"ghost","source_kind":"github_push"},{"slug":"docs","source_kind":"github_pull","registry_id":"smoke","registry_version":1}]' \
+  "$BASE/_strata/admin/projects")
+proj_code=$(printf '%s' "$proj_resp" | tail -n 1)
+proj_body=$(printf '%s' "$proj_resp" | sed '$d')
+proj_refuse=$(curl -s -o proj-refuse.json -w '%{http_code}' -X POST \
+  -H 'Authorization: Bearer smoke-operator-token' -H 'content-type: application/json' \
+  -d '[{"slug":"root"},{"slug":"docs"}]' "$BASE/_strata/admin/projects")
+proj_audits=$(d1_scalar "SELECT count(*) AS n FROM audit WHERE action = 'project_project'")
+if [ "$proj_code" = 200 ] && echo "$proj_body" | grep -q '"slug":"docs"' &&
+  echo "$proj_body" | grep -q '"registry_version":1' &&
+  [ "$proj_refuse" = 409 ] && grep -q '"counts"' proj-refuse.json && grep -q '"pages"' proj-refuse.json &&
+  [ "$proj_audits" != ERR ] && [ "$proj_audits" -ge 1 ]; then
+  ok "projects-projection: the operator token upserts the projection, audits it, and refuses to orphan content"
+else
+  bad "projects-projection: status=$proj_code refuse=$proj_refuse audits=$proj_audits body=$proj_body"
+fi
 
 rm -f object.bin
 echo "SMOKE_RESULT rc=$fail"  # the run reached its end; the CI proofs read this

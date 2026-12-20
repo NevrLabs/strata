@@ -630,7 +630,7 @@ jobs:
           bun test ./test/bun/db.test.ts 2>&1 | tee "$log"
           check_summary "$log" 19
 
-      - name: The seven existing D1 test files, unchanged, through the preload
+      - name: The D1 test files, unchanged, through the preload (plus N1's store tests)
         run: |
           set -euo pipefail
           . /tmp/nonode.env; no_node
@@ -653,7 +653,8 @@ jobs:
             fi
             echo "- $(basename "$log"): $pass pass, $fail fail, $ran tests"
           }
-          # Each existing file must still register its baseline cases under Bun (design v0.8 §9: 50 in total).
+          # Each existing file must still register its baseline cases under Bun (design v0.8 §9: 50 in total),
+          # and N1's store tests run on the real SQLite too (projects, namespaces, teaser, triggers).
           for spec in \
             test/store/pages.test.ts:5 \
             test/store/revisions.test.ts:4 \
@@ -661,7 +662,13 @@ jobs:
             test/store/audit.test.ts:4 \
             test/store/levels.test.ts:2 \
             test/store/attachments.test.ts:4 \
-            test/write/save.test.ts:27; do
+            test/write/save.test.ts:27 \
+            test/store/l10-invariant.test.ts:2 \
+            test/store/projects.test.ts:8 \
+            test/store/namespaces.test.ts:4 \
+            test/store/teaser.test.ts:3 \
+            test/store/triggers.test.ts:5 \
+            test/store/migration-0011.test.ts:4; do
             file="${spec%%:*}"
             minimum="${spec##*:}"
             echo "=== $file (at least $minimum cases)"

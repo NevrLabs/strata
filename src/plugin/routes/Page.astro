@@ -7,32 +7,49 @@ import { canWrite, getPage, listPages, visiblePaths } from '../../store/pages';
 import { canonicalPath } from '../../store/paths';
 import { buildSidebar } from '../../store/sidebar';
 import { auditTopRead } from '../http';
+import { resolveTeaser } from '../teaser';
+import Restricted from './Restricted.astro';
 
 const reader = Astro.locals.reader;
 // K2: canonicalised by rewriting alone, before any lookup.
 const path = canonicalPath('/' + (Astro.params.slug ?? ''));
 const page = await getPage(reader, path);
 
-if (!page) return Astro.rewrite('/404');
+let restricted: { title: string; level: number } | null = null;
+let rendered: ReturnType<typeof renderMarkdown> | null = null;
+let sidebar: ReturnType<typeof buildSidebar> = [];
 
-// K3: one query decides every link in the body; anything else renders as text.
-// P10: a page synced from an `index.md` resolves its relative links inside its folder.
-const fromIndex = isIndexSource(page.origin_path);
-const visible = await visiblePaths(reader, pageLinks(page.body_md, path, fromIndex));
-const { html, headings } = renderMarkdown(page.body_md, { currentPath: path, visible, fromIndex, title: page.title });
-const sidebar = buildSidebar(await listPages(reader));
+if (!page) {
+  // K2 teaser (L7): a restricted page answers 403 in teaser mode, audited
+  // inline on GET and HEAD; anything else is the one 404 renderer.
+  const visit = await resolveTeaser(reader, path);
+  if (visit.kind !== 'teaser') return Astro.rewrite('/404');
+  restricted = { title: visit.teaser.title, level: visit.teaser.level };
+  Astro.response.status = 403;
+} else {
+  // K3: one query decides every link in the body; anything else renders as text.
+  // P10: a page synced from an `index.md` resolves its relative links inside its folder.
+  const fromIndex = isIndexSource(page.origin_path);
+  const visible = await visiblePaths(reader, pageLinks(page.body_md, path, fromIndex));
+  rendered = renderMarkdown(page.body_md, { currentPath: path, visible, fromIndex, title: page.title });
+  sidebar = buildSidebar(await listPages(reader));
 
-// K12: a top-level read is audited inline, before the response.
-await auditTopRead(Astro.locals, Astro.request.method, page);
+  // K12: a top-level read is audited inline, before the response.
+  await auditTopRead(Astro.locals, Astro.request.method, page);
+}
 ---
 
-<StarlightPage frontmatter={{ title: page.title }} sidebar={sidebar} headings={headings}>
-  <p class="strata-page__meta">
-    <Badge level={page.level} path={path} editable={canWrite(reader)} />
-  </p>
-  {page.status === 'draft' && <p data-strata-draft><strong>Draft.</strong> This page is not published.</p>}
-  <Fragment set:html={html} />
-</StarlightPage>
+{restricted ? (
+  <Restricted title={restricted.title} level={restricted.level} next={Astro.url.pathname} />
+) : page && rendered ? (
+  <StarlightPage frontmatter={{ title: page.title }} sidebar={sidebar} headings={rendered.headings}>
+    <p class="strata-page__meta">
+      <Badge level={page.level} path={path} editable={canWrite(reader)} />
+    </p>
+    {page.status === 'draft' && <p data-strata-draft><strong>Draft.</strong> This page is not published.</p>}
+    <Fragment set:html={rendered.html} />
+  </StarlightPage>
+) : null}
 
 <style>
   .strata-page__meta {
