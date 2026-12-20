@@ -34,6 +34,28 @@ jobs:
 
       - run: pnpm build
 
+      # The bookmark is the rollback target for whatever the next step applies
+      # (Time Travel keeps 30 days on Paid, 7 on Free). Read-only. The step
+      # fails the deploy before any migration if the position cannot be read.
+      # `time-travel info` acts on the remote database only: it takes no
+      # --remote flag (wrangler 4.172.0, d1/timeTravel/info.ts).
+      - name: Record the D1 bookmark before migrations
+        run: |
+          set -euo pipefail
+          pnpm exec wrangler d1 time-travel info strata-wiki --json | tee /tmp/d1-bookmark.json
+          {
+            echo '### D1 position before migrations'
+            echo
+            echo '```json'
+            cat /tmp/d1-bookmark.json
+            echo '```'
+            echo 'Restore with the bookmark above:'
+            echo
+            echo '```'
+            echo 'wrangler d1 time-travel restore strata-wiki --bookmark=<bookmark>'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Apply D1 migrations
         run: pnpm exec wrangler d1 migrations apply strata-wiki --remote
 
