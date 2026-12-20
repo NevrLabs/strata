@@ -851,7 +851,6 @@ if (process.env.STRATA_PRELOAD === '1') {
               auth.resolveReader(
                 new Request('https://wiki.test/docs/x', { headers: { cookie } }),
                 authEnv,
-                {} as unknown as ExecutionContext,
               ),
             ),
           );

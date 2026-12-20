@@ -144,7 +144,7 @@ What the Strata plugin adds to the Starlight project (through `addIntegration`, 
 | K9 | Lost update | `IS ?` compare-and-swap plus UNIQUE | Concurrent saves, including a first save and a first publish → one 200, one 409 (P3) |
 | K10 | Attachment XSS | Type sniffed at upload. png, jpeg, gif and webp are served inline; everything else, pdf included, is `attachment` (F14: Chromium refuses its PDF viewer under `CSP: sandbox`, so an inline pdf is a blank frame). All get `Content-Security-Policy: sandbox; default-src 'none'` and `nosniff`. | An html or svg upload never renders inline, and a pdf is a download (P1) |
 | K11 | Forged or malformed token | §5 bearer checks and strict parsing | Table: bad `typ`; `alg` not allowed; `alg` ≠ JWK `alg`; unknown `kid`; bad signature; wrong `iss`; `aud` miss; `exp`/`nbf` at ±30 s; `act`; `cnf`; any `nv_crit`; duplicate JSON member; `01` / `1.0` / `1e3` integers; null or wrong-type claim (P2) |
-| K12 | Audit gaps or tampering | Level changes, publish, archive, sync conflicts and operator calls are audited. Reads of the top level are audited after the response (`ctx.waitUntil`). A panel read of the log attempts one `admin_audit_read` row after the response, as a read of the top level does, and the attempt is best-effort (§12.5); the row carries the filters' **names** and the row count, at the reader's own level, so a lower reader never sees it. The code has no update or delete path on `audit`. | Static test; one row per top-level view, none per lower view; one `admin_audit_read` attempted per panel read, hidden from a lower clearance (P1/P3, A5) |
+| K12 | Audit gaps or tampering | Level changes, publish, archive, sync conflicts and operator calls are audited. Reads of the top level are audited inline, before the response is returned, on every runtime, and a read whose audit row cannot be written is refused (O13, design v0.8 §0; the `ctx.waitUntil` this row named until B2 is gone). A panel read of the log attempts one `admin_audit_read` row per request, best-effort (§12.5) — its timing and mechanism are the panel slice's, since a route no longer has `ctx.waitUntil`; the row carries the filters' **names** and the row count, at the reader's own level, so a lower reader never sees it. The code has no update or delete path on `audit`. | Static test; one row per top-level view, none per lower view; one `admin_audit_read` attempted per panel read, hidden from a lower clearance (P1/P3, A5) |
 | K13 | Attachment outlives its page | The attachment rule in §2 | Level-2 attachment on a page raised to level 4 or archived → K2 404 for a level-2 reader (P1) |
 | K14 | Sync clobbers web content | Reconcile skips `source=web` paths and audits `sync_conflict` | Test (P4) |
 | K15 | Unauthenticated operator write | `OPERATOR_TOKEN` compared in constant time; 404 when unset or wrong | Unset → 404; wrong → 404; nothing written (P1) |
@@ -251,35 +251,61 @@ the built Worker. They prove different things.
    `resolveReader` answers anonymous whenever `authConfig(env)` is null, which needs `OIDC_ISSUER`,
    `OIDC_CLIENT_ID` and a `SESSION_SECRET` of 32 or more characters (`src/auth/index.ts:164-165`,
    `src/auth/config.ts:33-37`), and the smoke preview lacks `SESSION_SECRET` alone
-   (`wrangler.jsonc:7-8` already sets the other two; `scripts/smoke.sh:229`,
-   `.github/workflows/ci.yml:50-53`). A1 sets the three **before the build**. CI builds first and
-   runs the smoke on the built Worker afterwards (`.github/workflows/ci.yml:44-53`), and the
-   Cloudflare Vite plugin takes the local variables file into the build output, which the preview
-   then reads. So A1 gives `scripts/smoke.sh` a `prepare` step that runs before the build: in CI as
-   a job step ahead of the Build step (`.github/workflows/ci.yml:44-45`), and by hand first. It
-   stops when the checkout has a `.dev.vars` that does not carry the marker, because that file is a
-   developer's own: it names the file and neither overwrites nor removes it. Otherwise it writes the
-   throwaway `.dev.vars` holding the three values, whose first line is the marker
-   `# strata-smoke-throwaway`, whether there is no file or a marked one left by an earlier run that
-   stopped before `run` installed its trap: a failed build, or a failed seed (`scripts/smoke.sh:23`
-   runs before the trap at `:27`). The check and the write live in that step and not in the script's
-   present body, because that body starts after the build (`.github/workflows/ci.yml:50-53`), too
-   late to write a file the build reads. That body is `run`, and it is what the script does when no
-   step is named. A third step, `clean`, removes a marked `.dev.vars` and nothing else. A build that
-   fails never reaches `run`, so the throwaway would stay for a later build to read; two things
-   prevent that. CI runs `clean` in a step with `if: always()` after its smoke step, and that step
-   fails if a marked file is still there. By hand the sequence is one command,
-   `scripts/smoke.sh all`, which installs a marker-checked cleanup trap before `prepare`, runs
-   `prepare`, then `pnpm build`, then `run`, and stops on the first failure, so a failed build
-    leaves no marked root `.dev.vars` behind. Every `run` starts from an empty state of its own, the
-    bare script's run
-   and the one inside `all` alike, because the seed inserts fixed ids
+   (`wrangler.jsonc:7-8` already sets the other two; `scripts/smoke.sh:164`,
+   `.github/workflows/ci.yml:83-89`). A1 sets the session secret **after the build, in a site the smoke owns** (the
+    issuer and the client id already come from `wrangler.jsonc`). CI builds first and runs the
+    smoke on the built Worker afterwards (`.github/workflows/ci.yml`), and the Cloudflare Vite
+    plugin reads, at preview time, the worker config and the local bindings file from the output
+    directory the build recorded under the project root (`.wrangler/deploy/config.json`, pointing
+    at the server output's `wrangler.json`, with `.dev.vars` beside it) — neither a preview flag
+    nor the config's output paths can point it elsewhere. So the smoke never writes into the
+    checkout and reads nothing of it that the run does not need. `run` creates one directory
+    private to the run (`mktemp -d` under the temporary directory, outside the tree), works from
+    it — its logs and captures land there, never at the checkout's root — and gives the preview a
+    root of its own inside it: the built output copied **without the bindings file the build may
+    have emitted** (never read; a link in the tree is refused, never followed), a deploy record
+    rewritten into the copy by relative path and checked to stay inside it, links to the
+    checkout's `astro.config.mjs`, `node_modules`, `src` and `.cloudflare` to read, and the
+    throwaway bindings created fresh beside the copy's server config — a constant, not a
+    credential, whose first line says so. A developer's root `.dev.vars`, an emitted
+    `dist/server/.dev.vars`, and anything they link to are neither read nor replaced, so nothing
+    of theirs can be lost whatever arrives at that path while the smoke runs; an earlier
+    mechanism that moved the emitted file aside and restored it by a marker could not tell its
+    own throwaway from a second run's, and is gone. The smoke's local D1 and R2 state live in the
+    same private directory: every local Wrangler command the smoke runs takes `--persist-to` it,
+    the migrations are applied to it before the seed, and the preview's persistence root is that
+    root's `.wrangler/state`, so the two read one place and a developer's `.wrangler/state` is
+    never touched — no adapter option is needed for it. Cleanup is armed before the directory
+    exists: on success, failure and interrupt it stops the preview and waits for it with a bound
+    (TERM, ten seconds; KILL, five more), judging by the port and not by a process it holds — the
+    bound is on the stop, and a child that outlives a KILL is reported rather than hidden. The
+    preview is the installed Astro CLI started in the foreground (`--ignore-lock`; left to itself
+    it backgrounds a listener when an agent runs it) on `127.0.0.1`, the address the port check
+    dials and the requests use, so the two speak to one socket. Whatever still answers on the
+    port when the wait ends keeps its site, ends the run non-zero and is said; so does a port that
+    answers again before the directory is removed. The smoke refuses to start while the port
+    already answers — it will not probe a server that was there first; a listener that takes the
+    port between that check and the preview's own bind is not excluded
+    (`scripts/smoke.sh:37-68`, `:178-179`). INT and TERM are ignored once cleanup has its status.
+    CI proves the property rather than the mechanism, around seven runs: the regular files of
+    `dist` are hashed (an edited or replaced bindings file by its own exact hash) and the
+    checkout's top-level names listed before and after each; after an interruption, with an
+    edit and with a rebuild's successor arriving mid-run, the tree and the root are as they were
+    and the private directory is gone; a link at the bindings pathname pointing outside the tree
+    is never written through; a developer's file at the root under a scratch name survives. What
+    those proofs measure is `dist` and the checkout's top-level names: a write inside
+    `node_modules` or `.wrangler/` through one of the four links would show in neither, and is not
+    claimed — the links are writable by the same account, not read-only mounts, and the preview is
+    given no reason to write through them (it runs from the private site, with no lock file). The
+    record that names the preview's Worker configs is rebased only inside `dist`, the tree that
+    was copied (`scripts/smoke.sh:131-141`). Every `run` starts from an empty D1 state of its
+    own, because the seed inserts fixed ids
    (`test/fixtures/seed.sql:3-36`), which a database that already holds them refuses. The seed must
    not delete its rows first to make room: after A2 the publication log names the fixture's
    published revisions, and neither its rows nor the revisions they name can be deleted (§12.4), so
-   under D1's foreign-key enforcement that seed fails. Nor does the smoke touch a developer's state.
+   under D1's foreign-key enforcement that seed fails. What follows describes the A1 amendment as it was planned (its line numbers refer to the script as of `fd9fa65`, before the private root) — `prepare`, `run` and `clean` steps around a marked root `.dev.vars`, a `.wrangler/smoke` state exported as `STRATA_LOCAL_STATE` and handed to the adapter as `persistState`; where it differs from the paragraph above, that paragraph is what the script does (raised in the PR that changed it, for the design's own lane to settle). Nor does the smoke touch a developer's state.
    Today its Wrangler commands and its preview share `.wrangler/state` with `astro dev`
-   (`scripts/smoke.sh:15`, `:19`, `:25`; `astro.config.mjs:14` passes the adapter no option), so
+   (`scripts/smoke.sh:75`, `:79`, `:120`; `astro.config.mjs:14` passes the adapter no option), so
    clearing that directory would take a developer's pages and attachments with it. So the smoke
    keeps its state in a directory of its own, `.wrangler/smoke`, which `.gitignore:4` already
    covers. `run` deletes that directory alone, exports `STRATA_LOCAL_STATE=.wrangler/smoke`, applies
@@ -287,8 +313,8 @@ the built Worker. They prove different things.
    (`pnpm exec wrangler d1 migrations apply strata-wiki --local --persist-to "$STRATA_LOCAL_STATE"`,
    the job's command of `.github/workflows/ci.yml:48` with one flag more), and every Wrangler
    command the script runs from there on takes the same flag: the seed's D1 and R2 commands
-   (`scripts/smoke.sh:15`, `:19`), and also the K5 update that raises revision 103 to level 4 while
-   the preview is up (`scripts/smoke.sh:194-195`). `run` also applies the new
+   (`scripts/smoke.sh:75`, `:79`), and also the K5 update that raises revision 103 to level 4 while
+   the preview is up (`scripts/smoke.sh:492-493`). `run` also applies the new
    `test/fixtures/session-manager.sql` fixture to that same smoke D1 before the preview starts, and
    that Wrangler call takes the flag too. Pointed at the default directory, that update would leave
    the smoke's own revision at level 1, so K5 would fail, and it would raise the level of a revision
@@ -301,9 +327,9 @@ the built Worker. They prove different things.
    `run` does not use. If `prepare` has been run on its own and a build fails, run
    `scripts/smoke.sh clean` before a plain build; `prepare` prints that instruction when it writes
    or replaces the throwaway. `run` uses one exit trap that stops and reaps its preview when it was
-    started and calls `clean` (`scripts/smoke.sh:27`); it is installed before `run`'s first fallible
+    started and calls `clean` (`scripts/smoke.sh:70`); it is installed before `run`'s first fallible
     step, the reset of the smoke state, and not after the seed as the script stands
-    (`scripts/smoke.sh:25-27`), and removes the file only when its first line
+   , and removes the file only when its first line
    is the marker; a later `prepare` can replace a marked leftover after an interruption. The file is
     git-ignored (`.gitignore:7`). The marked file and `.wrangler/smoke` belong to a checkout, not to
     an invocation: the marker names smoke data, not the invocation that owns it, so a second
@@ -312,7 +338,7 @@ the built Worker. They prove different things.
     a time; two at once use two checkouts and two ports. `run` takes its port from
     `STRATA_SMOKE_PORT` (default 4321, `scripts/smoke.sh:8`), refuses to start its preview while
     that port already answers, and probes only that port, so a readiness check cannot reach another
-    checkout's Worker (`scripts/smoke.sh:25-30`). The port alone does not prove who answers: a
+    checkout's Worker. The port alone does not prove who answers: a
     process that takes it between that refusal and the preview's own bind, another checkout's
     preview included, would answer the readiness request, and would accept the fixed-session checks
     below as well. So `run` proves the responder's identity before any check runs: before the
