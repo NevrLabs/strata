@@ -115,7 +115,10 @@ describe('POST /_strata/admin/projects (K8, K15, A3)', () => {
       'D1_ERROR: strata: a new project cannot take a path that already has pages: SQLITE_CONSTRAINT',
     );
     try {
-      const { response } = await post([{ slug: 'root' }, { slug: 'notes' }], TOKEN);
+      // As the store is always called: the current list plus the new slug, so
+      // nothing is being deleted and the batch is the only statement left.
+      const current = (await listProjects()).map((project) => ({ slug: project.slug }));
+      const { response } = await post([...current, { slug: 'notes' }], TOKEN);
       expect(response.status).toBe(409);
       const body = (await response.json()) as { error: string; counts: Record<string, number>; slugs: string[] };
       expect(body.error).toMatch(/"notes" would capture pages of another project/);
