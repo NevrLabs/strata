@@ -82,14 +82,16 @@ describe('POST /_strata/admin/projects (K8, K15, A3)', () => {
   });
 
   it('answers 400 for a body over 100 rows or over 64 KB and changes nothing', async () => {
-    const before = (await listProjects()).map((project) => project.slug);
+    const current = await listProjects();
+    const before = current.map((project) => project.slug);
+    const kept = current.map((project) => ({ slug: project.slug }));
 
-    const tooMany = [{ slug: 'root' }, ...Array.from({ length: 100 }, (_, index) => ({ slug: `cap-${index}` }))];
+    const tooMany = [...kept, ...Array.from({ length: 100 }, (_, index) => ({ slug: `cap-${index}` }))];
     const rows = await post(tooMany, TOKEN);
     expect(rows.response.status).toBe(400);
     expect((await listProjects()).map((project) => project.slug)).toEqual(before);
 
-    const huge = [{ slug: 'root', compiler_path: 'x'.repeat(70 * 1024) }];
+    const huge = [...kept, { slug: 'root', compiler_path: 'x'.repeat(70 * 1024) }];
     const big = await post(huge, TOKEN);
     expect(big.response.status).toBe(400);
     expect((await listProjects()).map((project) => project.slug)).toEqual(before);

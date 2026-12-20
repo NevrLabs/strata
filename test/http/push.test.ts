@@ -484,7 +484,7 @@ describe('push sync (P7)', () => {
   });
 
   it('still finishes a listing that repeats files the source refused, as long as it names the pages', async () => {
-    const created = (await (await createRaw({ name: 'glob-owner', glob: 'docs/**' })).json()) as { token: string };
+    const created = (await (await createRaw({ name: 'glob-owner', glob: 'docs/**', path_prefix: 'docs/' })).json()) as { token: string };
     const { response } = await pushFiles(created.token, [
       { path: 'docs/g.md', body: 'g body' },
       { path: 'other/h.md', body: 'h body' },
