@@ -43,6 +43,16 @@ export function minimalEnvironment(tool: string): Record<string, string> {
   return env;
 }
 
+/** F8: a child error tail never carries an environment value. */
+export function scrub(text: string): string {
+  let out = text;
+  for (const value of Object.values(process.env)) {
+    if (typeof value !== 'string' || value.length < 4) continue;
+    if (out.includes(value)) out = out.split(value).join('[redacted]');
+  }
+  return out;
+}
+
 const readPipe = async (stream: ReadableStream<Uint8Array> | null): Promise<string> =>
   stream === null ? '' : new Response(stream).text();
 

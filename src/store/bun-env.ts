@@ -22,17 +22,18 @@ import { createFileStore, type BunFileStore } from './bun-files';
 import { migrate } from './bun-migrate';
 
 /**
- * The package's migrations: package-relative first (source package root, or
- * the installed package under the bundle's site), then the site's
- * `node_modules`, and the cwd's own `migrations/` only on absence. A lookup
- * error other than ENOENT is rethrown; a directory that exists but is not a
- * real directory is refused.
+ * The package's migrations: the installed package first (N6: the site's
+ * `node_modules/@nevrlabs/strata/migrations`, both spellings), then the
+ * package-relative `../../migrations` (source package root, or the bundled
+ * entry's site), and the site's own cwd `migrations/` only on absence. A
+ * lookup error other than ENOENT is rethrown; a directory that exists but is
+ * not a real directory is refused.
  */
 export function defaultMigrations(): string {
   const candidates = [
-    fileURLToPath(new URL('../../migrations', import.meta.url)),
-    fileURLToPath(new URL('../../node_modules/@nevrlabs/strata/migrations', import.meta.url)),
     join(process.cwd(), 'node_modules', '@nevrlabs', 'strata', 'migrations'),
+    fileURLToPath(new URL('../../node_modules/@nevrlabs/strata/migrations', import.meta.url)),
+    fileURLToPath(new URL('../../migrations', import.meta.url)),
     join(process.cwd(), 'migrations'),
   ];
   for (const candidate of candidates) {

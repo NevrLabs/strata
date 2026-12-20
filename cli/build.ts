@@ -10,8 +10,10 @@ import { join } from 'node:path';
 
 import { BUILD_ID_RE, receipt, verify, witness, type Mode, type Receipt } from './artifact';
 import { deployDocker, type DockerDeployResult } from './deploy-docker';
-import { addCleanup, runCleanup, runCommand, tmpBase } from './proc';
+import { addCleanup, runCleanup, runCommand, scrub, tmpBase } from './proc';
 import { archiveSource, checkSource } from './source';
+
+export { scrub };
 
 export type Logger = (line: string) => void;
 
@@ -124,16 +126,6 @@ export function adapterFor(row: PreparedRow): string {
 
 const lastLine = (text: string): string => text.trim().split('\n').filter(Boolean).pop() ?? '';
 
-/** F8: a child error tail never carries an environment value. */
-export function scrub(text: string): string {
-  let out = text;
-  for (const value of Object.values(process.env)) {
-    if (typeof value !== 'string' || value.length < 4) continue;
-    if (out.includes(value)) out = out.split(value).join('[redacted]');
-  }
-  return out;
-}
-
 export async function installStep(scratch: string, adapter: string, log: Logger = defaultLog): Promise<void> {
   const result = await runCommand(['bun', 'install', '--frozen-lockfile', '--ignore-scripts', '--no-env-file'], {
     cwd: scratch,
@@ -146,6 +138,9 @@ export async function installStep(scratch: string, adapter: string, log: Logger 
 }
 
 export async function buildStep(scratch: string, adapter: string, log: Logger = defaultLog): Promise<void> {
+  // N5: a pre-existing account (from the source tree or an earlier step) must
+  // never supply the allowlist for this build's verification.
+  rmSync(join(scratch, '.strata-build'), { recursive: true, force: true });
   const buildResult = await runCommand(
     ['bun', 'run', '--no-env-file', './node_modules/astro/bin/astro.mjs', 'build'],
     {

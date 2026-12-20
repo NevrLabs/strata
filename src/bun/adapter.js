@@ -1,5 +1,5 @@
 // @ts-check
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -115,16 +115,25 @@ export default function bunAdapter() {
         if (outDir === null) return;
         const outHref = outDir.href.endsWith('/') ? outDir.href : `${outDir.href}/`;
         const accountUrl = new URL('../.strata-build/account.json', outHref);
+        const existsAt = (/** @type {string} */ rel) => existsSync(fileURLToPath(new URL(rel, outHref)));
         const account = new Set();
-        // The client assets the build listed for `client/`.
-        for (const asset of manifestAssets) account.add(`client/${relativeAsset(asset)}`);
+        // The client assets the build listed for `client/` — only where the
+        // build actually wrote the file.
+        for (const asset of manifestAssets) {
+          const rel = `client/${relativeAsset(asset)}`;
+          if (existsAt(rel)) account.add(rel);
+        }
         for (const [fileName, kind] of ssrFiles) {
-          // The SSR bundle's own emitted filenames live under `server/`. An
-          // SSR-emitted asset (Astro may move it to `client/` or leave it in
-          // `server/`) is accounted wherever the build wrote it; the worker
-          // hashes client assets into `_astro`, so this can be either side.
-          account.add(`server/${fileName}`);
-          if (kind === 'asset') account.add(`client/${fileName}`);
+          // Chunks stay as they are; for an asset, record only the side(s) where
+          // the build wrote it. Astro 7.5 leaves some SSR assets in `server/`
+          // while listing them as client assets.
+          if (kind !== 'asset') {
+            account.add(`server/${fileName}`);
+            continue;
+          }
+          for (const side of ['server', 'client']) {
+            if (existsAt(`${side}/${fileName}`)) account.add(`${side}/${fileName}`);
+          }
         }
         void dir;
         const sorted = [...account].sort();

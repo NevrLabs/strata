@@ -27,7 +27,7 @@ import { Server, createConnection } from 'node:net';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { addCleanup, runCommand, tmpBase } from './proc';
+import { addCleanup, runCleanup, runCommand, scrub, tmpBase } from './proc';
 
 export const DOCKER_LABEL = 'io.nevrlabs.strata.build';
 export const DOCKER_READBACK_MS = 60_000;
@@ -76,7 +76,7 @@ const CONTEXT_DB = /\.sqlite|\.db$/;
 const CONTEXT_ENV = /^(?:\.env|\.dev\.vars)/;
 const CONTEXT_CONFIG = /^\.npmrc$/;
 
-/** Validate the final context: no database or config files, every link stays inside it. */
+/** Validate the final context: no database or config files under `dist/` or in the root `package.json`, every link stays inside it. */
 export function validateContext(context: string): void {
   const base = realpathSync(context);
   const visit = (dir: string): void => {
@@ -84,9 +84,13 @@ export function validateContext(context: string): void {
       const abs = join(dir, name);
       const rel = relative(context, abs).split(sep).join('/');
       const info = lstatSync(abs);
-      if (CONTEXT_ENV.test(name)) throw new Error(`refusing an environment file in the image context: ${rel}`);
-      if (CONTEXT_CONFIG.test(name)) throw new Error(`refusing a package config in the image context: ${rel}`);
-      if (CONTEXT_DB.test(name)) throw new Error(`refusing a database file in the image context: ${rel}`);
+      // N8: the name rules stop at the boundary — the site's own dist/ and
+      // manifest. A dependency's `.env.example` or `*.db` fixture is its own.
+      if (rel.startsWith('dist/') || rel === 'package.json') {
+        if (CONTEXT_ENV.test(name)) throw new Error(`refusing an environment file in the image context: ${rel}`);
+        if (CONTEXT_CONFIG.test(name)) throw new Error(`refusing a package config in the image context: ${rel}`);
+        if (CONTEXT_DB.test(name)) throw new Error(`refusing a database file in the image context: ${rel}`);
+      }
       if (info.isSymbolicLink()) {
         const target = resolve(dirname(abs), readlinkSync(abs));
         let real: string;
@@ -155,7 +159,7 @@ export async function composeContext(scratch: string, buildId: string, adapter: 
     },
   });
   if (installed.code !== 0) {
-    throw new Error(`image install failed (rc=${installed.code}): ${lastLine(installed.stderr) || lastLine(installed.stdout)}`);
+    throw new Error(`image install failed (rc=${installed.code}): ${scrub(lastLine(installed.stderr) || lastLine(installed.stdout))}`);
   }
   log('image deps: ok (fresh frozen install apart from the build)');
   const nodeModules = join(imageDir, 'node_modules');
@@ -220,42 +224,12 @@ export async function deployDocker(input: DockerDeployInput): Promise<DockerDepl
     }
   }
 
-  const owned: Array<{ run: () => Promise<void> | void; release: () => void }> = [];
-  const hold = (run: () => Promise<void> | void): { run: () => Promise<void> | void; release: () => void } => {
-    let releaseGlobal: () => void = () => {};
-    const item: { run: () => Promise<void> | void; release: () => void } = {
-      run,
-      release: () => {
-        releaseGlobal();
-        const index = owned.indexOf(item);
-        if (index >= 0) owned.splice(index, 1);
-      },
-    };
-    releaseGlobal = addCleanup(async () => {
-      item.release();
-      await run();
-    });
-    owned.push(item);
-    return item;
-  };
-  const drainOwned = async (): Promise<string[]> => {
-    const errors: string[] = [];
-    while (owned.length > 0) {
-      const item = owned.pop() as { run: () => Promise<void> | void; release: () => void };
-      item.release();
-      try {
-        await item.run();
-      } catch (error) {
-        errors.push(error instanceof Error ? error.message : String(error));
-      }
-    }
-    return errors;
-  };
-
+  let failed = false;
   let primary: unknown = null;
+  let result: DockerDeployResult | null = null;
   try {
     const context = await composeContext(scratch, input.buildId, input.adapter, log);
-    const contextOwned = hold(() => rmSync(context, { recursive: true, force: true }));
+    addCleanup(() => rmSync(context, { recursive: true, force: true }));
 
     const iidPath = join(scratch, 'image.id');
     const built = await runCommand([
@@ -272,7 +246,7 @@ export async function deployDocker(input: DockerDeployInput): Promise<DockerDepl
       context,
     ]);
     if (built.code !== 0) {
-      throw new Error(`docker build failed (rc=${built.code}): ${lastLine(built.stderr) || lastLine(built.stdout)}`);
+      throw new Error(`docker build failed (rc=${built.code}): ${scrub(lastLine(built.stderr) || lastLine(built.stdout))}`);
     }
     const iidInfo = lstatSync(iidPath);
     if (iidInfo.isSymbolicLink() || !iidInfo.isFile()) throw new Error('docker build wrote no image id file');
@@ -282,21 +256,21 @@ export async function deployDocker(input: DockerDeployInput): Promise<DockerDepl
     }
     unlinkSync(iidPath);
     rmSync(context, { recursive: true, force: true });
-    contextOwned.release();
     log(`image id: ${imageId}`);
 
     const dataDir = mkdtempSync(join(tmpBase(), 'strata-docker-data.'));
     chmodSync(dataDir, 0o700);
-    const dataOwned = hold(() => rmSync(dataDir, { recursive: true, force: true }));
+    addCleanup(() => rmSync(dataDir, { recursive: true, force: true }));
 
     const name = `strata-${input.buildId}-${randomBytes(4).toString('hex')}`;
     let containerRef = name;
-    const containerOwned = hold(async () => {
+    // Idempotent: the explicit removal below may already have removed it.
+    addCleanup(async () => {
       const removed = await runCommand(['docker', 'rm', '-f', containerRef]);
       if (removed.code !== 0) {
         const detail = (removed.stderr || removed.stdout).trim();
         if (!/No such container/i.test(detail)) {
-          throw new Error(`could not remove container ${containerRef} (rc=${removed.code}): ${detail}`);
+          throw new Error(`could not remove container ${containerRef} (rc=${removed.code}): ${scrub(detail)}`);
         }
       }
     });
@@ -326,7 +300,7 @@ export async function deployDocker(input: DockerDeployInput): Promise<DockerDepl
     log('pull policy: never');
     const started = await runCommand(runArgs);
     if (started.code !== 0) {
-      throw new Error(`docker run failed (rc=${started.code}): ${lastLine(started.stderr) || lastLine(started.stdout)}`);
+      throw new Error(`docker run failed (rc=${started.code}): ${scrub(lastLine(started.stderr) || lastLine(started.stdout))}`);
     }
     const containerId = started.stdout.trim();
     if (!/^[0-9a-f]{12,64}$/.test(containerId)) {
@@ -366,8 +340,11 @@ export async function deployDocker(input: DockerDeployInput): Promise<DockerDepl
       );
     }
 
-    const rootResponse = await fetch(`${base}/`, { signal: AbortSignal.timeout(5000) });
+    const rootResponse = await fetch(`${base}/`, { signal: AbortSignal.timeout(5000), redirect: 'manual' });
     await rootResponse.arrayBuffer();
+    if (rootResponse.status >= 300 && rootResponse.status < 400) {
+      throw new Error(`read-back: GET / answered ${rootResponse.status} (redirects are refused)`);
+    }
     if (rootResponse.status < 200 || rootResponse.status >= 400) {
       throw new Error(`read-back: GET / answered ${rootResponse.status}`);
     }
@@ -378,9 +355,8 @@ export async function deployDocker(input: DockerDeployInput): Promise<DockerDepl
     }
     const removed = await runCommand(['docker', 'rm', '-f', containerRef]);
     if (removed.code !== 0) {
-      throw new Error(`docker rm failed (rc=${removed.code}): ${lastLine(removed.stderr) || lastLine(removed.stdout)}`);
+      throw new Error(`docker rm failed (rc=${removed.code}): ${scrub(lastLine(removed.stderr) || lastLine(removed.stdout))}`);
     }
-    containerOwned.release();
 
     let closed = false;
     const closeDeadline = Date.now() + 10_000;
@@ -393,15 +369,28 @@ export async function deployDocker(input: DockerDeployInput): Promise<DockerDepl
     }
     if (!closed) throw new Error(`the published port ${port} is still open after the container stopped`);
 
-    dataOwned.release();
-    return { image: { id: imageId, status: 'staged locally' }, witness: input.buildId };
+    result = { image: { id: imageId, status: 'staged locally' }, witness: input.buildId };
   } catch (error) {
+    failed = true;
     primary = error;
   }
-  const cleanupErrors = await drainOwned();
-  const primaryMessage = primary instanceof Error ? primary.message : String(primary);
-  if (cleanupErrors.length > 0) {
-    throw new Error(`${primaryMessage}; cleanup failed: ${cleanupErrors.join('; ')}`);
+  // One cleanup path for every exit: the context, the data directory and the
+  // owned container are all registered with `addCleanup` (N1) and removed here
+  // on success and failure alike; errors are surfaced, never swallowed.
+  let cleanupError: unknown = null;
+  try {
+    await runCleanup();
+  } catch (error) {
+    cleanupError = error;
   }
-  throw primary instanceof Error ? primary : new Error(primaryMessage);
+  if (failed) {
+    const message = primary instanceof Error ? primary.message : String(primary);
+    if (cleanupError !== null) {
+      const cleanupMessage = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+      throw new Error(`${message}; cleanup failed: ${cleanupMessage}`);
+    }
+    throw primary instanceof Error ? primary : new Error(message);
+  }
+  if (cleanupError !== null) throw cleanupError;
+  return result as DockerDeployResult;
 }
