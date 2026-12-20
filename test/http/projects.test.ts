@@ -1,5 +1,4 @@
-import { env } from 'cloudflare:workers';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { POST as importPost } from '../../src/plugin/routes/import';
 import { POST as projectsPost } from '../../src/plugin/routes/projects';
@@ -7,7 +6,7 @@ import { listAudit } from '../../src/store/audit';
 import { importPages } from '../../src/store/import';
 import { listProjects } from '../../src/store/projects';
 import { anonymousReader } from '../../src/store/types';
-import { exec } from '../archive';
+import { exec, failNextBatchAfter } from '../archive';
 import { operator } from '../store/fixtures';
 import { fakeContext } from './context';
 
@@ -107,15 +106,14 @@ describe('POST /_strata/admin/projects (K8, K15, A3)', () => {
     // The store checks, then batches. A page that lands under the new slug in
     // between is refused by the database (0011's projects_no_capture_insert);
     // the store answers as its check would, with the counts.
-    const raced = vi
-      .spyOn(env.DB, 'batch')
-      .mockImplementationOnce(async () => {
-        await exec(
+    const restore = failNextBatchAfter(
+      () =>
+        exec(
           `INSERT INTO pages (project_id, path, title, status, source) VALUES (?, '/notes/x', 'Note', 'draft', 'web')`,
           root.id,
-        );
-        throw new Error('D1_ERROR: strata: a new project cannot take a path that already has pages: SQLITE_CONSTRAINT');
-      });
+        ),
+      'D1_ERROR: strata: a new project cannot take a path that already has pages: SQLITE_CONSTRAINT',
+    );
     try {
       const { response } = await post([{ slug: 'root' }, { slug: 'notes' }], TOKEN);
       expect(response.status).toBe(409);
@@ -125,7 +123,7 @@ describe('POST /_strata/admin/projects (K8, K15, A3)', () => {
       expect(body.slugs).toEqual(['notes']);
       expect((await listProjects()).map((project) => project.slug)).not.toContain('notes');
     } finally {
-      raced.mockRestore();
+      restore();
     }
   });
 });

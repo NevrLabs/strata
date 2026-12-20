@@ -79,6 +79,24 @@ export async function restoreMaintenance(): Promise<void> {
 }
 
 /**
+ * For a store that checks, then batches: the next batch first runs `land` — the
+ * write that races the check — and then fails with `message`, as the database
+ * refuses it. Returns the restore function; call it in a `finally`.
+ */
+export function failNextBatchAfter(land: () => Promise<void>, message: string): () => void {
+  const db = env.DB as { batch: (...args: unknown[]) => Promise<unknown> };
+  const original = db.batch.bind(db);
+  db.batch = async (...args: unknown[]) => {
+    db.batch = original;
+    await land();
+    throw new Error(message);
+  };
+  return () => {
+    db.batch = original;
+  };
+}
+
+/**
  * K12: make every audit INSERT abort, so a test can prove a read is refused
  * when its audit row cannot be written (`auditTopRead` awaits inline).
  */

@@ -57,12 +57,6 @@ describe('the namespace invariant (N1, L10, K14)', () => {
     const capture = await rejection(exec(`INSERT INTO projects (slug, source_kind) VALUES ('notes', 'wysiwyg')`));
     expect(capture.message).toMatch(/cannot take a path/);
 
-    // … nor may a project be renamed onto those pages. An owning project would
-    // be refused by the next clause too, so this one uses an empty project.
-    await exec(`INSERT INTO projects (slug, source_kind) VALUES ('spare', 'wysiwyg')`);
-    const onto = await rejection(exec(`UPDATE projects SET slug = 'notes' WHERE slug = 'spare'`));
-    expect(onto.message).toMatch(/cannot be renamed onto pages/);
-
     // … nor away from the pages it owns: they sit under its slug (no page sits
     // under /elsewhere, so only this clause can refuse it).
     const away = await rejection(exec(`UPDATE projects SET slug = 'elsewhere' WHERE id = ?`, inv));
@@ -76,6 +70,13 @@ describe('the namespace invariant (N1, L10, K14)', () => {
     ]);
     expect(stored.map((project) => project.slug)).toEqual(['root', 'inv']);
     expect(stored.find((project) => project.slug === 'inv')).toMatchObject({ source_kind: 'github_pull', registry_version: 1 });
+
+    // … nor may a project be renamed onto pages another project owns. An owning
+    // project would be refused by the clause above too, so this uses an empty
+    // one — created after the store call, which deletes what it is not given.
+    await exec(`INSERT INTO projects (slug, source_kind) VALUES ('spare', 'wysiwyg')`);
+    const onto = await rejection(exec(`UPDATE projects SET slug = 'notes' WHERE slug = 'spare'`));
+    expect(onto.message).toMatch(/cannot be renamed onto pages/);
 
     // A project that owns nothing may be renamed.
     await exec(`UPDATE projects SET slug = 'spare2' WHERE slug = 'spare'`);
