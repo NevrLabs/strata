@@ -262,14 +262,14 @@ export async function revokeSecret(operator: Operator, id: number): Promise<void
     .prepare(
       `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json)
        SELECT ?, ?, 'secret_rotate', 'ok', ?
-       WHERE EXISTS (SELECT 1 FROM secrets WHERE id = ? AND id = ?)`,
+       WHERE EXISTS (SELECT 1 FROM secrets WHERE id = ? AND ciphertext = ?)`,
     )
     .bind(
       operator.sub,
       current.site_id,
       JSON.stringify({ kind: current.kind, name: current.name, action: 'revoke' }),
       id,
-      id,
+      marker,
     );
   const results = await db.batch([revoke, clear, audit]);
   if (results[0].meta.changes !== 1) throw new RegistryError(404, `secret ${id} not found`);
