@@ -126,7 +126,8 @@ describe('src/store/registry signatures (L14)', () => {
         if (!/\bregistryDb\s*\(/.test(fn.body)) continue;
         checked += 1;
         const param = firstParam(fn.params);
-        if (param.name !== 'operator' || param.type !== 'Operator') {
+        // `_operator` is the repo's unused-parameter spelling (eslint argsIgnorePattern '^_').
+        if ((param.name !== 'operator' && param.name !== '_operator') || param.type !== 'Operator') {
           violations.push(`${file}: ${fn.name} takes (${param.name}: ${param.type || 'untyped'})`);
         }
       }
