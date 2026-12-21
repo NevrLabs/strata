@@ -137,8 +137,9 @@ export async function rotateSecret(operator: Operator, id: number, plaintext: st
   const current = await activeSecret(id);
   const ciphertext = await sealSecret(operator, plaintext);
   const at = nowIso();
+  // MUTATION PROBE (not for merge): the revoke no longer guards on the pre-read.
   const revoke = db
-    .prepare(`UPDATE secrets SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`)
+    .prepare(`UPDATE secrets SET revoked_at = ? WHERE id = ?`)
     .bind(at, id);
   const insert = db
     .prepare(
