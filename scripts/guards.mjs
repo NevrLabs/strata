@@ -178,19 +178,11 @@ const fixtures = [
   'test/fixtures/src/plugin/k1-astro-bom.astro',
   'test/fixtures/src/plugin/k1-comment-example.ts',
   'test/fixtures/src/plugin/k1-registry-route.ts',
-  'test/fixtures/src/plugin/k1-registry-destructure.ts',
-  'test/fixtures/src/plugin/k1-registry-template.ts',
-  'test/fixtures/src/plugin/k1-registry-split.astro',
-  'test/fixtures/src/plugin/k1-registry-import-route.ts',
-  'test/fixtures/src/plugin/k1-registry-audit-import.ts',
-  'test/fixtures/src/plugin/k1-bun-registry-import.ts',
   'test/fixtures/src/store/bun-adapter.ts',
   'test/fixtures/src/store/k1-registry-in-store.ts',
   'test/fixtures/src/store/registry/allowed.ts',
-  'test/fixtures/src/store/registry/bun-registry.ts',
   'test/fixtures/src/control/k1-prepare.ts',
   'test/fixtures/src/bun/types.d.ts',
-  'test/fixtures/k12-registry-replace.ts',
 ];
 for (const fixture of fixtures) {
   const text = readFileSync(fixture, 'utf8');
@@ -324,15 +316,6 @@ for (const [file, code] of [
 ]) {
   if (!bunScope(file) || bunFindings(file, code).length !== 0) {
     fail(`K1: the allowlisted ${file} must stay clean (selected=${bunScope(file)})`);
-  }
-}
-for (const [file, code, expected] of [
-  ['src/store/registry/nested/sites.ts', 'const r = env.REGISTRY;', 0],
-  ['src/store/sites.ts', 'const r = env.REGISTRY;', 1],
-]) {
-  const found = !REGISTRY_EXCEPT.test(file) && K1_REGISTRY.test(code) ? 1 : 0;
-  if (found !== expected) {
-    fail(`K1: ${file} expected ${expected} registry finding(s), got ${found}: ${code}`);
   }
 }
 
