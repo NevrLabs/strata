@@ -39,10 +39,13 @@ const K1 = /env\s*(\.\s*DB\b|\[\s*['"]DB['"]\s*\])|(\.\s*|\[\s*['"])(prepare|bat
 
 /** K1 (design v0.8 L14, R1): the registry's binding belongs in `src/store/registry/`.
  * Matched over comment-blanked whole text (`registryFindings`), so a destructuring
- * may run over several lines; a quoted key (`{ 'REGISTRY': db }`) is a word too,
- * and G3 covers the assignment form `({ REGISTRY: db } = env)`. */
+ * may run over several lines and may carry a nested pattern; a quoted key
+ * (`{ 'REGISTRY': db }`) is a word too, and G3 covers the assignment form
+ * `({ REGISTRY: db } = env)`. The match is reported on the line of the key, not
+ * of its opening brace: without a `const` anchor a match may start at an earlier
+ * brace (a function body's), and the key's line is the one a reader must change. */
 const K1_REGISTRY =
-  /env\s*(?:\.\s*REGISTRY\b|\[\s*['"`]REGISTRY['"`]\s*\])|\{[^{}]*\bREGISTRY\b[^{}]*\}\s*\)?\s*=\s*env\b/;
+  /env\s*(?:\.\s*REGISTRY\b|\[\s*['"`]REGISTRY['"`]\s*\])|\{(?:[^{}]|\{[^{}]*\})*\bREGISTRY\b(?:[^{}]|\{[^{}]*\})*\}\s*\)?\s*=\s*env\b/;
 
 /** K1's Workers exceptions (design §7): the store, and the pre-Reader session lookup. */
 const EXCEPT = /^src\/(store\/|auth\/sessions\.ts$)/;
@@ -146,7 +149,8 @@ function registryFindings(source, text) {
   const lineOf = (offset) => text.slice(0, offset).split('\n').length;
   const lines = new Set();
   for (const match of scanned.matchAll(new RegExp(K1_REGISTRY.source, 'g'))) {
-    lines.add(lineOf(match.index));
+    // The key's line, not the match's first brace (see K1_REGISTRY).
+    lines.add(lineOf(match.index + match[0].search(/\bREGISTRY\b/)));
   }
   return [...lines].sort((left, right) => left - right);
 }
