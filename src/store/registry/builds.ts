@@ -122,14 +122,20 @@ export async function markBuildRunning(operator: Operator, id: number): Promise<
   const db = registryDb();
   // K12: the audit row is the same batch and the same guard as the move, so a
   // refused move writes no `build_run` row and a refused audit rolls it back.
-  // MUTATION PROBE (not for merge): the audit row is left out of the batch.
+  const audit = db
+    .prepare(
+      `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json)
+       SELECT ?, b.site_id, 'build_run', 'ok', json_object('build_id', b.id, 'trigger', b.trigger)
+       FROM builds b WHERE b.id = ? AND b.state = 'queued'`,
+    )
+    .bind(operator.sub, id);
   const update = db
     .prepare(
       `UPDATE builds SET state = 'running', started_at = datetime('now') WHERE id = ? AND state = 'queued'`,
     )
     .bind(id);
-  const results = await db.batch([update]);
-  if (results[0].meta.changes !== 1) {
+  const results = await db.batch([audit, update]);
+  if (results[1].meta.changes !== 1) {
     throw new RegistryError(409, `build ${id} cannot move from queued to running`);
   }
 }
