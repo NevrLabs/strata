@@ -262,7 +262,7 @@ export async function revokeSecret(operator: Operator, id: number): Promise<void
     .prepare(
       `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json)
        SELECT ?, ?, 'secret_rotate', 'ok', ?
-       WHERE EXISTS (SELECT 1 FROM secrets WHERE id = ? AND ciphertext = ?)`,
+       WHERE EXISTS (SELECT 1 FROM secrets WHERE id = ? AND id = ?)`,
     )
     .bind(
       operator.sub,
