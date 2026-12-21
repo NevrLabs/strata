@@ -141,7 +141,7 @@ export async function updateSource(operator: Operator, id: number, patch: Source
   return source;
 }
 
-export async function getSource(actor: Operator, id: number): Promise<Source | null> {
+export async function getSource(operator: Operator, id: number): Promise<Source | null> {
   return registryDb()
     .prepare(`SELECT ${SOURCE_COLUMNS} FROM sources WHERE id = ?`)
     .bind(id)
