@@ -22,7 +22,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { openBunDb, type BunPreparedStatement } from '../../src/store/bun-db';
-import { closeBunEnv, defaultMigrations, env, initBunEnv, openBunRegistry } from '../../src/store/bun-env';
+import { closeBunEnv, defaultMigrations, env, initBunEnv } from '../../src/store/bun-env';
+import { openBunRegistry } from '../../src/store/registry/bun-registry';
 import { loadWitness } from '../../src/bun/witness';
 
 const temp = (): string => mkdtempSync(join(tmpdir(), 'strata-b2-env-'));

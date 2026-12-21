@@ -50,7 +50,31 @@ CREATE TABLE projects (
 
 CREATE INDEX projects_site ON projects (site_id);
 
--- §4.1 sources: one per project in v0.8; mirrors what the dashboard shows.
+-- L10 (F5): a site's non-root project prefixes are unique and non-overlapping;
+-- the site store's substr rule (migrations/0011_projects.sql) in both directions.
+CREATE TRIGGER registry_projects_no_overlap_insert BEFORE INSERT ON projects
+WHEN NEW.slug <> '' AND EXISTS (
+  SELECT 1 FROM projects p
+  WHERE p.site_id = NEW.site_id AND p.id <> NEW.id AND p.slug <> ''
+    AND (substr(NEW.slug, 1, length(p.slug) + 1) = p.slug || '/'
+      OR substr(p.slug, 1, length(NEW.slug) + 1) = NEW.slug || '/')
+)
+BEGIN
+  SELECT RAISE(ABORT, 'registry: project prefixes must not overlap');
+END;
+
+CREATE TRIGGER registry_projects_no_overlap_update BEFORE UPDATE OF slug, site_id ON projects
+WHEN NEW.slug <> '' AND EXISTS (
+  SELECT 1 FROM projects p
+  WHERE p.site_id = NEW.site_id AND p.id <> OLD.id AND p.slug <> ''
+    AND (substr(NEW.slug, 1, length(p.slug) + 1) = p.slug || '/'
+      OR substr(p.slug, 1, length(NEW.slug) + 1) = NEW.slug || '/')
+)
+BEGIN
+  SELECT RAISE(ABORT, 'registry: project prefixes must not overlap');
+END;
+
+-- §4.1 sources: one per project in v0.8 (F10); mirrors what the dashboard shows.
 CREATE TABLE sources (
   id INTEGER PRIMARY KEY,
   project_id INTEGER NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
@@ -66,7 +90,7 @@ CREATE TABLE sources (
   last_commit TEXT
 );
 
-CREATE INDEX sources_project ON sources (project_id);
+CREATE UNIQUE INDEX sources_project ON sources (project_id);
 
 -- §4.1 builds: the build state of record (O7). `generation` is static builds
 -- only (NULL for a server build, §2.2); `log_tail` is bounded and redacted.
@@ -149,6 +173,16 @@ CREATE TABLE secrets (
 CREATE INDEX secrets_site ON secrets (site_id);
 CREATE INDEX secrets_project ON secrets (project_id);
 
+-- F1 (review 1 b, §3.2/K22, §3.3): one live credential per site for the three
+-- site-wide kinds, and one live pull credential per source; revoked rows are
+-- kept and do not count.
+CREATE UNIQUE INDEX secrets_one_per_site ON secrets (site_id, kind)
+  WHERE site_id IS NOT NULL
+    AND kind IN ('site_operator', 'oidc_client', 'github_write')
+    AND revoked_at IS NULL;
+CREATE UNIQUE INDEX secrets_one_pull_per_project ON secrets (project_id, kind)
+  WHERE kind = 'github_pull' AND revoked_at IS NULL;
+
 -- §4.1 operators: control-plane permissions (L5). Seeding is R2's.
 CREATE TABLE operators (
   sub TEXT PRIMARY KEY,
@@ -182,11 +216,21 @@ CREATE TRIGGER registry_audit_no_delete BEFORE DELETE ON registry_audit BEGIN
   SELECT RAISE(ABORT, 'registry_audit is append-only');
 END;
 
+-- F17: an explicit duplicate id is refused before insert. SQLite's REPLACE
+-- deletes the conflicting row with recursive triggers off, so the database
+-- trigger cannot see that path; the K12 guard is the control that refuses
+-- REPLACE in source.
+CREATE TRIGGER registry_audit_no_replace BEFORE INSERT ON registry_audit
+WHEN EXISTS (SELECT 1 FROM registry_audit WHERE id = NEW.id)
+BEGIN
+  SELECT RAISE(ABORT, 'registry_audit is append-only');
+END;
+
 -- §4.1 maintenance: the retention window's one row (L6). The migration
 -- inserts it and a trigger refuses its deletion; the triggers that read it
 -- are C3's.
 CREATE TABLE maintenance (
-  id INTEGER PRIMARY KEY,
+  id INTEGER PRIMARY KEY CHECK (id = 1),
   purging INTEGER NOT NULL DEFAULT 0
 );
 
@@ -194,4 +238,9 @@ INSERT INTO maintenance (id, purging) VALUES (1, 0);
 
 CREATE TRIGGER maintenance_no_delete BEFORE DELETE ON maintenance BEGIN
   SELECT RAISE(ABORT, 'the maintenance row is permanent');
+END;
+
+-- F17: the row keeps its id; a moved id is refused as well as a second row.
+CREATE TRIGGER maintenance_no_update BEFORE UPDATE OF id ON maintenance BEGIN
+  SELECT RAISE(ABORT, 'the maintenance row id is permanent');
 END;

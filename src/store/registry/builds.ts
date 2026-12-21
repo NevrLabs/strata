@@ -64,8 +64,7 @@ export async function queueBuild(operator: Operator, input: QueueBuildInput): Pr
       input.mode,
       input.receipt_json ?? null,
     );
-  const audit = registryAudit(db, {
-    actor_sub: operator.sub,
+  const audit = registryAudit(db, operator, {
     site_id: input.site_id,
     action: 'build_queued',
     status: 'ok',
@@ -120,14 +119,37 @@ async function move(
 }
 
 export async function markBuildRunning(operator: Operator, id: number): Promise<void> {
-  await move(id, 'queued', 'running', ', started_at = datetime(\'now\')');
+  const db = registryDb();
+  // K12: the audit row is the same batch and the same guard as the move, so a
+  // refused move writes no `build_run` row and a refused audit rolls it back.
+  const audit = db
+    .prepare(
+      `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json)
+       SELECT ?, b.site_id, 'build_run', 'ok', json_object('build_id', b.id, 'trigger', b.trigger)
+       FROM builds b WHERE b.id = ? AND b.state = 'queued'`,
+    )
+    .bind(operator.sub, id);
+  const update = db
+    .prepare(
+      `UPDATE builds SET state = 'running', started_at = datetime('now') WHERE id = ? AND state = 'queued'`,
+    )
+    .bind(id);
+  const results = await db.batch([audit, update]);
+  if (results[1].meta.changes !== 1) {
+    throw new RegistryError(409, `build ${id} cannot move from queued to running`);
+  }
 }
 
 export async function markBuildStaged(operator: Operator, id: number): Promise<void> {
   await move(id, 'running', 'staged');
 }
 
-/** §4.1: only a staged build moves to switching. */
+/**
+ * §4.1: only a staged build moves to switching.
+ * F12 (deferred to ST1): the move to `switching` and its `deploys` row are two
+ * operations until ST1 pairs them atomically and adds transition timestamps
+ * (design:400-409) in its own registry migration.
+ */
 export async function markBuildSwitching(operator: Operator, id: number): Promise<void> {
   await move(id, 'staged', 'switching');
 }

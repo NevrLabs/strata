@@ -26,6 +26,18 @@ export class RegistryError extends Error {
   }
 }
 
+/**
+ * F1/F5/F10: one place a database conflict — a UNIQUE index or the projects
+ * no-overlap trigger — becomes the registry's 409. Any other failure rethrows.
+ */
+const CONFLICT = /UNIQUE constraint failed|project prefixes must not overlap/i;
+export function translateConflict(error: unknown, message: string): never {
+  if (error instanceof Error && CONFLICT.test(error.message)) {
+    throw new RegistryError(409, message);
+  }
+  throw error;
+}
+
 /** K7/K8/K15's enforcement point for R2's routes and tools (L5). */
 export function requirePerm(operator: Operator, perm: RegistryPerm): void {
   if (!operator.perms.includes(perm)) {

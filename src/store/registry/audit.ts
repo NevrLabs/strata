@@ -3,12 +3,13 @@
  * site's `src/store/audit.ts` pattern: a module-private-shaped statement that
  * each write batches with its own change in one transaction. Append-only;
  * schema triggers in migrations/registry/0001_registry.sql refuse UPDATE and
- * DELETE.
+ * DELETE. F14: the builder takes the Operator and derives `actor_sub` itself,
+ * so no caller can pass a subject it was not given.
  */
 import type { RegistryDb } from './db';
+import type { Operator } from './types';
 
 export interface RegistryAuditEntry {
-  actor_sub: string | null;
   site_id?: number | null;
   action: string;
   status: string;
@@ -16,7 +17,11 @@ export interface RegistryAuditEntry {
   trace_id?: string | null;
 }
 
-export function registryAudit(db: RegistryDb, entry: RegistryAuditEntry): D1PreparedStatement {
+export function registryAudit(
+  db: RegistryDb,
+  operator: Operator,
+  entry: RegistryAuditEntry,
+): D1PreparedStatement {
   const detail =
     entry.detail_json === undefined || entry.detail_json === null
       ? null
@@ -29,7 +34,7 @@ export function registryAudit(db: RegistryDb, entry: RegistryAuditEntry): D1Prep
        VALUES (?, ?, ?, ?, ?, ?)`,
     )
     .bind(
-      entry.actor_sub,
+      operator.sub,
       entry.site_id ?? null,
       entry.action,
       entry.status,

@@ -1,7 +1,17 @@
 import tseslint from 'typescript-eslint';
 
 // K1's rules ship with the package (`eslint.k1.mjs`, exported as `./eslint/k1`).
-import { BUN_SQLITE_ALLOWED, BUN_SQLITE_IMPORT, D1_SYNTAX, ENV_IMPORT, REGISTRY_ALLOWED, REGISTRY_SYNTAX } from './eslint.k1.mjs';
+import {
+  BUN_SQLITE_ALLOWED,
+  BUN_SQLITE_IMPORT,
+  D1_SYNTAX,
+  ENV_IMPORT,
+  REGISTRY_ALLOWED,
+  REGISTRY_DB_IMPORT_PATTERNS,
+  REGISTRY_IMPORT_PATTERNS,
+  REGISTRY_OPENER_IMPORT_PATTERNS,
+  REGISTRY_SYNTAX,
+} from './eslint.k1.mjs';
 
 /** Every script extension, so a `.js`/`.mjs`/`.tsx` file cannot step around K1. */
 const EXT = '{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
@@ -13,7 +23,7 @@ const STORE_IMPORTS = { paths: [...ENV_IMPORT.paths, ...BUN_SQLITE_IMPORT.paths]
 const FIXTURE_BUN_ALLOWED = BUN_SQLITE_ALLOWED.map((path) => `test/fixtures/${path}`);
 const FIXTURE_REGISTRY_ALLOWED = REGISTRY_ALLOWED.map((path) => `test/fixtures/${path}`);
 
-/** The store's Workers exceptions, including the registry store's tests (R1). */
+/** The store's Workers exceptions, including the registry store's test helper (R1). */
 const STORE_FILES = [
   'src/store/**',
   'src/auth/sessions.ts',
@@ -21,15 +31,8 @@ const STORE_FILES = [
   'test/archive.ts',
   'test/sync/db.ts',
   'test/store/migration-0011.test.ts',
-  'test/registry/**',
+  'test/registry/helpers.ts',
 ];
-
-/**
- * ESLint 10 merges rule options across matching configs (arrays concatenate), so
- * the store override turns `no-restricted-syntax` off and the next block sets
- * only the registry selectors; with the selector list empty the rule stays off.
- */
-const REGISTRY_RULE = REGISTRY_SYNTAX.length > 0 ? ['error', ...REGISTRY_SYNTAX] : 'off';
 
 export default [
   {
@@ -63,39 +66,65 @@ export default [
     files: [`src/**/*.${EXT}`, `cli/**/*.${EXT}`, `scripts/**/*.${EXT}`, `*.${EXT}`, `test/**/*.${EXT}`],
     rules: {
       'no-restricted-syntax': ['error', ...D1_SYNTAX, ...REGISTRY_SYNTAX],
-      'no-restricted-imports': ['error', STORE_IMPORTS],
+      'no-restricted-imports': ['error', { ...STORE_IMPORTS, patterns: REGISTRY_IMPORT_PATTERNS }],
     },
   },
   {
     // K1's Workers exceptions (design §7): the store, the pre-Reader session
     // lookup, and the test harness that applies migrations to the ephemeral D1.
     // `bun:sqlite` is not a Workers binding: it stays restricted here until the
-    // one Bun allowlist below. `test/registry/**` shares the store's D1-syntax
-    // exception (its tests call the registry binding directly).
+    // one Bun allowlist below. `test/registry/helpers.ts` is the one registry
+    // test file with the store's D1-syntax exception (F6).
     files: STORE_FILES,
     rules: {
       'no-restricted-syntax': 'off',
-      'no-restricted-imports': ['error', BUN_SQLITE_IMPORT],
+      'no-restricted-imports': ['error', { ...BUN_SQLITE_IMPORT, patterns: REGISTRY_IMPORT_PATTERNS }],
     },
   },
   {
     // K1 (design v0.8 L14, R1): the store may read D1 but never `env.REGISTRY`
     // outside `src/store/registry/`; the allowlist block below is last.
     files: STORE_FILES,
-    rules: { 'no-restricted-syntax': REGISTRY_RULE },
+    rules: { 'no-restricted-syntax': ['error', ...REGISTRY_SYNTAX] },
   },
   {
     // Auth routes and the middleware read OIDC vars and secrets from `env`
     // (design §5) and pass it to `src/auth/`; the syntax rules still forbid D1.
     // No other route sees `env`: they get `locals.refreshNow` (a capability) instead.
     files: ['src/auth/routes/**', 'src/plugin/middleware.ts'],
-    rules: { 'no-restricted-imports': ['error', BUN_SQLITE_IMPORT] },
+    rules: { 'no-restricted-imports': ['error', { ...BUN_SQLITE_IMPORT, patterns: REGISTRY_IMPORT_PATTERNS }] },
   },
   {
     // Tests import `env` to stage R2 objects (design §7); raw D1 stays forbidden,
     // and `bun:sqlite` stays restricted.
     files: ['test/**'],
-    rules: { 'no-restricted-imports': ['error', BUN_SQLITE_IMPORT] },
+    rules: { 'no-restricted-imports': ['error', { ...BUN_SQLITE_IMPORT, patterns: REGISTRY_IMPORT_PATTERNS }] },
+  },
+  {
+    // K1 (F14): the registry store and its one test helper import the registry's
+    // database and audit internals; every other module goes through the barrel.
+    files: ['src/store/registry/**', 'test/registry/helpers.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { ...BUN_SQLITE_IMPORT, patterns: REGISTRY_OPENER_IMPORT_PATTERNS },
+      ],
+    },
+  },
+  {
+    // K1 (F14): the control-plane entry (R2, design:1342) opens the Bun registry;
+    // the raw database and audit builders stay restricted.
+    files: ['src/control/**'],
+    rules: {
+      'no-restricted-imports': ['error', { ...STORE_IMPORTS, patterns: REGISTRY_DB_IMPORT_PATTERNS }],
+    },
+  },
+  {
+    // K1 (F14): the Bun tests open the registry; the raw builders stay restricted.
+    files: ['test/bun/**'],
+    rules: {
+      'no-restricted-imports': ['error', { ...BUN_SQLITE_IMPORT, patterns: REGISTRY_DB_IMPORT_PATTERNS }],
+    },
   },
   {
     // Ignored by the normal run, reachable with `--no-ignore` so `scripts/guards.mjs`
@@ -104,15 +133,17 @@ export default [
     rules: {
       // The fixtures prove the import rule as well, so it is back on for them.
       'no-restricted-syntax': ['error', ...D1_SYNTAX, ...REGISTRY_SYNTAX],
-      'no-restricted-imports': ['error', STORE_IMPORTS],
+      'no-restricted-imports': ['error', { ...STORE_IMPORTS, patterns: REGISTRY_IMPORT_PATTERNS }],
     },
   },
   {
-    // The one Bun allowlist (design L14): `src/store/bun-*.ts` and the ambient
-    // declaration, plus their fixture mirrors. Only `bun:sqlite` is allowed;
-    // the Workers `env` import stays restricted.
+    // The one Bun allowlist (design L14): `src/store/bun-*.ts`, the registry
+    // opener and the ambient declaration, plus their fixture mirrors. Only
+    // `bun:sqlite` is allowed; the Workers `env` import stays restricted.
     files: [...BUN_SQLITE_ALLOWED, ...FIXTURE_BUN_ALLOWED],
-    rules: { 'no-restricted-imports': ['error', ENV_IMPORT] },
+    rules: {
+      'no-restricted-imports': ['error', { ...ENV_IMPORT, patterns: REGISTRY_IMPORT_PATTERNS }],
+    },
   },
   {
     // The one registry allowlist (design v0.8 L14, R1): the registry store and

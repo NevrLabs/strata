@@ -5,6 +5,9 @@
  * transaction. `src/store/` is untouched and AGENTS.md's rule holds: this is
  * the store's own database access.
  */
+import { closeSync, lstatSync, openSync } from 'node:fs';
+import type { Stats } from 'node:fs';
+
 import { Database } from 'bun:sqlite';
 
 export interface SqliteStatement {
@@ -83,6 +86,59 @@ export function ensureForeignKeys(sqlite: SqliteDatabase): void {
     if (Number(row?.foreign_keys) !== 1) throw new Error('PRAGMA foreign_keys=ON was not accepted');
   } finally {
     statement.finalize?.();
+  }
+}
+
+const runningUid = (): number => (process.getuid ? process.getuid() : -1);
+const ENOENT = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'ENOENT';
+
+function inspect(path: string): Stats | null {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if (ENOENT(error)) return null;
+    throw error;
+  }
+}
+
+const modeOf = (info: Stats): string => `0${(info.mode & 0o777).toString(8).padStart(3, '0')}`;
+
+/**
+ * F14/#66: a directory must exist, not be a symlink, be ours with no
+ * group/other bits. One implementation for the site's tree and the registry's.
+ */
+export function ensurePrivateDirectory(path: string, label: string): void {
+  const info = inspect(path);
+  if (!info) throw new Error(`bun-env: refusing ${label} ${path}: does not exist`);
+  if (info.isSymbolicLink()) throw new Error(`bun-env: refusing ${label} ${path}: is a symlink`);
+  if (!info.isDirectory()) throw new Error(`bun-env: refusing ${label} ${path}: is not a directory`);
+  if (info.uid !== runningUid()) {
+    throw new Error(`bun-env: refusing ${label} ${path}: is owned by uid ${info.uid}, not ${runningUid()}`);
+  }
+  if ((info.mode & 0o077) !== 0) {
+    throw new Error(`bun-env: refusing ${label} ${path}: has group/other permissions (${modeOf(info)})`);
+  }
+}
+
+/**
+ * F14/#66: the three private-file checks — a real regular file, not a symlink,
+ * ours with no group/other bits — and creation at 0o600 when absent. One
+ * implementation for `initBunEnv` and the registry's Bun opener.
+ */
+export function ensurePrivateDatabaseFile(path: string, label: string): void {
+  const existing = inspect(path);
+  if (!existing) {
+    const fd = openSync(path, 'wx', 0o600);
+    closeSync(fd);
+  }
+  const info = existing ?? lstatSync(path);
+  if (info.isSymbolicLink()) throw new Error(`bun-env: refusing ${label} ${path}: is a symlink`);
+  if (!info.isFile()) throw new Error(`bun-env: refusing ${label} ${path}: is not a regular file`);
+  if (info.uid !== runningUid()) {
+    throw new Error(`bun-env: refusing ${label} ${path}: is owned by uid ${info.uid}, not ${runningUid()}`);
+  }
+  if ((info.mode & 0o077) !== 0) {
+    throw new Error(`bun-env: refusing ${label} ${path}: has group/other permissions (${modeOf(info)})`);
   }
 }
 

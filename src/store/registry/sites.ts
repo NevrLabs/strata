@@ -7,6 +7,7 @@ import { registryAudit } from './audit';
 import { registryDb } from './db';
 import {
   RegistryError,
+  translateConflict,
   type Operator,
   type RestrictedMode,
   type Site,
@@ -17,9 +18,6 @@ import {
 
 const SITE_COLUMNS = `id, slug, name, domain, runtime, target, repo, push_subject, push_audience,
   home, restricted_mode, db_ref, files_ref, oidc_issuer, oidc_client_ref, provisioned_at, created_at`;
-
-const isUnique = (error: unknown): boolean =>
-  error instanceof Error && /UNIQUE constraint failed/i.test(error.message);
 
 export interface CreateSiteInput {
   slug: string;
@@ -82,8 +80,7 @@ export async function createSite(operator: Operator, input: CreateSiteInput): Pr
     const results = await db.batch<Site>([insert, audit]);
     return results[0].results[0];
   } catch (error) {
-    if (isUnique(error)) throw new RegistryError(409, `site slug ${JSON.stringify(input.slug)} already exists`);
-    throw error;
+    return translateConflict(error, `site slug ${JSON.stringify(input.slug)} already exists`);
   }
 }
 
@@ -132,16 +129,19 @@ export async function setSiteSettings(
 ): Promise<Site> {
   const sets: string[] = [];
   const values: unknown[] = [];
+  const changedKeys: string[] = [];
   if (patch.name !== undefined) {
     if (typeof patch.name !== 'string' || patch.name === '') {
       throw new RegistryError(400, 'name must be a non-empty string');
     }
     sets.push('name = ?');
     values.push(patch.name);
+    changedKeys.push('name');
   }
   if (patch.domain !== undefined) {
     sets.push('domain = ?');
     values.push(patch.domain);
+    changedKeys.push('domain');
   }
   if (patch.home !== undefined) {
     if (patch.home !== 'docs' && patch.home !== 'site') {
@@ -149,6 +149,7 @@ export async function setSiteSettings(
     }
     sets.push('home = ?');
     values.push(patch.home);
+    changedKeys.push('home');
   }
   if (patch.restricted_mode !== undefined) {
     if (patch.restricted_mode !== 'hidden' && patch.restricted_mode !== 'teaser') {
@@ -156,19 +157,20 @@ export async function setSiteSettings(
     }
     sets.push('restricted_mode = ?');
     values.push(patch.restricted_mode);
+    changedKeys.push('restricted_mode');
   }
   if (sets.length === 0) throw new RegistryError(400, 'no site settings to change');
   const db = registryDb();
-  if (!(await getSite(operator, id))) throw new RegistryError(404, `site ${id} not found`);
+  const current = await getSite(operator, id);
+  if (!current) throw new RegistryError(404, `site ${id} not found`);
   const update = db
     .prepare(`UPDATE sites SET ${sets.join(', ')} WHERE id = ?`)
     .bind(...values, id);
-  const audit = registryAudit(db, {
-    actor_sub: operator.sub,
+  const audit = registryAudit(db, operator, {
     site_id: id,
     action: 'site_settings_change',
     status: 'ok',
-    detail_json: patch,
+    detail_json: { site_id: id, slug: current.slug, keys: changedKeys },
   });
   await db.batch([update, audit]);
   const site = await getSite(operator, id);

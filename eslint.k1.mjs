@@ -27,15 +27,49 @@ export const BUN_SQLITE_IMPORT = {
   paths: [{ name: 'bun:sqlite', message: 'K1: bun:sqlite access belongs in src/store/bun-*.ts.' }],
 };
 
-/** The one Bun allowlist: the Bun store's adapter files and their ambient declaration. */
-export const BUN_SQLITE_ALLOWED = ['src/store/bun-*.ts', 'src/bun/types.d.ts'];
+/** The one Bun allowlist: the Bun store's adapter files, the registry opener and their ambient declaration. */
+export const BUN_SQLITE_ALLOWED = [
+  'src/store/bun-*.ts',
+  'src/store/registry/bun-registry.ts',
+  'src/bun/types.d.ts',
+];
 
 /** K1 (design v0.8 L14, R1): the registry database's binding belongs in `src/store/registry/`. */
 export const K1_REGISTRY = 'K1: REGISTRY access belongs in src/store/registry.';
 export const REGISTRY_SYNTAX = [
   { selector: "MemberExpression[object.name='env'][property.name='REGISTRY']", message: K1_REGISTRY },
   { selector: "MemberExpression[object.name='env'][property.value='REGISTRY']", message: K1_REGISTRY },
+  {
+    selector: "MemberExpression[object.name='env'][computed=true][property.type='TemplateLiteral']",
+    message: K1_REGISTRY,
+  },
+  {
+    selector:
+      "VariableDeclarator[id.type='ObjectPattern'][init.name='env']:has(Property[key.name='REGISTRY'])",
+    message: K1_REGISTRY,
+  },
 ];
 
 /** The one registry allowlist: the registry store and its fixture mirror. */
 export const REGISTRY_ALLOWED = ['src/store/registry/**'];
+
+/** K1 (F14): the registry's raw database and audit builders stay inside the registry store. */
+export const K1_REGISTRY_DB_IMPORT =
+  'K1: only src/store/registry/ and test/registry/helpers.ts import the registry database or audit internals.';
+/** K1 (F14): the Bun registry opener belongs to the control plane (R2's entry) and its Bun tests. */
+export const K1_REGISTRY_OPENER_IMPORT = 'K1: only src/control/ and test/bun/ import openBunRegistry.';
+export const REGISTRY_DB_IMPORT_PATTERNS = [
+  { group: ['**/src/store/registry/db'], message: K1_REGISTRY_DB_IMPORT },
+  { group: ['**/src/store/registry/audit'], message: K1_REGISTRY_DB_IMPORT },
+];
+export const REGISTRY_OPENER_IMPORT_PATTERNS = [
+  {
+    group: ['**/src/store/registry/bun-registry'],
+    importNames: ['openBunRegistry'],
+    message: K1_REGISTRY_OPENER_IMPORT,
+  },
+];
+export const REGISTRY_IMPORT_PATTERNS = [
+  ...REGISTRY_DB_IMPORT_PATTERNS,
+  ...REGISTRY_OPENER_IMPORT_PATTERNS,
+];
