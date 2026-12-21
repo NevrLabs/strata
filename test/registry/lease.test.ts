@@ -14,8 +14,8 @@ import {
   takeLease,
 } from '../../src/store/registry/deploys';
 import { createSite } from '../../src/store/registry/sites';
-import { RegistryError } from '../../src/store/registry/types';
-import { admin, execute, failure, one } from './helpers';
+import { RegistryError, type Operator } from '../../src/store/registry/types';
+import { admin, execute, failure, one, rows } from './helpers';
 
 interface LeaseSnapshot {
   holder: string;
@@ -32,6 +32,20 @@ async function leaseRow(): Promise<LeaseSnapshot> {
 async function resetLease(): Promise<void> {
   await execute(`DELETE FROM site_lease`);
 }
+
+/**
+ * F3: `finishDeploy` gains the caller's holder (the fence); the cast keeps the
+ * probe compiling against the pre-fix signature, which ignored the holder.
+ */
+type FencedFinish = (
+  operator: Operator,
+  id: number,
+  epoch: number,
+  state: 'active' | 'failed',
+  holder: string,
+  receipt?: string | null,
+) => Promise<void>;
+const finishWithHolder = finishDeploy as unknown as FencedFinish;
 
 describe('site_lease compare-and-set and fencing epoch (K20)', () => {
   it('refuses a second take while the lease is live, then takes it after the TTL with epoch + 1', async () => {
@@ -52,6 +66,7 @@ describe('site_lease compare-and-set and fencing epoch (K20)', () => {
     const taken = await leaseRow();
     expect(taken.holder).toBe('holder-b');
     expect(taken.epoch).toBe(2);
+    expect(second.expires_at).toBe(taken.expires_at);
   });
 
   it('renewLease with a previous epoch is refused and leaves expires_at unchanged', async () => {
@@ -82,21 +97,45 @@ describe('site_lease compare-and-set and fencing epoch (K20)', () => {
     const second = await takeLease(admin, 'holder-b', 900);
     expect(second.epoch).toBe(2);
     expect((await leaseRow()).holder).toBe('holder-b');
+    expect((await leaseRow()).epoch).toBe(second.epoch);
+  });
+
+  it('F2: renewLease refuses a released lease and an expired lease, leaving the row unchanged', async () => {
+    await resetLease();
+    const first = await takeLease(admin, 'holder-a', 900);
+    await releaseLease(admin, 'holder-a', first.epoch);
+    const released = await leaseRow();
+    const releasedRenew = await failure(renewLease(admin, 'holder-a', first.epoch, 900));
+    expect(releasedRenew).toBeInstanceOf(RegistryError);
+    expect((releasedRenew as RegistryError).status).toBe(409);
+    expect(await leaseRow()).toEqual(released);
+
+    await resetLease();
+    const taken = await takeLease(admin, 'holder-b', 900);
+    const past = Math.floor(Date.now() / 1000) - 60;
+    await execute(`UPDATE site_lease SET expires_at = ? WHERE id = 1`, past);
+    const expiredRow = await leaseRow();
+    const expiredRenew = await failure(renewLease(admin, 'holder-b', taken.epoch, 900));
+    expect(expiredRenew).toBeInstanceOf(RegistryError);
+    expect((expiredRenew as RegistryError).status).toBe(409);
+    expect(await leaseRow()).toEqual(expiredRow);
   });
 
   it('finishDeploy with a stale epoch is refused and leaves the row unchanged', async () => {
     await resetLease();
     const site = await createSite(admin, { slug: 'lease-site', name: 'Lease site', runtime: 'bun' });
     const lease = await takeLease(admin, 'holder-a', 900);
-    const deploy = await recordDeploySwitching(admin, {
+    const deployInput = {
       site_id: site.id,
       lease_epoch: lease.epoch,
+      holder: 'holder-a',
       target: 'bun',
-    });
+    };
+    const deploy = await recordDeploySwitching(admin, deployInput);
     expect(deploy.state).toBe('switching');
     expect(deploy.lease_epoch).toBe(lease.epoch);
 
-    const stale = await failure(finishDeploy(admin, deploy.id, lease.epoch + 1, 'active'));
+    const stale = await failure(finishWithHolder(admin, deploy.id, lease.epoch + 1, 'active', 'holder-a'));
     expect(stale).toBeInstanceOf(RegistryError);
     expect((stale as RegistryError).status).toBe(409);
     const unchanged = await one<{ state: string; activated_at: string | null }>(
@@ -105,7 +144,7 @@ describe('site_lease compare-and-set and fencing epoch (K20)', () => {
     );
     expect(unchanged).toEqual({ state: 'switching', activated_at: null });
 
-    await finishDeploy(admin, deploy.id, lease.epoch, 'active', '{"version_id":"v1"}');
+    await finishWithHolder(admin, deploy.id, lease.epoch, 'active', 'holder-a', '{"version_id":"v1"}');
     const finished = await one<{ state: string; activated_at: string | null; receipt_json: string | null }>(
       `SELECT state, activated_at, receipt_json FROM deploys WHERE id = ?`,
       deploy.id,
@@ -115,19 +154,70 @@ describe('site_lease compare-and-set and fencing epoch (K20)', () => {
     expect(finished?.receipt_json).toBe('{"version_id":"v1"}');
   });
 
-  it('records a deploy row switching in one batch, and lists withdrawal rows by site', async () => {
+  it('F3: a stale or released holder cannot record or finish a deploy', async () => {
+    await resetLease();
+    const site = await createSite(admin, { slug: 'lease-fenced', name: 'Fenced site', runtime: 'bun' });
+    const a = await takeLease(admin, 'holder-a', 900);
+    expect(a.epoch).toBe(1);
+    const aInput = { site_id: site.id, lease_epoch: a.epoch, holder: 'holder-a', target: 'bun' };
+    const deploy = await recordDeploySwitching(admin, aInput);
+    expect(deploy.state).toBe('switching');
+
+    // A's lease expires by the clock; B takes epoch 2.
+    await execute(`UPDATE site_lease SET expires_at = ? WHERE id = 1`, Math.floor(Date.now() / 1000) - 5);
+    const b = await takeLease(admin, 'holder-b', 900);
+    expect(b.epoch).toBe(2);
+
+    const before = (await rows<{ n: number }>(`SELECT count(*) AS n FROM deploys WHERE site_id = ?`, site.id))[0].n;
+    const staleInput = { ...aInput, lease_epoch: a.epoch };
+    const staleRecord = await failure(recordDeploySwitching(admin, staleInput));
+    expect(staleRecord).toBeInstanceOf(RegistryError);
+    expect((staleRecord as RegistryError).status).toBe(409);
+    const afterRecord = (await rows<{ n: number }>(`SELECT count(*) AS n FROM deploys WHERE site_id = ?`, site.id))[0].n;
+    expect(afterRecord).toBe(before);
+
+    const staleFinish = await failure(finishWithHolder(admin, deploy.id, a.epoch, 'active', 'holder-a'));
+    expect(staleFinish).toBeInstanceOf(RegistryError);
+    expect((staleFinish as RegistryError).status).toBe(409);
+    const unchanged = await one<{ state: string; activated_at: string | null }>(
+      `SELECT state, activated_at FROM deploys WHERE id = ?`,
+      deploy.id,
+    );
+    expect(unchanged).toEqual({ state: 'switching', activated_at: null });
+
+    // The release case: an expired-by-release lease is nobody's authority.
+    await resetLease();
+    const c = await takeLease(admin, 'holder-c', 900);
+    await releaseLease(admin, 'holder-c', c.epoch);
+    const releasedInput = { site_id: site.id, lease_epoch: c.epoch, holder: 'holder-c', target: 'bun' };
+    const releasedRecord = await failure(recordDeploySwitching(admin, releasedInput));
+    expect(releasedRecord).toBeInstanceOf(RegistryError);
+    expect((releasedRecord as RegistryError).status).toBe(409);
+    const afterRelease = (await rows<{ n: number }>(`SELECT count(*) AS n FROM deploys WHERE site_id = ?`, site.id))[0].n;
+    expect(afterRelease).toBe(before);
+  });
+
+  it('F9: recordDeploySwitching refuses a withdrawal; listDeployWithdrawals lists withdrawal rows', async () => {
     await resetLease();
     const site = await createSite(admin, { slug: 'deploy-site', name: 'Deploy site', runtime: 'bun' });
-    const withdrawal = await recordDeploySwitching(admin, {
+    const withdrawalInput = {
       site_id: site.id,
-      kind: 'withdrawal',
+      kind: 'withdrawal' as const,
       lease_epoch: 7,
-    });
-    expect(withdrawal.kind).toBe('withdrawal');
-    expect(withdrawal.state).toBe('switching');
-    expect(withdrawal.actor_sub).toBe(admin.sub);
+      holder: 'holder-w',
+    };
+    const error = await failure(recordDeploySwitching(admin, withdrawalInput));
+    expect(error).toBeInstanceOf(RegistryError);
+    expect((error as RegistryError).status).toBe(409);
+    const stored = await rows<{ id: number }>(`SELECT id FROM deploys WHERE site_id = ?`, site.id);
+    expect(stored).toEqual([]);
 
+    await execute(
+      `INSERT INTO deploys (site_id, kind, state, actor_sub, lease_epoch) VALUES (?, 'withdrawal', 'pending', ?, 7)`,
+      site.id,
+      admin.sub,
+    );
     const listed = await listDeployWithdrawals(admin, site.id);
-    expect(listed.map((row) => row.id)).toEqual([withdrawal.id]);
+    expect(listed.map((row) => row.kind)).toEqual(['withdrawal']);
   });
 });

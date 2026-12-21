@@ -36,3 +36,23 @@ export async function execute(sql: string, ...args: unknown[]): Promise<void> {
   const statement = args.length > 0 ? db().prepare(sql).bind(...args) : db().prepare(sql);
   await statement.run();
 }
+
+/**
+ * F1: run `run` just before the next `registryDb().batch` call — the race a
+ * pre-read leaves open. The property is restored before `run` so its own
+ * batch calls reach the real binding. Returns the restore function.
+ */
+export function beforeNextBatch(run: () => Promise<void>): () => void {
+  const database = registryDb();
+  const original = database.batch;
+  const restore = (): void => {
+    database.batch = original;
+  };
+  const wrapped = async (...args: unknown[]): Promise<unknown> => {
+    restore();
+    await run();
+    return (original as unknown as (...callArgs: unknown[]) => Promise<unknown>).apply(database, args);
+  };
+  (database as unknown as { batch: (...args: unknown[]) => Promise<unknown> }).batch = wrapped;
+  return restore;
+}

@@ -58,6 +58,29 @@ describe('registry builds store', () => {
     expect(audits[0].detail_json ?? '').toContain('"mode":"static"');
   });
 
+  it('F4: markBuildRunning batches a build_run audit row carrying the build id and trigger', async () => {
+    const siteId = await site('builds-run-audit');
+    const build = await queueBuild(admin, {
+      site_id: siteId,
+      kind: 'site',
+      trigger: 'push',
+      mode: 'server',
+    });
+    await markBuildRunning(admin, build.id);
+    const audits = await rows<{
+      actor_sub: string | null;
+      site_id: number | null;
+      detail_json: string | null;
+    }>(
+      `SELECT actor_sub, site_id, detail_json FROM registry_audit WHERE action = 'build_run' AND site_id = ?`,
+      siteId,
+    );
+    expect(audits.length).toBe(1);
+    expect(audits[0].actor_sub).toBe(admin.sub);
+    expect(audits[0].detail_json ?? '').toContain(`"build_id":${build.id}`);
+    expect(audits[0].detail_json ?? '').toContain('"trigger":"push"');
+  });
+
   it('moves queued -> running -> staged -> switching -> active in order', async () => {
     const siteId = await site('builds-flow');
     const build = await queueBuild(admin, {

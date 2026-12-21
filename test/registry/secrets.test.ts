@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
+import { createProject } from '../../src/store/registry/projects';
 import {
   listSecrets,
   putSecret,
@@ -15,8 +16,9 @@ import {
   withSecret,
 } from '../../src/store/registry/secrets';
 import { createSite } from '../../src/store/registry/sites';
+import { createSource } from '../../src/store/registry/sources';
 import { RegistryError, systemActor } from '../../src/store/registry/types';
-import { admin, execute, failure, one, rows } from './helpers';
+import { admin, beforeNextBatch, execute, failure, one, rows } from './helpers';
 
 // Throwaway test keys (32 bytes, base64) — not real secrets. KEY_A matches
 // the test binding in vitest.config.ts and test/bun/db.test.ts.
@@ -64,15 +66,16 @@ describe('registry secrets (L4, K15, K16)', () => {
   });
 
   it('uses a fresh iv per seal: two puts of one value differ', async () => {
-    const siteId = await site('secret-iv');
+    const firstSite = await site('secret-iv-a');
+    const secondSite = await site('secret-iv-b');
     const first = await putSecret(admin, {
-      site_id: siteId,
+      site_id: firstSite,
       kind: 'oidc_client',
       name: 'oidc-a',
       plaintext: CANARY,
     });
     const second = await putSecret(admin, {
-      site_id: siteId,
+      site_id: secondSite,
       kind: 'oidc_client',
       name: 'oidc-b',
       plaintext: CANARY,
@@ -160,8 +163,8 @@ describe('registry secrets (L4, K15, K16)', () => {
     expect(error).toBeInstanceOf(RegistryError);
     expect((error as RegistryError).status).toBe(404);
 
-    const value = await withSecret(admin, rotated.id, (plaintext) => plaintext);
-    expect(value).toBe('rotated-value-123');
+    const matches = await withSecret(admin, rotated.id, (plaintext) => plaintext === 'rotated-value-123');
+    expect(matches).toBe(true);
     expect((await listSecrets(admin, siteId)).map((row) => row.id)).toEqual([rotated.id]);
   });
 
@@ -213,5 +216,130 @@ describe('registry secrets (L4, K15, K16)', () => {
       siteId,
     );
     expect(system.length).toBe(1);
+  });
+
+  it('F1: a second live site_operator secret for one site is refused with 409', async () => {
+    const siteId = await site('secret-unique-site');
+    await putSecret(admin, {
+      site_id: siteId,
+      kind: 'site_operator',
+      name: 'first',
+      plaintext: CANARY,
+    });
+    const duplicate = await failure(
+      putSecret(admin, {
+        site_id: siteId,
+        kind: 'site_operator',
+        name: 'second',
+        plaintext: CANARY,
+      }),
+    );
+    expect(duplicate).toBeInstanceOf(RegistryError);
+    expect((duplicate as RegistryError).status).toBe(409);
+    const live = await rows<{ name: string }>(
+      `SELECT name FROM secrets WHERE site_id = ? AND kind = 'site_operator' AND revoked_at IS NULL`,
+      siteId,
+    );
+    expect(live.map((row) => row.name)).toEqual(['first']);
+  });
+
+  it('F1: a revoke between the pre-read and the batch refuses rotation with no successor, audit or retarget', async () => {
+    const siteId = await site('secret-race-revoke');
+    const project = await createProject(admin, {
+      site_id: siteId,
+      slug: 'docs',
+      source_kind: 'github_pull',
+    });
+    const original = await putSecret(admin, {
+      site_id: siteId,
+      project_id: project.id,
+      kind: 'github_pull',
+      name: 'race-pull',
+      plaintext: CANARY,
+    });
+    const source = await createSource(admin, {
+      project_id: project.id,
+      kind: 'github_pull',
+      repo: 'acme/docs',
+      ref: 'main',
+      credential_id: original.id,
+    });
+    const restore = beforeNextBatch(async () => {
+      // A racing revoke lands first, with a timestamp far from this batch's.
+      await execute(`UPDATE secrets SET revoked_at = '2000-01-01 00:00:00' WHERE id = ?`, original.id);
+    });
+    try {
+      const error = await failure(rotateSecret(admin, original.id, 'successor-value'));
+      expect(error).toBeInstanceOf(RegistryError);
+      expect((error as RegistryError).status).toBe(409);
+    } finally {
+      restore();
+    }
+    const live = await rows<{ id: number }>(
+      `SELECT id FROM secrets WHERE project_id = ? AND kind = 'github_pull' AND revoked_at IS NULL`,
+      project.id,
+    );
+    expect(live).toEqual([]);
+    const audits = await rows<{ detail_json: string | null }>(
+      `SELECT detail_json FROM registry_audit WHERE action = 'secret_rotate' AND site_id = ?`,
+      siteId,
+    );
+    expect(audits.filter((audit) => (audit.detail_json ?? '').includes('"action":"rotate"')).length).toBe(0);
+    const linked = await one<{ credential_id: number | null }>(
+      `SELECT credential_id FROM sources WHERE id = ?`,
+      source.id,
+    );
+    expect(linked?.credential_id).toBe(original.id);
+  });
+
+  it('F1: two rotations of one id leave one successor, one rotate audit row and the source on the successor', async () => {
+    const siteId = await site('secret-race-rotate');
+    const project = await createProject(admin, {
+      site_id: siteId,
+      slug: 'docs',
+      source_kind: 'github_pull',
+    });
+    const original = await putSecret(admin, {
+      site_id: siteId,
+      project_id: project.id,
+      kind: 'github_pull',
+      name: 'rot-pull',
+      plaintext: CANARY,
+    });
+    const source = await createSource(admin, {
+      project_id: project.id,
+      kind: 'github_pull',
+      repo: 'acme/docs',
+      ref: 'main',
+      credential_id: original.id,
+    });
+    const restore = beforeNextBatch(async () => {
+      // Another rotation wins between this call's pre-read and its batch.
+      await rotateSecret(admin, original.id, 'winner-value');
+    });
+    try {
+      const error = await failure(rotateSecret(admin, original.id, 'loser-value'));
+      expect(error).toBeInstanceOf(RegistryError);
+      expect((error as RegistryError).status).toBe(409);
+    } finally {
+      restore();
+    }
+    const live = await rows<{ id: number }>(
+      `SELECT id FROM secrets WHERE project_id = ? AND kind = 'github_pull' AND revoked_at IS NULL`,
+      project.id,
+    );
+    expect(live.length).toBe(1);
+    const successorId = live[0].id;
+    const audits = await rows<{ detail_json: string | null }>(
+      `SELECT detail_json FROM registry_audit WHERE action = 'secret_rotate' AND site_id = ?`,
+      siteId,
+    );
+    const rotations = audits.filter((audit) => (audit.detail_json ?? '').includes('"action":"rotate"'));
+    expect(rotations.length).toBe(1);
+    const linked = await one<{ credential_id: number | null }>(
+      `SELECT credential_id FROM sources WHERE id = ?`,
+      source.id,
+    );
+    expect(linked?.credential_id).toBe(successorId);
   });
 });

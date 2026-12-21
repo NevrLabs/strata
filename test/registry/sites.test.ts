@@ -4,7 +4,7 @@
  * actor's sub, slug collisions answer 409, `Site` never carries the token
  * hash, and permissions are parsed at the boundary.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { getOperator, insertOperator, listOperators } from '../../src/store/registry/operators';
 import {
@@ -13,6 +13,7 @@ import {
   getProject,
   listProjects,
 } from '../../src/store/registry/projects';
+import { putSecret, revokeSecret } from '../../src/store/registry/secrets';
 import {
   createSite,
   getSite,
@@ -32,6 +33,10 @@ async function auditRows(siteId: number, action: string) {
     siteId,
   );
 }
+
+afterEach(async () => {
+  await execute(`DROP TRIGGER IF EXISTS test_refuse_audit`);
+});
 
 describe('registry sites store', () => {
   it('createSite returns a Site without operator_token_sha256, stores the hash, and audits site_register', async () => {
@@ -94,6 +99,17 @@ describe('registry sites store', () => {
     const missing = await failure(setSiteSettings(admin, 999999, { name: 'Nope' }));
     expect((missing as RegistryError).status).toBe(404);
   });
+
+  it('F4: setSiteSettings audits changed key names only, never values', async () => {
+    const created = await createSite(admin, { slug: 'site-settings-audit', name: 'Before', runtime: 'bun' });
+    await setSiteSettings(admin, created.id, { name: 'Value marker name', home: 'site' });
+    const audits = await auditRows(created.id, 'site_settings_change');
+    expect(audits.length).toBe(1);
+    const detail = audits[0].detail_json ?? '';
+    expect(detail).toContain('name');
+    expect(detail).toContain('home');
+    expect(detail).not.toContain('Value marker name');
+  });
 });
 
 describe('registry projects and sources stores', () => {
@@ -126,6 +142,23 @@ describe('registry projects and sources stores', () => {
     expect((await listProjects(admin, site.id)).map((row) => row.id)).toEqual([project.id]);
   });
 
+  it('F4: configureProject audits changed key names only, never values', async () => {
+    const site = await createSite(admin, { slug: 'configure-audit', name: 'Configure audit', runtime: 'bun' });
+    const project = await createProject(admin, {
+      site_id: site.id,
+      slug: 'docs',
+      source_kind: 'github_pull',
+    });
+    const updated = await configureProject(admin, project.id, { compiler_commit: 'commit-marker-value' });
+    expect(updated.compiler_commit).toBe('commit-marker-value');
+    const audits = await auditRows(site.id, 'project_configure');
+    expect(audits.length).toBe(1);
+    expect(audits[0].actor_sub).toBe(admin.sub);
+    const detail = audits[0].detail_json ?? '';
+    expect(detail).toContain('compiler_commit');
+    expect(detail).not.toContain('commit-marker-value');
+  });
+
   it('refuses a duplicate (site_id, slug) with RegistryError 409', async () => {
     const site = await createSite(admin, { slug: 'proj-dup', name: 'Dups', runtime: 'bun' });
     await createProject(admin, { site_id: site.id, slug: 'docs', source_kind: 'upload' });
@@ -134,6 +167,30 @@ describe('registry projects and sources stores', () => {
     );
     expect(error).toBeInstanceOf(RegistryError);
     expect((error as RegistryError).status).toBe(409);
+  });
+
+  it('F5: refuses overlapping project prefixes and allows the root and disjoint slugs', async () => {
+    const site = await createSite(admin, { slug: 'prefix-site', name: 'Prefixes', runtime: 'bun' });
+    const root = await createProject(admin, { site_id: site.id, slug: '', source_kind: 'upload' });
+    expect(root.slug).toBe('');
+    await createProject(admin, { site_id: site.id, slug: 'docs', source_kind: 'github_pull' });
+    const overlap = await failure(
+      createProject(admin, { site_id: site.id, slug: 'docs/api', source_kind: 'github_pull' }),
+    );
+    expect(overlap).toBeInstanceOf(RegistryError);
+    expect((overlap as RegistryError).status).toBe(409);
+    const stored = await rows<{ slug: string }>(
+      `SELECT slug FROM projects WHERE site_id = ? ORDER BY id`,
+      site.id,
+    );
+    expect(stored.map((row) => row.slug)).toEqual(['', 'docs']);
+
+    const api = await createProject(admin, { site_id: site.id, slug: 'api', source_kind: 'upload' });
+    const renamePatch = { slug: 'docs/api/v1' };
+    const rename = await failure(configureProject(admin, api.id, renamePatch));
+    expect(rename).toBeInstanceOf(RegistryError);
+    expect((rename as RegistryError).status).toBe(409);
+    expect((await getProject(admin, api.id))?.slug).toBe('api');
   });
 
   it('creates, reads, updates and lists sources', async () => {
@@ -167,6 +224,149 @@ describe('registry projects and sources stores', () => {
     const missing = await failure(updateSource(admin, 999999, { last_commit: 'x' }));
     expect((missing as RegistryError).status).toBe(404);
   });
+
+  it('F4: source writes audit source_create and source_update with key names only', async () => {
+    const site = await createSite(admin, { slug: 'source-audit', name: 'Source audit', runtime: 'bun' });
+    const project = await createProject(admin, {
+      site_id: site.id,
+      slug: 'docs',
+      source_kind: 'github_pull',
+    });
+    const source = await createSource(admin, {
+      project_id: project.id,
+      kind: 'github_pull',
+      repo: 'acme/docs',
+      ref: 'main',
+    });
+    const created = await rows<{ actor_sub: string | null; detail_json: string | null }>(
+      `SELECT actor_sub, detail_json FROM registry_audit WHERE action = 'source_create' AND site_id = ?`,
+      site.id,
+    );
+    expect(created.length).toBe(1);
+    expect(created[0].actor_sub).toBe(admin.sub);
+    const createDetail = created[0].detail_json ?? '';
+    expect(createDetail).toContain(`"project_id":${project.id}`);
+    expect(createDetail).toContain('github_pull');
+    expect(createDetail).toContain('acme/docs');
+    expect(createDetail).toContain('main');
+
+    await updateSource(admin, source.id, {
+      last_commit: 'secret-value-c1',
+      last_ingest_at: '2026-12-01T00:00:00Z',
+    });
+    const updated = await rows<{ actor_sub: string | null; detail_json: string | null }>(
+      `SELECT actor_sub, detail_json FROM registry_audit WHERE action = 'source_update' AND site_id = ?`,
+      site.id,
+    );
+    expect(updated.length).toBe(1);
+    expect(updated[0].actor_sub).toBe(admin.sub);
+    const updateDetail = updated[0].detail_json ?? '';
+    expect(updateDetail).toContain('last_commit');
+    expect(updateDetail).toContain('last_ingest_at');
+    expect(updateDetail).not.toContain('secret-value-c1');
+    expect(updateDetail).not.toContain('2026-12-01T00:00:00Z');
+  });
+
+  it('F4: a refused audit leaves the source create uncommitted', async () => {
+    const site = await createSite(admin, { slug: 'source-refuse', name: 'Source refuse', runtime: 'bun' });
+    const project = await createProject(admin, {
+      site_id: site.id,
+      slug: 'docs',
+      source_kind: 'github_pull',
+    });
+    await execute(
+      `CREATE TRIGGER test_refuse_audit BEFORE INSERT ON registry_audit BEGIN SELECT RAISE(ABORT, 'audit refused'); END;`,
+    );
+    const error = await failure(
+      createSource(admin, { project_id: project.id, kind: 'github_pull', repo: 'acme/r', ref: 'main' }),
+    );
+    expect(error.message).toContain('audit refused');
+    expect(await rows(`SELECT id FROM sources WHERE project_id = ?`, project.id)).toEqual([]);
+  });
+
+  it('F4: refuses a credential from another site or a revoked one, writing nothing', async () => {
+    const siteA = await createSite(admin, { slug: 'cred-a', name: 'Cred A', runtime: 'bun' });
+    const siteB = await createSite(admin, { slug: 'cred-b', name: 'Cred B', runtime: 'bun' });
+    const project = await createProject(admin, {
+      site_id: siteA.id,
+      slug: 'docs',
+      source_kind: 'github_pull',
+    });
+    const foreign = await putSecret(admin, {
+      site_id: siteB.id,
+      kind: 'github_pull',
+      name: 'foreign',
+      plaintext: 'throwaway-test-value',
+    });
+    const foreignError = await failure(
+      createSource(admin, {
+        project_id: project.id,
+        kind: 'github_pull',
+        repo: 'acme/docs',
+        ref: 'main',
+        credential_id: foreign.id,
+      }),
+    );
+    expect(foreignError).toBeInstanceOf(RegistryError);
+    expect((foreignError as RegistryError).status).toBe(409);
+    expect(await rows(`SELECT id FROM sources WHERE project_id = ?`, project.id)).toEqual([]);
+
+    const source = await createSource(admin, {
+      project_id: project.id,
+      kind: 'github_pull',
+      repo: 'acme/docs',
+      ref: 'main',
+    });
+    const own = await putSecret(admin, {
+      site_id: siteA.id,
+      project_id: project.id,
+      kind: 'github_pull',
+      name: 'own',
+      plaintext: 'throwaway-test-value',
+    });
+    await revokeSecret(admin, own.id);
+    const revokedCreate = await failure(
+      createSource(admin, {
+        project_id: project.id,
+        kind: 'github_pull',
+        repo: 'acme/other',
+        ref: 'dev',
+        credential_id: own.id,
+      }),
+    );
+    expect(revokedCreate).toBeInstanceOf(RegistryError);
+    expect((revokedCreate as RegistryError).status).toBe(409);
+    const revokedUpdate = await failure(updateSource(admin, source.id, { credential_id: own.id }));
+    expect(revokedUpdate).toBeInstanceOf(RegistryError);
+    expect((revokedUpdate as RegistryError).status).toBe(409);
+    expect((await getSource(admin, source.id))?.credential_id).toBeNull();
+  });
+
+  it('F10: refuses a second source for one project with 409 and keeps one row', async () => {
+    const site = await createSite(admin, { slug: 'source-one', name: 'One source', runtime: 'bun' });
+    const project = await createProject(admin, {
+      site_id: site.id,
+      slug: 'docs',
+      source_kind: 'github_pull',
+    });
+    await createSource(admin, {
+      project_id: project.id,
+      kind: 'github_pull',
+      repo: 'acme/docs',
+      ref: 'main',
+    });
+    const second = await failure(
+      createSource(admin, {
+        project_id: project.id,
+        kind: 'github_pull',
+        repo: 'acme/other',
+        ref: 'dev',
+      }),
+    );
+    expect(second).toBeInstanceOf(RegistryError);
+    expect((second as RegistryError).status).toBe(409);
+    expect(await rows(`SELECT id FROM sources WHERE project_id = ?`, project.id)).toHaveLength(1);
+  });
 });
 
 describe('registry operators store and requirePerm', () => {
@@ -195,6 +395,18 @@ describe('registry operators store and requirePerm', () => {
       insertOperator(admin, { sub: 'carol', name: 'Carol', perms: ['site:nope' as never] }),
     );
     expect((unknownInsert as RegistryError).status).toBe(400);
+  });
+
+  it('F4: insertOperator batches an operator_create audit row with the sub and permission names', async () => {
+    await insertOperator(admin, { sub: 'audit-op', name: 'Audit op', perms: ['site:admin', 'build:run'] });
+    const audits = await rows<{ actor_sub: string | null; site_id: number | null; detail_json: string | null }>(
+      `SELECT actor_sub, site_id, detail_json FROM registry_audit WHERE action = 'operator_create'`,
+    );
+    const match = audits.find((audit) => (audit.detail_json ?? '').includes('"sub":"audit-op"'));
+    expect(match).toBeTruthy();
+    expect(match?.actor_sub).toBe(admin.sub);
+    expect(match?.detail_json ?? '').toContain('site:admin');
+    expect(match?.detail_json ?? '').toContain('build:run');
   });
 
   it('requirePerm throws RegistryError 403 when the permission is absent', () => {
