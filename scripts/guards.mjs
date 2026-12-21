@@ -293,6 +293,7 @@ const fixtures = [
   'test/fixtures/src/plugin/k1-registry-assign-destructure.ts',
   'test/fixtures/src/plugin/k1-registry-astro-import.astro',
   'test/fixtures/src/plugin/k1-registry-nested-destructure.astro',
+  'test/fixtures/src/plugin/k1-registry-astro-expression.astro',
   'test/fixtures/src/store/registry/k1-registry-dynamic-in-store.ts',
 ];
 for (const fixture of fixtures) {
