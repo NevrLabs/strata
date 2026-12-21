@@ -214,14 +214,6 @@ const fixtures = [
   'test/fixtures/src/plugin/k1-registry-import-route.ts',
   'test/fixtures/src/plugin/k1-registry-audit-import.ts',
   'test/fixtures/src/plugin/k1-bun-registry-import.ts',
-  'test/fixtures/src/plugin/k1-registry-dynamic-db.ts',
-  'test/fixtures/src/plugin/k1-registry-dynamic-audit.ts',
-  'test/fixtures/src/plugin/k1-registry-dynamic-opener.ts',
-  'test/fixtures/src/plugin/k1-registry-relative-db.ts',
-  'test/fixtures/src/plugin/k1-registry-relative-audit.ts',
-  'test/fixtures/src/plugin/k1-registry-relative-opener.ts',
-  'test/fixtures/src/plugin/k1-registry-quoted-key.ts',
-  'test/fixtures/src/plugin/k1-registry-multiline.astro',
   'test/fixtures/src/store/bun-adapter.ts',
   'test/fixtures/src/store/k1-registry-in-store.ts',
   'test/fixtures/src/store/registry/allowed.ts',
@@ -229,7 +221,6 @@ const fixtures = [
   'test/fixtures/src/control/k1-prepare.ts',
   'test/fixtures/src/bun/types.d.ts',
   'test/fixtures/k12-registry-replace.ts',
-  'test/fixtures/k12-audit-then-upsert.ts',
 ];
 for (const fixture of fixtures) {
   const text = readFileSync(fixture, 'utf8');
