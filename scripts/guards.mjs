@@ -14,7 +14,7 @@ import { join, relative } from 'node:path';
 
 import ts from 'typescript';
 
-import { BUN_SQLITE_ALLOWED } from '../eslint.k1.mjs';
+import { BUN_SQLITE_ALLOWED, REGISTRY_ALLOWED } from '../eslint.k1.mjs';
 import { declarationDrift, generateDeclaration } from './declaration.mjs';
 
 const failures = [];
@@ -31,6 +31,9 @@ const sources = [...walk('src'), 'scripts/guards.mjs', 'astro.config.mjs', 'vite
 /* 1. K1 in .astro scripts. */
 const K1 = /env\s*(\.\s*DB\b|\[\s*['"]DB['"]\s*\])|(\.\s*|\[\s*['"])(prepare|batch|exec|withSession)(['"]\s*\])?\s*\(/;
 
+/** K1 (design v0.8 L14, R1): the registry's binding belongs in `src/store/registry/`. */
+const K1_REGISTRY = /env\s*(\.\s*REGISTRY\b|\[\s*['"]REGISTRY['"]\s*\])/;
+
 /** K1's Workers exceptions (design §7): the store, and the pre-Reader session lookup. */
 const EXCEPT = /^src\/(store\/|auth\/sessions\.ts$)/;
 
@@ -40,6 +43,10 @@ const BUN_ALLOWED = BUN_SQLITE_ALLOWED.map(
   (glob) => new RegExp(`^${glob.split('**').map((part) => escapeGlob(part).replace(/\*/g, '[^/]*')).join('.*')}$`),
 );
 const bunAllowed = (file) => BUN_ALLOWED.some((pattern) => pattern.test(file));
+/** The registry allowlist, read from the same list `eslint.k1.mjs` exports (R1). */
+const REGISTRY_EXCEPT = new RegExp(
+  `^(?:${REGISTRY_ALLOWED.map((glob) => escapeGlob(glob).replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*')).join('|')})$`,
+);
 
 // A BOM may precede the fence and the fence may carry trailing whitespace, as in Astro's compiler.
 const ASTRO_FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -135,7 +142,9 @@ for (const file of sources.filter((path) => path.endsWith('.astro'))) {
   const text = readFileSync(file, 'utf8');
   text.split('\n').forEach((line, index) => {
     if (line.trimStart().startsWith('//')) return;
-    if (K1.test(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
+    if (K1.test(line) || (!REGISTRY_EXCEPT.test(file) && K1_REGISTRY.test(line))) {
+      fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
+    }
   });
   for (const line of bunFindings(file, text)) {
     fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
@@ -143,7 +152,8 @@ for (const file of sources.filter((path) => path.endsWith('.astro'))) {
 }
 
 /* 2. K12: audit is append-only in code, not only in the schema. */
-const AUDIT_WRITE = /\b(UPDATE\s+audit|DELETE\s+FROM\s+audit|INSERT\s+INTO\s+audit\s+.*\bON\s+CONFLICT)\b/i;
+const AUDIT_WRITE =
+  /\b(UPDATE\s+(?:audit|registry_audit)|DELETE\s+FROM\s+(?:audit|registry_audit)|INSERT\s+INTO\s+(?:audit|registry_audit)\s+.*\bON\s+CONFLICT)\b/i;
 for (const file of sources.filter((path) => /\.(ts|mjs|astro|js)$/.test(path))) {
   readFileSync(file, 'utf8')
     .split('\n')
@@ -208,8 +218,15 @@ for (const fixture of fixtures) {
       return;
     }
     for (const want of tag.split(/[\s,]+/).filter(Boolean)) {
-      if (want === 'K1') {
-        const guardHit = guardLines.has(lineNo) || (!EXCEPT.test(source) && K1.test(line));
+      if (want === 'K12') {
+        if (!AUDIT_WRITE.test(line)) {
+          fail(`K12: ${fixture}:${lineNo} is no longer reported as K12: ${line.trim()}`);
+        }
+      } else if (want === 'K1') {
+        const guardHit =
+          guardLines.has(lineNo) ||
+          (!EXCEPT.test(source) && K1.test(line)) ||
+          (!REGISTRY_EXCEPT.test(source) && K1_REGISTRY.test(line));
         if (!guardHit) fail(`K1: ${fixture}:${lineNo} is no longer reported by the guard's rule 4: ${line.trim()}`);
       } else {
         const hit = reported.some((message) => message.line === lineNo && message.ruleId === want);
@@ -236,11 +253,11 @@ for (const file of scriptFiles.filter(bunScope)) {
   }
 }
 for (const file of sources.filter((path) => path.startsWith('src/') && !path.endsWith('.astro'))) {
-  if (EXCEPT.test(file)) continue;
   const text = readFileSync(file, 'utf8');
   text.split('\n').forEach((line, index) => {
     if (line.trimStart().startsWith('//') || line.trimStart().startsWith('*')) return;
-    if (K1.test(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
+    if (!EXCEPT.test(file) && K1.test(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
+    if (!REGISTRY_EXCEPT.test(file) && K1_REGISTRY.test(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
   });
 }
 

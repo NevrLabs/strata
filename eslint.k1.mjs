@@ -32,8 +32,10 @@ export const BUN_SQLITE_ALLOWED = ['src/store/bun-*.ts', 'src/bun/types.d.ts'];
 
 /** K1 (design v0.8 L14, R1): the registry database's binding belongs in `src/store/registry/`. */
 export const K1_REGISTRY = 'K1: REGISTRY access belongs in src/store/registry.';
-// Probe defect (a): the two env.REGISTRY selectors are deliberately absent.
-export const REGISTRY_SYNTAX = [];
+export const REGISTRY_SYNTAX = [
+  { selector: "MemberExpression[object.name='env'][property.name='REGISTRY']", message: K1_REGISTRY },
+  { selector: "MemberExpression[object.name='env'][property.value='REGISTRY']", message: K1_REGISTRY },
+];
 
 /** The one registry allowlist: the registry store and its fixture mirror. */
 export const REGISTRY_ALLOWED = ['src/store/registry/**'];
