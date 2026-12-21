@@ -5,12 +5,40 @@
  * openers (they return the handle), `translateConflict` is a pure helper and
  * `registryAudit` takes the handle as its first argument; none of them issues
  * SQL through the accessor, so the body scan skips them.
+ *
+ * The test pool bundles the tests and runs them from `/bundle` (no repository
+ * tree to readdir), so each registry module's source is inlined with Vite's
+ * `?raw`; the list is every file of `src/store/registry/*.ts`.
  */
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const DIR = 'src/store/registry';
+import auditSource from '../../src/store/registry/audit.ts?raw';
+import buildsSource from '../../src/store/registry/builds.ts?raw';
+import bunRegistrySource from '../../src/store/registry/bun-registry.ts?raw';
+import dbSource from '../../src/store/registry/db.ts?raw';
+import deploysSource from '../../src/store/registry/deploys.ts?raw';
+import indexSource from '../../src/store/registry/index.ts?raw';
+import operatorsSource from '../../src/store/registry/operators.ts?raw';
+import projectsSource from '../../src/store/registry/projects.ts?raw';
+import secretsSource from '../../src/store/registry/secrets.ts?raw';
+import sitesSource from '../../src/store/registry/sites.ts?raw';
+import sourcesSource from '../../src/store/registry/sources.ts?raw';
+import typesSource from '../../src/store/registry/types.ts?raw';
+
+const SOURCES: [string, string][] = [
+  ['audit.ts', auditSource],
+  ['builds.ts', buildsSource],
+  ['bun-registry.ts', bunRegistrySource],
+  ['db.ts', dbSource],
+  ['deploys.ts', deploysSource],
+  ['index.ts', indexSource],
+  ['operators.ts', operatorsSource],
+  ['projects.ts', projectsSource],
+  ['secrets.ts', secretsSource],
+  ['sites.ts', sitesSource],
+  ['sources.ts', sourcesSource],
+  ['types.ts', typesSource],
+];
 
 interface ExportedFunction {
   name: string;
@@ -91,11 +119,9 @@ function firstParam(params: string): { name: string; type: string } {
 
 describe('src/store/registry signatures (L14)', () => {
   it('every exported function that calls registryDb() takes (operator: Operator) first', () => {
-    const files = readdirSync(DIR).filter((name) => name.endsWith('.ts')).sort();
     const violations: string[] = [];
     let checked = 0;
-    for (const file of files) {
-      const text = readFileSync(join(DIR, file), 'utf8');
+    for (const [file, text] of SOURCES) {
       for (const fn of exportedFunctions(text)) {
         if (!/\bregistryDb\s*\(/.test(fn.body)) continue;
         checked += 1;
