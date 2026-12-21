@@ -178,8 +178,8 @@ const REGISTRY_DB_TAIL = /(^|\/)registry\/(db|audit)(\.[cm]?[jt]sx?)?$/;
 const REGISTRY_OPENER_TAIL = /(^|\/)registry\/bun-registry(\.[cm]?[jt]sx?)?$/;
 /** The internals as resolved paths: a dynamic import of one is refused even in the store (RV3). */
 const REGISTRY_INTERNAL = /^src\/store\/registry\/(db|audit|bun-registry)(\.[cm]?[jt]sx?)?$/;
-/** A dynamic import with a literal specifier; a template without substitution is a literal too. */
-const DYNAMIC_IMPORT = new RegExp(`\\bimport${GAP}\\(${GAP}(['"\`])([^'"\`]+)\\1`, 'g');
+/** A dynamic import with a literal specifier, one wrapping parenthesis allowed; a template without substitution is a literal too. */
+const DYNAMIC_IMPORT = new RegExp(`\\bimport${GAP}\\(${GAP}\\(?${GAP}(['"\`])([^'"\`]+)\\1`, 'g');
 /** A relative specifier resolved against `file`'s directory, so `./db` inside the store names its real module. */
 const resolveSpecifier = (file, specifier) =>
   specifier.startsWith('.') ? posix.normalize(posix.join(posix.dirname(file), specifier)) : specifier;
