@@ -51,9 +51,16 @@ describe('registry migration 0001', () => {
       'secrets_project',
       'projects_site',
       'registry_audit_at',
+      'secrets_one_per_site',
+      'secrets_one_pull_per_project',
     ]) {
       expect(indexes).toContain(name);
     }
+    const sourceIndexes = await rows<{ name: string; unique: number }>(`PRAGMA index_list('sources')`);
+    expect(sourceIndexes.find((index) => index.name === 'sources_project')?.unique).toBe(1);
+    const secretIndexes = await rows<{ name: string; unique: number }>(`PRAGMA index_list('secrets')`);
+    expect(secretIndexes.find((index) => index.name === 'secrets_one_per_site')?.unique).toBe(1);
+    expect(secretIndexes.find((index) => index.name === 'secrets_one_pull_per_project')?.unique).toBe(1);
 
     const triggers = (
       await rows<{ name: string }>(
@@ -62,8 +69,12 @@ describe('registry migration 0001', () => {
     ).map((row) => row.name);
     expect(triggers).toEqual([
       'maintenance_no_delete',
+      'maintenance_no_update',
       'registry_audit_no_delete',
+      'registry_audit_no_replace',
       'registry_audit_no_update',
+      'registry_projects_no_overlap_insert',
+      'registry_projects_no_overlap_update',
     ]);
 
     expect(await rows(`PRAGMA foreign_key_check`)).toEqual([]);
@@ -139,5 +150,66 @@ describe('registry migration 0001', () => {
       `SELECT action FROM registry_audit WHERE action = 'trigger_probe'`,
     );
     expect(kept.length).toBe(1);
+  });
+
+  it('F5: the project prefix triggers refuse overlapping prefixes and allow the root and disjoint slugs', async () => {
+    const siteA = await fixtureSite('overlap-a');
+    const siteB = await fixtureSite('overlap-b');
+    for (const slug of ['', 'docs', 'api', 'doc']) {
+      await execute(`INSERT INTO projects (site_id, slug, source_kind) VALUES (?, ?, 'upload')`, siteA, slug);
+    }
+    const nested = await failure(
+      execute(`INSERT INTO projects (site_id, slug, source_kind) VALUES (?, 'docs/api', 'upload')`, siteA),
+    );
+    expect(nested.message).toContain('project prefixes must not overlap');
+    const trailing = await failure(
+      execute(`INSERT INTO projects (site_id, slug, source_kind) VALUES (?, 'docs/', 'upload')`, siteA),
+    );
+    expect(trailing.message).toContain('project prefixes must not overlap');
+    const rename = await failure(
+      execute(`UPDATE projects SET slug = 'docs/api/v1' WHERE site_id = ? AND slug = 'api'`, siteA),
+    );
+    expect(rename.message).toContain('project prefixes must not overlap');
+
+    await execute(`INSERT INTO projects (site_id, slug, source_kind) VALUES (?, 'docs/api', 'upload')`, siteB);
+    const stored = await rows<{ slug: string }>(
+      `SELECT slug FROM projects WHERE site_id = ? ORDER BY id`,
+      siteA,
+    );
+    expect(stored.map((row) => row.slug)).toEqual(['', 'docs', 'api', 'doc']);
+  });
+
+  it('F10: one source per project (sources_project is unique)', async () => {
+    const siteA = await fixtureSite('source-unique');
+    await execute(`INSERT INTO projects (site_id, slug, source_kind) VALUES (?, 'docs', 'upload')`, siteA);
+    const project = await one<{ id: number }>(
+      `SELECT id FROM projects WHERE site_id = ? AND slug = 'docs'`,
+      siteA,
+    );
+    if (!project) throw new Error('fixture project missing');
+    await execute(
+      `INSERT INTO sources (project_id, kind, repo, ref) VALUES (?, 'github_push', 'o/r', 'main')`,
+      project.id,
+    );
+    const second = await failure(
+      execute(
+        `INSERT INTO sources (project_id, kind, repo, ref) VALUES (?, 'github_push', 'o/r2', 'main')`,
+        project.id,
+      ),
+    );
+    expect(second.message).toMatch(/UNIQUE constraint failed/i);
+    expect(await rows(`SELECT id FROM sources WHERE project_id = ?`, project.id)).toHaveLength(1);
+  });
+
+  it('F17: maintenance is one fixed row and registry_audit refuses a duplicate explicit id', async () => {
+    const second = await failure(execute(`INSERT INTO maintenance (id, purging) VALUES (2, 0)`));
+    expect(second.message).toMatch(/CHECK constraint failed/i);
+    const moved = await failure(execute(`UPDATE maintenance SET id = 2`));
+    expect(moved.message).toContain('the maintenance row id is permanent');
+    await execute(`INSERT INTO registry_audit (id, action, status) VALUES (424242, 'dup_probe', 'ok')`);
+    const duplicate = await failure(
+      execute(`INSERT INTO registry_audit (id, action, status) VALUES (424242, 'dup_probe', 'ok')`),
+    );
+    expect(duplicate.message).toContain('registry_audit is append-only');
   });
 });
