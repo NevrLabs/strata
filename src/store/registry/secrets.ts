@@ -11,22 +11,13 @@ import { env } from 'cloudflare:workers';
 import { b64u, unb64u } from '../../auth/cookies';
 import { registryAudit } from './audit';
 import { registryDb } from './db';
-import {
-  RegistryError,
-  translateConflict,
-  type Operator,
-  type RegistrySecretKind,
-  type SecretRow,
-} from './types';
+import { RegistryError, type Operator, type RegistrySecretKind, type SecretRow } from './types';
 
 const SECRET_COLUMNS = `id, site_id, project_id, kind, name, key_version, created_at,
   rotated_at, revoked_at`;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-/** ISO `YYYY-MM-DD HH:MM:SS` computed once in the store and bound into a batch. */
-const nowIso = (): string => new Date().toISOString().slice(0, 19).replace('T', ' ');
 
 /** L4: the key is 32 bytes written as base64; any other decoded length refuses. */
 async function registryKey(): Promise<CryptoKey> {
@@ -95,17 +86,14 @@ export async function putSecret(operator: Operator, input: PutSecretInput): Prom
       input.name,
       ciphertext,
     );
-  const audit = registryAudit(db, operator, {
+  const audit = registryAudit(db, {
+    actor_sub: operator.sub,
     site_id: input.site_id ?? null,
     action: 'secret_rotate',
     status: 'ok',
     detail_json: { kind: input.kind, name: input.name, action: 'put' },
   });
-  const results = await db
-    .batch<SecretRow>([insert, audit])
-    .catch((error: unknown): never =>
-      translateConflict(error, `an active ${input.kind} secret already exists for this site or project`),
-    );
+  const results = await db.batch<SecretRow>([insert, audit]);
   return results[0].results[0];
 }
 
@@ -127,96 +115,49 @@ async function activeSecret(id: number): Promise<SecretLookup> {
   return row;
 }
 
-/**
- * Revoke-first (F1): one bound instant revokes the old row, and the successor,
- * the linked pull source's retarget and the audit are all gated on that same
- * revoke in one batch. A lost race changes nothing and answers 409.
- */
+/** A new sealed row with `rotated_at`; the old row's `revoked_at` set; one batch + audit. */
 export async function rotateSecret(operator: Operator, id: number, plaintext: string): Promise<SecretRow> {
   const db = registryDb();
   const current = await activeSecret(id);
   const ciphertext = await sealSecret(operator, plaintext);
-  const at = nowIso();
-  const revoke = db
-    .prepare(`UPDATE secrets SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`)
-    .bind(at, id);
   const insert = db
     .prepare(
       `INSERT INTO secrets (site_id, project_id, kind, name, ciphertext, key_version, rotated_at)
-       SELECT site_id, project_id, kind, name, ?, 1, ?
-       FROM secrets WHERE id = ? AND revoked_at = ?
+       VALUES (?, ?, ?, ?, ?, 1, datetime('now'))
        RETURNING ${SECRET_COLUMNS}`,
     )
-    .bind(ciphertext, at, id, at);
-  const retarget = db
-    .prepare(
-      `UPDATE sources SET credential_id = (SELECT id FROM secrets WHERE ciphertext = ?)
-       WHERE credential_id = ? AND EXISTS (SELECT 1 FROM secrets WHERE ciphertext = ?)`,
-    )
-    .bind(ciphertext, id, ciphertext);
-  const audit = db
-    .prepare(
-      `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json)
-       SELECT ?, ?, 'secret_rotate', 'ok', ?
-       WHERE EXISTS (SELECT 1 FROM secrets WHERE ciphertext = ?)`,
-    )
-    .bind(
-      operator.sub,
-      current.site_id,
-      JSON.stringify({ kind: current.kind, name: current.name, action: 'rotate', rotated_from: id }),
-      ciphertext,
-    );
-  const results = await db
-    .batch<SecretRow>([revoke, insert, retarget, audit])
-    .catch((error: unknown): never =>
-      translateConflict(error, `secret ${id} was already rotated or revoked`),
-    );
-  if (results[0].meta.changes !== 1) {
-    throw new RegistryError(409, `secret ${id} was already rotated or revoked`);
-  }
-  const row = results[1].results[0];
-  if (!row) throw new RegistryError(409, `secret ${id} was already rotated or revoked`);
-  return row;
+    .bind(current.site_id, current.project_id, current.kind, current.name, ciphertext);
+  const revoke = db
+    .prepare(`UPDATE secrets SET revoked_at = datetime('now') WHERE id = ? AND revoked_at IS NULL`)
+    .bind(id);
+  const audit = registryAudit(db, {
+    actor_sub: operator.sub,
+    site_id: current.site_id,
+    action: 'secret_rotate',
+    status: 'ok',
+    detail_json: { kind: current.kind, name: current.name, action: 'rotate', rotated_from: id },
+  });
+  const results = await db.batch<SecretRow>([insert, revoke, audit]);
+  return results[0].results[0];
 }
 
-/**
- * Revoke-first (F1): the revoke, the linked source cleared and the audit all
- * share one bound instant; a lost race answers 404 and writes nothing.
- */
 export async function revokeSecret(operator: Operator, id: number): Promise<void> {
   const db = registryDb();
   const current = await activeSecret(id);
-  const at = nowIso();
   const revoke = db
-    .prepare(`UPDATE secrets SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`)
-    .bind(at, id);
-  const clear = db
-    .prepare(
-      `UPDATE sources SET credential_id = NULL
-       WHERE credential_id = ? AND EXISTS (SELECT 1 FROM secrets WHERE id = ? AND revoked_at = ?)`,
-    )
-    .bind(id, id, at);
-  const audit = db
-    .prepare(
-      `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json)
-       SELECT ?, ?, 'secret_rotate', 'ok', ?
-       WHERE EXISTS (SELECT 1 FROM secrets WHERE id = ? AND revoked_at = ?)`,
-    )
-    .bind(
-      operator.sub,
-      current.site_id,
-      JSON.stringify({ kind: current.kind, name: current.name, action: 'revoke' }),
-      id,
-      at,
-    );
-  const results = await db.batch([revoke, clear, audit]);
-  if (results[0].meta.changes !== 1) throw new RegistryError(404, `secret ${id} not found`);
+    .prepare(`UPDATE secrets SET revoked_at = datetime('now') WHERE id = ? AND revoked_at IS NULL`)
+    .bind(id);
+  const audit = registryAudit(db, {
+    actor_sub: operator.sub,
+    site_id: current.site_id,
+    action: 'secret_rotate',
+    status: 'ok',
+    detail_json: { kind: current.kind, name: current.name, action: 'revoke' },
+  });
+  await db.batch([revoke, audit]);
 }
 
-/**
- * Ids, kind, name, key version and dates only: the returned shape carries no
- * ciphertext (K16).
- */
+/** Names and dates only: the returned shape carries no ciphertext (K16). */
 export async function listSecrets(operator: Operator, siteId: number): Promise<SecretRow[]> {
   const { results } = await registryDb()
     .prepare(
