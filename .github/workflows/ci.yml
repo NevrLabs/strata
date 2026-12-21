@@ -669,11 +669,11 @@ jobs:
             test/store/teaser.test.ts:3 \
             test/store/triggers.test.ts:5 \
             test/store/migration-0011.test.ts:4 \
-            test/registry/migration-registry.test.ts:5 \
-            test/registry/sites.test.ts:9 \
-            test/registry/builds.test.ts:6 \
-            test/registry/lease.test.ts:5 \
-            test/registry/secrets.test.ts:8; do
+            test/registry/migration-registry.test.ts:9 \
+            test/registry/sites.test.ts:18 \
+            test/registry/builds.test.ts:7 \
+            test/registry/lease.test.ts:8 \
+            test/registry/secrets.test.ts:14; do
             file="${spec%%:*}"
             minimum="${spec##*:}"
             echo "=== $file (at least $minimum cases)"
