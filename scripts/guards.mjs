@@ -10,7 +10,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, posix } from 'node:path';
 
 import ts from 'typescript';
 
@@ -176,6 +176,13 @@ function bunFindings(file, text) {
 /** K1 (F14, G3): lines of `file` that import the registry's raw database, audit builder or Bun opener outside their owners. */
 const REGISTRY_DB_TAIL = /(^|\/)registry\/(db|audit)(\.[cm]?[jt]sx?)?$/;
 const REGISTRY_OPENER_TAIL = /(^|\/)registry\/bun-registry(\.[cm]?[jt]sx?)?$/;
+/** The internals as resolved paths: a dynamic import of one is refused even in the store (RV3). */
+const REGISTRY_INTERNAL = /^src\/store\/registry\/(db|audit|bun-registry)(\.[cm]?[jt]sx?)?$/;
+/** A dynamic import with a literal specifier; a template without substitution is a literal too. */
+const DYNAMIC_IMPORT = new RegExp(`\\bimport${GAP}\\(${GAP}(['"\`])([^'"\`]+)\\1`, 'g');
+/** A relative specifier resolved against `file`'s directory, so `./db` inside the store names its real module. */
+const resolveSpecifier = (file, specifier) =>
+  specifier.startsWith('.') ? posix.normalize(posix.join(posix.dirname(file), specifier)) : specifier;
 function registryImportFindings(file, text) {
   if (!file.endsWith('.astro') && !SCRIPT_EXT.test(file)) return [];
   const dbAllowed = REGISTRY_DB_EXCEPT.test(file);
@@ -188,6 +195,19 @@ function registryImportFindings(file, text) {
       const dbHit = !dbAllowed && REGISTRY_DB_TAIL.test(specifier);
       const openerHit = !openerAllowed && REGISTRY_OPENER_TAIL.test(specifier);
       if (dbHit || openerHit) lines.add(lineOf(offset + imported.pos));
+    }
+  }
+  // A dynamic import's literal specifier, over comment-blanked whole text: an
+  // Astro template expression is neither frontmatter nor script, and from
+  // inside the store the internals are `./db` and `./audit`. The reported line
+  // is the specifier's.
+  const scanned = file.endsWith('.astro') ? astroCode(text) : blankJsComments(text);
+  for (const match of scanned.matchAll(DYNAMIC_IMPORT)) {
+    const specifier = resolveSpecifier(file, match[2]);
+    const dbHit = REGISTRY_DB_TAIL.test(specifier) && !dbAllowed;
+    const openerHit = REGISTRY_OPENER_TAIL.test(specifier) && !openerAllowed;
+    if (dbHit || openerHit || REGISTRY_INTERNAL.test(specifier)) {
+      lines.add(lineOf(match.index + match[0].indexOf(match[1])));
     }
   }
   return [...lines].sort((left, right) => left - right);

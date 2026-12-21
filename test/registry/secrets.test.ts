@@ -302,6 +302,8 @@ describe('registry secrets (L4, K15, K16)', () => {
     expect(writeOtherSite).toBeInstanceOf(RegistryError);
     expect((writeOtherSite as RegistryError).status).toBe(400);
     expect(await rows(`SELECT id FROM secrets WHERE name = 'write-b'`)).toEqual([]);
+    // K12: a refused put writes no success row — its audit is gated on the inserted ciphertext.
+    expect(await rows(`SELECT id FROM registry_audit WHERE detail_json LIKE '%"name":"write-b"%'`)).toEqual([]);
 
     const writeSameSite = await putSecret(admin, {
       site_id: siteA,
@@ -312,6 +314,7 @@ describe('registry secrets (L4, K15, K16)', () => {
     });
     expect(writeSameSite.site_id).toBe(siteA);
     expect(writeSameSite.project_id).toBe(projectA.id);
+    expect(await rows(`SELECT id FROM registry_audit WHERE detail_json LIKE '%"name":"write-a"%'`)).toHaveLength(1);
   });
 
   it('F1: a revoke that loses its own race after the pre-read answers 404 and writes no audit', async () => {
