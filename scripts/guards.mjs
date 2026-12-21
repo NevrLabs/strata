@@ -158,6 +158,7 @@ for (const file of sources.filter((path) => /\.(ts|mjs|astro|js)$/.test(path))) 
 const fixtures = [
   'test/fixtures/k1-violation.ts',
   'test/fixtures/k1-violation.mjs',
+  'test/fixtures/k12-registry-violation.ts',
   'test/fixtures/src/plugin/k1-bun-violation.mjs',
   'test/fixtures/src/plugin/k1-bun-double.js',
   'test/fixtures/src/plugin/k1-astro-violation.astro',
@@ -166,7 +167,11 @@ const fixtures = [
   'test/fixtures/src/plugin/k1-astro-allowed.astro',
   'test/fixtures/src/plugin/k1-astro-bom.astro',
   'test/fixtures/src/plugin/k1-comment-example.ts',
+  'test/fixtures/src/plugin/k1-registry-route.ts',
   'test/fixtures/src/store/bun-adapter.ts',
+  'test/fixtures/src/store/k1-registry-in-store.ts',
+  'test/fixtures/src/store/registry/allowed.ts',
+  'test/fixtures/src/control/k1-prepare.ts',
   'test/fixtures/src/bun/types.d.ts',
 ];
 for (const fixture of fixtures) {

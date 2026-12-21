@@ -23,18 +23,27 @@ const FILES = {
   },
 };
 
+// Throwaway test key (32 bytes, base64) — not a real secret (R1, L4).
+const TEST_REGISTRY_KEY = 'QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=';
+const registry = openBunDb(':memory:');
+applyMigrations(registry.raw, loadMigrations('migrations/registry'));
+
 const runtime: {
   DB: unknown;
   FILES: unknown;
   OPERATOR_TOKEN: string;
   MIGRATION_DB: unknown;
   TEST_MIGRATIONS: { name: string; queries: string[] }[];
+  REGISTRY: unknown;
+  STRATA_REGISTRY_KEY: string;
 } = {
   DB: null,
   FILES,
   OPERATOR_TOKEN: 'test-operator-token',
   MIGRATION_DB: openBunDb(':memory:'),
   TEST_MIGRATIONS: [],
+  REGISTRY: registry,
+  STRATA_REGISTRY_KEY: TEST_REGISTRY_KEY,
 };
 (globalThis as unknown as { __STRATA_ENV__: typeof runtime }).__STRATA_ENV__ = runtime;
 

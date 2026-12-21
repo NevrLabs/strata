@@ -1,7 +1,7 @@
 import tseslint from 'typescript-eslint';
 
 // K1's rules ship with the package (`eslint.k1.mjs`, exported as `./eslint/k1`).
-import { BUN_SQLITE_ALLOWED, BUN_SQLITE_IMPORT, D1_SYNTAX, ENV_IMPORT } from './eslint.k1.mjs';
+import { BUN_SQLITE_ALLOWED, BUN_SQLITE_IMPORT, D1_SYNTAX, ENV_IMPORT, REGISTRY_ALLOWED, REGISTRY_SYNTAX } from './eslint.k1.mjs';
 
 /** Every script extension, so a `.js`/`.mjs`/`.tsx` file cannot step around K1. */
 const EXT = '{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
@@ -11,6 +11,7 @@ const STORE_IMPORTS = { paths: [...ENV_IMPORT.paths, ...BUN_SQLITE_IMPORT.paths]
 
 /** Fixtures take the same path decision as real source (design v0.8 L14). */
 const FIXTURE_BUN_ALLOWED = BUN_SQLITE_ALLOWED.map((path) => `test/fixtures/${path}`);
+const FIXTURE_REGISTRY_ALLOWED = REGISTRY_ALLOWED.map((path) => `test/fixtures/${path}`);
 
 export default [
   {
@@ -43,7 +44,7 @@ export default [
     // for the same K1 patterns.
     files: [`src/**/*.${EXT}`, `cli/**/*.${EXT}`, `scripts/**/*.${EXT}`, `*.${EXT}`, `test/**/*.${EXT}`],
     rules: {
-      'no-restricted-syntax': ['error', ...D1_SYNTAX],
+      'no-restricted-syntax': ['error', ...D1_SYNTAX, ...REGISTRY_SYNTAX],
       'no-restricted-imports': ['error', STORE_IMPORTS],
     },
   },
@@ -51,7 +52,10 @@ export default [
     // K1's Workers exceptions (design §7): the store, the pre-Reader session
     // lookup, and the test harness that applies migrations to the ephemeral D1.
     // `bun:sqlite` is not a Workers binding: it stays restricted here until the
-    // one Bun allowlist below.
+    // one Bun allowlist below. The registry binding stays restricted to
+    // `src/store/registry/` (design v0.8 L14, R1); `test/registry/**` shares
+    // the D1-syntax exception its migration test needs, with REGISTRY syntax
+    // still restricted.
     files: [
       'src/store/**',
       'src/auth/sessions.ts',
@@ -59,8 +63,12 @@ export default [
       'test/archive.ts',
       'test/sync/db.ts',
       'test/store/migration-0011.test.ts',
+      'test/registry/**',
     ],
-    rules: { 'no-restricted-syntax': 'off', 'no-restricted-imports': ['error', BUN_SQLITE_IMPORT] },
+    rules: {
+      'no-restricted-syntax': ['error', ...REGISTRY_SYNTAX],
+      'no-restricted-imports': ['error', BUN_SQLITE_IMPORT],
+    },
   },
   {
     // Auth routes and the middleware read OIDC vars and secrets from `env`
@@ -81,7 +89,7 @@ export default [
     files: ['test/fixtures/**'],
     rules: {
       // The fixtures prove the import rule as well, so it is back on for them.
-      'no-restricted-syntax': ['error', ...D1_SYNTAX],
+      'no-restricted-syntax': ['error', ...D1_SYNTAX, ...REGISTRY_SYNTAX],
       'no-restricted-imports': ['error', STORE_IMPORTS],
     },
   },
@@ -91,5 +99,12 @@ export default [
     // the Workers `env` import stays restricted.
     files: [...BUN_SQLITE_ALLOWED, ...FIXTURE_BUN_ALLOWED],
     rules: { 'no-restricted-imports': ['error', ENV_IMPORT] },
+  },
+  {
+    // The one registry allowlist (design v0.8 L14, R1): the registry store and
+    // its fixture mirror. Load-bearing last: the fixture block above restricts
+    // syntax, this turns it off for the allowlisted paths alone.
+    files: [...REGISTRY_ALLOWED, ...FIXTURE_REGISTRY_ALLOWED, 'test/setup.ts'],
+    rules: { 'no-restricted-syntax': 'off' },
   },
 ];

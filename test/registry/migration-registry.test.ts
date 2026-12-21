@@ -1,0 +1,142 @@
+/**
+ * R1 — the registry schema's contracts (design v0.8 §4.1, §4.3; K12):
+ * every table, index and trigger present, foreign keys enforced, each CHECK
+ * enumeration refuses a bad value, the UNIQUE constraints hold, and
+ * `registry_audit` and `maintenance` refuse the writes the triggers forbid.
+ */
+import { describe, expect, it } from 'vitest';
+
+import { execute, failure, one, rows } from './helpers';
+
+async function fixtureSite(slug: string): Promise<number> {
+  let row = await one<{ id: number }>(`SELECT id FROM sites WHERE slug = ?`, slug);
+  if (!row) {
+    await execute(`INSERT INTO sites (slug, name, runtime) VALUES (?, 'Fixture', 'bun')`, slug);
+    row = await one<{ id: number }>(`SELECT id FROM sites WHERE slug = ?`, slug);
+  }
+  if (!row) throw new Error('fixture site missing');
+  return row.id;
+}
+
+describe('registry migration 0001', () => {
+  it('creates the ten tables, the seven indexes and the three triggers; foreign_key_check is empty', async () => {
+    const tables = (
+      await rows<{ name: string }>(
+        `SELECT name FROM sqlite_master WHERE type = 'table'
+         AND name NOT LIKE 'sqlite_%' AND name <> 'strata_migrations' ORDER BY name`,
+      )
+    ).map((row) => row.name);
+    expect(tables).toEqual([
+      'builds',
+      'deploys',
+      'maintenance',
+      'operators',
+      'projects',
+      'registry_audit',
+      'secrets',
+      'site_lease',
+      'sites',
+      'sources',
+    ]);
+
+    const indexes = (
+      await rows<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'index'`)
+    ).map((row) => row.name);
+    for (const name of [
+      'builds_site_state',
+      'deploys_site',
+      'sources_project',
+      'secrets_site',
+      'secrets_project',
+      'projects_site',
+      'registry_audit_at',
+    ]) {
+      expect(indexes).toContain(name);
+    }
+
+    const triggers = (
+      await rows<{ name: string }>(
+        `SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name`,
+      )
+    ).map((row) => row.name);
+    expect(triggers).toEqual([
+      'maintenance_no_delete',
+      'registry_audit_no_delete',
+      'registry_audit_no_update',
+    ]);
+
+    expect(await rows(`PRAGMA foreign_key_check`)).toEqual([]);
+    expect(await rows(`SELECT id, purging FROM maintenance`)).toEqual([{ id: 1, purging: 0 }]);
+  });
+
+  it('refuses one bad value per CHECK enumeration', async () => {
+    const siteId = await fixtureSite('check-site');
+    const cases: { name: string; sql: string; args?: unknown[] }[] = [
+      { name: 'sites.runtime', sql: `INSERT INTO sites (slug, name, runtime) VALUES ('bad-runtime', 'B', 'deno')` },
+      { name: 'sites.target', sql: `INSERT INTO sites (slug, name, runtime, target) VALUES ('bad-target', 'B', 'bun', 'vercel')` },
+      { name: 'sites.home', sql: `INSERT INTO sites (slug, name, runtime, home) VALUES ('bad-home', 'B', 'bun', 'wiki')` },
+      { name: 'sites.restricted_mode', sql: `INSERT INTO sites (slug, name, runtime, restricted_mode) VALUES ('bad-mode', 'B', 'bun', 'public')` },
+      { name: 'projects.source_kind', sql: `INSERT INTO projects (site_id, slug, source_kind) VALUES (?, 'p-bad', 'ftp')`, args: [siteId] },
+      { name: 'builds.kind', sql: `INSERT INTO builds (site_id, kind, trigger, mode) VALUES (?, 'compile', 'push', 'static')`, args: [siteId] },
+      { name: 'builds.trigger', sql: `INSERT INTO builds (site_id, kind, trigger, mode) VALUES (?, 'site', 'cron', 'static')`, args: [siteId] },
+      { name: 'builds.state', sql: `INSERT INTO builds (site_id, kind, trigger, mode, state) VALUES (?, 'site', 'push', 'static', 'paused')`, args: [siteId] },
+      { name: 'builds.runner', sql: `INSERT INTO builds (site_id, kind, trigger, mode, runner) VALUES (?, 'site', 'push', 'static', 'runner-x')`, args: [siteId] },
+      { name: 'builds.mode', sql: `INSERT INTO builds (site_id, kind, trigger, mode) VALUES (?, 'site', 'push', 'hybrid')`, args: [siteId] },
+      { name: 'deploys.kind', sql: `INSERT INTO deploys (site_id, kind, state) VALUES (?, 'rollback', 'pending')`, args: [siteId] },
+      { name: 'deploys.state', sql: `INSERT INTO deploys (site_id, kind, state) VALUES (?, 'deploy', 'switching-off')`, args: [siteId] },
+      { name: 'secrets.kind', sql: `INSERT INTO secrets (site_id, kind, name, ciphertext) VALUES (?, 'session', 's', 'v1:a:b')`, args: [siteId] },
+    ];
+    for (const testCase of cases) {
+      let error: Error | null = null;
+      try {
+        await execute(testCase.sql, ...(testCase.args ?? []));
+      } catch (caught) {
+        error = caught instanceof Error ? caught : new Error(String(caught));
+      }
+      expect(`${testCase.name}: ${error ? 'refused' : 'ACCEPTED'}`).toBe(`${testCase.name}: refused`);
+      expect(`${testCase.name}: ${error?.message ?? ''}`).toMatch(/CHECK constraint failed/i);
+    }
+  });
+
+  it('refuses duplicate site slugs and duplicate project slugs within one site, allowing the same slug on another site', async () => {
+    const siteA = await fixtureSite('unique-a');
+    const siteB = await fixtureSite('unique-b');
+
+    await execute(`INSERT INTO projects (site_id, slug, source_kind) VALUES (?, 'docs', 'github_pull')`, siteA);
+    await execute(`INSERT INTO projects (site_id, slug, source_kind) VALUES (?, 'docs', 'github_pull')`, siteB);
+    const duplicateProject = await failure(
+      execute(`INSERT INTO projects (site_id, slug, source_kind) VALUES (?, 'docs', 'github_pull')`, siteA),
+    );
+    expect(duplicateProject.message).toMatch(/UNIQUE constraint failed/i);
+
+    const duplicateSite = await failure(
+      execute(`INSERT INTO sites (slug, name, runtime) VALUES ('unique-a', 'Dup', 'bun')`),
+    );
+    expect(duplicateSite.message).toMatch(/UNIQUE constraint failed/i);
+  });
+
+  it('enforces foreign keys', async () => {
+    const error = await failure(
+      execute(`INSERT INTO projects (site_id, slug, source_kind) VALUES (999999, 'orphan', 'wysiwyg')`),
+    );
+    expect(error.message).toMatch(/FOREIGN KEY constraint failed/i);
+  });
+
+  it('K12: registry_audit refuses UPDATE and DELETE; maintenance refuses DELETE', async () => {
+    await execute(`INSERT INTO registry_audit (action, status) VALUES ('trigger_probe', 'ok')`);
+
+    const update = await failure(execute(`UPDATE registry_audit SET action = 'x'`));
+    expect(update.message).toContain('registry_audit is append-only');
+
+    const remove = await failure(execute(`DELETE FROM registry_audit`));
+    expect(remove.message).toContain('registry_audit is append-only');
+
+    const maintenance = await failure(execute(`DELETE FROM maintenance`));
+    expect(maintenance.message).toContain('the maintenance row is permanent');
+
+    const kept = await rows<{ action: string }>(
+      `SELECT action FROM registry_audit WHERE action = 'trigger_probe'`,
+    );
+    expect(kept.length).toBe(1);
+  });
+});

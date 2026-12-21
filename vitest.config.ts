@@ -18,11 +18,14 @@ export default defineConfig({
       miniflare: {
         compatibilityDate: '2026-12-01',
         compatibilityFlags: ['nodejs_compat'],
-        d1Databases: ['DB', 'MIGRATION_DB'],
+        d1Databases: ['DB', 'MIGRATION_DB', 'REGISTRY'],
         r2Buckets: ['FILES'],
         bindings: {
           TEST_MIGRATIONS: await readD1Migrations('./migrations'),
+          TEST_REGISTRY_MIGRATIONS: await readD1Migrations('./migrations/registry'),
           OPERATOR_TOKEN: 'test-operator-token',
+          // Throwaway test key (32 bytes, base64) — not a real secret (R1, L4).
+          STRATA_REGISTRY_KEY: 'QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=',
         },
       },
     })),

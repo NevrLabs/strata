@@ -30,12 +30,25 @@ import { migrate } from './bun-migrate';
  * not a real directory is refused.
  */
 export function defaultMigrations(): string {
-  const candidates = [
+  return resolveMigrations([
     join(process.cwd(), 'node_modules', '@nevrlabs', 'strata', 'migrations'),
     fileURLToPath(new URL('../../node_modules/@nevrlabs/strata/migrations', import.meta.url)),
     fileURLToPath(new URL('../../migrations', import.meta.url)),
     join(process.cwd(), 'migrations'),
-  ];
+  ]);
+}
+
+/** R1 (design v0.8 §4.1, §11): the registry's migrations, resolved the same way. */
+export function defaultRegistryMigrations(): string {
+  return resolveMigrations([
+    join(process.cwd(), 'node_modules', '@nevrlabs', 'strata', 'migrations', 'registry'),
+    fileURLToPath(new URL('../../node_modules/@nevrlabs/strata/migrations/registry', import.meta.url)),
+    fileURLToPath(new URL('../../migrations/registry', import.meta.url)),
+    join(process.cwd(), 'migrations', 'registry'),
+  ]);
+}
+
+function resolveMigrations(candidates: readonly string[]): string {
   for (const candidate of candidates) {
     let info: Stats;
     try {
@@ -58,6 +71,10 @@ export function defaultMigrations(): string {
 export interface BunEnv {
   DB: BunD1Database;
   FILES: BunFileStore;
+  /** R1: the control plane's registry binding, assembled by R2; never for a site. */
+  REGISTRY?: BunD1Database;
+  /** R1 (L4): the registry's sealing key, 32 bytes base64. */
+  STRATA_REGISTRY_KEY?: string;
   OIDC_ISSUER?: string;
   OIDC_CLIENT_ID?: string;
   OIDC_CLIENT_SECRET?: string;
@@ -173,6 +190,7 @@ export function initBunEnv(dataDir: string, migrationsDir = defaultMigrations())
     OIDC_AGENT_AUDIENCE: read('OIDC_AGENT_AUDIENCE'),
     SESSION_SECRET: read('SESSION_SECRET'),
     OPERATOR_TOKEN: read('OPERATOR_TOKEN'),
+    STRATA_REGISTRY_KEY: read('STRATA_REGISTRY_KEY'),
     GITHUB_APP_ID: readSecret('APP_ID'),
     GITHUB_APP_PRIVATE_KEY: readSecret('APP_PRIVATE_KEY'),
     GITHUB_INSTALLATION_ID: readSecret('INSTALLATION_ID'),
@@ -184,6 +202,38 @@ export function closeBunEnv(): void {
   currentDb?.close();
   currentDb = null;
   current = null;
+}
+
+/**
+ * R1 (design v0.8 §4.1, L14, §11): opens `<dataDir>/registry.db` under the
+ * same three private-tree checks the site database gets (#66), applies
+ * `migrations/registry/*.sql` through `migrate()`, and returns only
+ * `{ prepare, batch }` — never the owner handle.
+ */
+export function openBunRegistry(
+  dataDir: string,
+  migrationsDir = defaultRegistryMigrations(),
+): BunD1Database {
+  if (!dataDir) throw new Error('the registry data directory is required');
+  const root = resolve(dataDir);
+  validateDirectory(root, 'data directory');
+  const dbPath = join(root, 'registry.db');
+  const existing = inspect(dbPath);
+  if (existing) validateDatabaseFile(dbPath, existing);
+  else {
+    const fd = openSync(dbPath, 'wx', 0o600);
+    closeSync(fd);
+    validateDatabaseFile(dbPath, lstatSync(dbPath));
+  }
+  const db = openBunDb(dbPath);
+  try {
+    migrate(db.raw, migrationsDir);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  const { prepare, batch } = db;
+  return { prepare, batch };
 }
 
 /**

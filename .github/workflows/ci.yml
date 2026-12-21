@@ -668,7 +668,12 @@ jobs:
             test/store/namespaces.test.ts:4 \
             test/store/teaser.test.ts:3 \
             test/store/triggers.test.ts:5 \
-            test/store/migration-0011.test.ts:4; do
+            test/store/migration-0011.test.ts:4 \
+            test/registry/migration-registry.test.ts:5 \
+            test/registry/sites.test.ts:9 \
+            test/registry/builds.test.ts:6 \
+            test/registry/lease.test.ts:5 \
+            test/registry/secrets.test.ts:8; do
             file="${spec%%:*}"
             minimum="${spec##*:}"
             echo "=== $file (at least $minimum cases)"
@@ -800,7 +805,7 @@ jobs:
           }
           log=/tmp/b2-env-test.log
           bun test ./test/bun/env.test.ts 2>&1 | tee "$log"
-          check_summary "$log" 10
+          check_summary "$log" 11
 
       - name: Seed the Bun HTTP data directory through the store
         if: ${{ !cancelled() }}

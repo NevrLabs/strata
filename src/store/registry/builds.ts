@@ -1,0 +1,181 @@
+/**
+ * R1 — the registry's `builds` store (design v0.8 §4.1, §4.3; O7). The build
+ * state of record: `running -> staged -> switching -> active`, or `failed` /
+ * `stale`. Each move is one conditional UPDATE with `changes` checked; a
+ * refused move is a 409.
+ */
+import { registryAudit } from './audit';
+import { registryDb } from './db';
+import {
+  RegistryError,
+  type Build,
+  type BuildKind,
+  type BuildMode,
+  type BuildRunner,
+  type BuildState,
+  type BuildTrigger,
+  type Operator,
+} from './types';
+
+const BUILD_COLUMNS = `id, site_id, project_id, kind, trigger, state, generation,
+  source_commit, compiler_commit, compiler_sha256, runner_version, runner, mode,
+  log_tail, error_category, receipt_json, created_at, started_at, finished_at`;
+
+/** §4.1: `log_tail` is bounded to the last 8,192 characters. */
+export const LOG_TAIL_LIMIT = 8192;
+
+export interface QueueBuildInput {
+  site_id: number;
+  project_id?: number | null;
+  kind: BuildKind;
+  trigger: BuildTrigger;
+  mode: BuildMode;
+  runner?: BuildRunner;
+  generation?: number | null;
+  source_commit?: string | null;
+  compiler_commit?: string | null;
+  compiler_sha256?: string | null;
+  runner_version?: string | null;
+  receipt_json?: string | null;
+}
+
+export async function queueBuild(operator: Operator, input: QueueBuildInput): Promise<Build> {
+  const db = registryDb();
+  // §4.1: generation is static builds only; a server build has no fence.
+  const generation = input.mode === 'static' ? (input.generation ?? null) : null;
+  const insert = db
+    .prepare(
+      `INSERT INTO builds (site_id, project_id, kind, trigger, state, generation, source_commit,
+         compiler_commit, compiler_sha256, runner_version, runner, mode, receipt_json)
+       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)
+       RETURNING ${BUILD_COLUMNS}`,
+    )
+    .bind(
+      input.site_id,
+      input.project_id ?? null,
+      input.kind,
+      input.trigger,
+      generation,
+      input.source_commit ?? null,
+      input.compiler_commit ?? null,
+      input.compiler_sha256 ?? null,
+      input.runner_version ?? null,
+      input.runner ?? 'local',
+      input.mode,
+      input.receipt_json ?? null,
+    );
+  const audit = registryAudit(db, {
+    actor_sub: operator.sub,
+    site_id: input.site_id,
+    action: 'build_queued',
+    status: 'ok',
+    detail_json: {
+      kind: input.kind,
+      trigger: input.trigger,
+      mode: input.mode,
+      project_id: input.project_id ?? null,
+    },
+  });
+  const results = await db.batch<Build>([insert, audit]);
+  return results[0].results[0];
+}
+
+export async function getBuild(operator: Operator, id: number): Promise<Build | null> {
+  return registryDb()
+    .prepare(`SELECT ${BUILD_COLUMNS} FROM builds WHERE id = ?`)
+    .bind(id)
+    .first<Build>();
+}
+
+export async function listBuilds(operator: Operator, siteId: number, state?: BuildState): Promise<Build[]> {
+  const db = registryDb();
+  if (state === undefined) {
+    const { results } = await db
+      .prepare(`SELECT ${BUILD_COLUMNS} FROM builds WHERE site_id = ? ORDER BY id`)
+      .bind(siteId)
+      .all<Build>();
+    return results;
+  }
+  const { results } = await db
+    .prepare(`SELECT ${BUILD_COLUMNS} FROM builds WHERE site_id = ? AND state = ? ORDER BY id`)
+    .bind(siteId, state)
+    .all<Build>();
+  return results;
+}
+
+async function move(
+  id: number,
+  from: BuildState,
+  to: BuildState,
+  extraSet = '',
+  extraValues: readonly unknown[] = [],
+): Promise<void> {
+  const result = await registryDb()
+    .prepare(`UPDATE builds SET state = ?${extraSet} WHERE id = ? AND state = ?`)
+    .bind(to, ...extraValues, id, from)
+    .run();
+  if (result.meta.changes !== 1) {
+    throw new RegistryError(409, `build ${id} cannot move from ${from} to ${to}`);
+  }
+}
+
+export async function markBuildRunning(operator: Operator, id: number): Promise<void> {
+  await move(id, 'queued', 'running', ', started_at = datetime(\'now\')');
+}
+
+export async function markBuildStaged(operator: Operator, id: number): Promise<void> {
+  await move(id, 'running', 'staged');
+}
+
+/** §4.1: only a staged build moves to switching. */
+export async function markBuildSwitching(operator: Operator, id: number): Promise<void> {
+  await move(id, 'staged', 'switching');
+}
+
+/** §4.1: only a switching build moves to active. */
+export async function markBuildActive(operator: Operator, id: number): Promise<void> {
+  await move(id, 'switching', 'active', ', finished_at = datetime(\'now\')');
+}
+
+/**
+ * ASSUMPTION: §4.1 does not name the states a failed build may move from; a
+ * build can fail before staging, so any non-terminal state is admitted.
+ */
+export async function markBuildFailed(
+  operator: Operator,
+  id: number,
+  errorCategory: string | null = null,
+): Promise<void> {
+  const result = await registryDb()
+    .prepare(
+      `UPDATE builds SET state = 'failed', error_category = COALESCE(?, error_category),
+         finished_at = datetime('now')
+       WHERE id = ? AND state IN ('queued', 'running', 'staged', 'switching')`,
+    )
+    .bind(errorCategory, id)
+    .run();
+  if (result.meta.changes !== 1) {
+    throw new RegistryError(409, `build ${id} cannot move to failed`);
+  }
+}
+
+/** §2.2: a staged build whose generation is no longer current becomes stale. */
+export async function markBuildStale(operator: Operator, id: number): Promise<void> {
+  await move(id, 'staged', 'stale', ', finished_at = datetime(\'now\')');
+}
+
+export async function setBuildLogTail(
+  operator: Operator,
+  id: number,
+  logTail: string | null,
+  errorCategory?: string | null,
+): Promise<void> {
+  const bounded = logTail === null || logTail.length <= LOG_TAIL_LIMIT ? logTail : logTail.slice(-LOG_TAIL_LIMIT);
+  const result = await registryDb()
+    .prepare(
+      `UPDATE builds SET log_tail = ?, error_category = COALESCE(?, error_category) WHERE id = ?`,
+    )
+    .bind(bounded, errorCategory ?? null, id)
+    .run();
+  if (result.meta.changes !== 1) throw new RegistryError(404, `build ${id} not found`);
+}
