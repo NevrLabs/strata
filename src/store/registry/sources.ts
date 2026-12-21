@@ -12,8 +12,9 @@ const SOURCE_COLUMNS = `id, project_id, kind, repo, ref, glob, path_prefix, push
 
 const CREDENTIAL_EXISTS = `EXISTS (
   SELECT 1 FROM secrets s
-  JOIN projects p ON p.id = ?
-  WHERE s.id = ? AND s.kind = 'github_pull' AND s.revoked_at IS NULL AND s.site_id = p.site_id
+  JOIN projects p ON p.id = s.project_id
+  WHERE s.id = ? AND s.kind = 'github_pull' AND s.revoked_at IS NULL
+    AND s.project_id = ? AND s.site_id = p.site_id
 )`;
 
 export interface CreateSourceInput {
@@ -44,8 +45,8 @@ export async function createSource(operator: Operator, input: CreateSourceInput)
       input.project_id,
       JSON.stringify({ project_id: input.project_id, kind: input.kind, repo, ref }),
       credentialId,
-      input.project_id,
       credentialId,
+      input.project_id,
     );
   const insert = db
     .prepare(
@@ -66,8 +67,8 @@ export async function createSource(operator: Operator, input: CreateSourceInput)
       input.push_audience ?? null,
       credentialId,
       credentialId,
-      input.project_id,
       credentialId,
+      input.project_id,
     );
   try {
     const results = await db.batch<Source>([audit, insert]);
@@ -75,7 +76,7 @@ export async function createSource(operator: Operator, input: CreateSourceInput)
     if (!source) {
       throw new RegistryError(
         409,
-        `credential ${credentialId} is not an active github_pull secret of the project's site`,
+        `credential ${credentialId} is not an active github_pull secret of the project`,
       );
     }
     return source;
@@ -121,20 +122,18 @@ export async function updateSource(operator: Operator, id: number, patch: Source
       JSON.stringify({ project_id: current.project_id, keys: changedKeys }),
       id,
       credentialRequired ? 1 : 0,
-      current.project_id,
       credentialId,
+      current.project_id,
     );
-  const guard = credentialRequired
-    ? ` AND EXISTS (SELECT 1 FROM secrets s JOIN projects p ON p.id = ? WHERE s.id = ? AND s.kind = 'github_pull' AND s.revoked_at IS NULL AND s.site_id = p.site_id)`
-    : '';
+  const guard = credentialRequired ? ` AND ${CREDENTIAL_EXISTS}` : '';
   const update = db
     .prepare(`UPDATE sources SET ${sets.join(', ')} WHERE id = ?${guard}`)
-    .bind(...values, id, ...(credentialRequired ? [current.project_id, credentialId] : []));
+    .bind(...values, id, ...(credentialRequired ? [credentialId, current.project_id] : []));
   const results = await db.batch([audit, update]);
   if (results[1].meta.changes !== 1) {
     throw new RegistryError(
       409,
-      `credential ${credentialId} is not an active github_pull secret of the project's site`,
+      `credential ${credentialId} is not an active github_pull secret of the project`,
     );
   }
   const source = await getSource(operator, id);

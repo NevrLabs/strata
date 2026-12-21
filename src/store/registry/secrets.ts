@@ -9,7 +9,6 @@
 import { env } from 'cloudflare:workers';
 
 import { b64u, unb64u } from '../../auth/cookies';
-import { registryAudit } from './audit';
 import { registryDb } from './db';
 import {
   RegistryError,
@@ -81,32 +80,77 @@ export interface PutSecretInput {
 /** Seals, inserts, and batches `secret_rotate` naming kind and name, never the value. */
 export async function putSecret(operator: Operator, input: PutSecretInput): Promise<SecretRow> {
   const db = registryDb();
+  const projectId = input.project_id ?? null;
+  const requestedSite = input.site_id ?? null;
+  let siteId = requestedSite;
+  if (input.kind === 'github_pull') {
+    if (projectId === null) {
+      throw new RegistryError(400, 'a github_pull secret requires an owning project');
+    }
+    const owner = await db
+      .prepare(`SELECT site_id FROM projects WHERE id = ?`)
+      .bind(projectId)
+      .first<{ site_id: number }>();
+    if (!owner) throw new RegistryError(400, `project ${projectId} not found`);
+    if (requestedSite !== null && requestedSite !== owner.site_id) {
+      throw new RegistryError(400, `project ${projectId} is not on site ${requestedSite}`);
+    }
+    siteId = owner.site_id;
+  }
   const ciphertext = await sealSecret(operator, input.plaintext);
-  const insert = db
+  const insert =
+    input.kind === 'github_pull'
+      ? db
+          .prepare(
+            `INSERT INTO secrets (site_id, project_id, kind, name, ciphertext, key_version)
+             SELECT p.site_id, p.id, 'github_pull', ?, ?, 1 FROM projects p WHERE p.id = ?
+             RETURNING ${SECRET_COLUMNS}`,
+          )
+          .bind(input.name, ciphertext, projectId)
+      : db
+          .prepare(
+            `INSERT INTO secrets (site_id, project_id, kind, name, ciphertext, key_version)
+             SELECT ?, ?, ?, ?, ?, 1
+             WHERE ? IS NULL OR (SELECT site_id FROM projects WHERE id = ?) = ?
+             RETURNING ${SECRET_COLUMNS}`,
+          )
+          .bind(
+            requestedSite,
+            projectId,
+            input.kind,
+            input.name,
+            ciphertext,
+            projectId,
+            projectId,
+            requestedSite,
+          );
+  const audit = db
     .prepare(
-      `INSERT INTO secrets (site_id, project_id, kind, name, ciphertext, key_version)
-       VALUES (?, ?, ?, ?, ?, 1)
-       RETURNING ${SECRET_COLUMNS}`,
+      `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json)
+       SELECT ?, ?, 'secret_rotate', 'ok', ?
+       WHERE EXISTS (SELECT 1 FROM secrets WHERE ciphertext = ?)`,
     )
     .bind(
-      input.site_id ?? null,
-      input.project_id ?? null,
-      input.kind,
-      input.name,
+      operator.sub,
+      siteId,
+      JSON.stringify({ kind: input.kind, name: input.name, action: 'put' }),
       ciphertext,
     );
-  const audit = registryAudit(db, operator, {
-    site_id: input.site_id ?? null,
-    action: 'secret_rotate',
-    status: 'ok',
-    detail_json: { kind: input.kind, name: input.name, action: 'put' },
-  });
   const results = await db
     .batch<SecretRow>([insert, audit])
     .catch((error: unknown): never =>
       translateConflict(error, `an active ${input.kind} secret already exists for this site or project`),
     );
-  return results[0].results[0];
+  const row = results[0].results[0];
+  if (!row) {
+    throw new RegistryError(
+      400,
+      input.kind === 'github_pull'
+        ? `project ${projectId} not found`
+        : `project ${projectId} is not on site ${requestedSite}`,
+    );
+  }
+  return row;
 }
 
 interface SecretLookup {
@@ -140,7 +184,7 @@ const revokeMarker = (): string =>
  * Revoke-first (F1): one batch — the revoke stamps its marker, and the
  * successor, the linked pull source's retarget and the audit are gated on it.
  * A racing revoke or rotation leaves another call's marker (or the original
- * ciphertext), so a lost race writes nothing and answers 409, whatever the
+ * ciphertext), so a lost race writes nothing and answers 404, whatever the
  * instants (K12: no success row for a transition this call did not make).
  */
 export async function rotateSecret(operator: Operator, id: number, plaintext: string): Promise<SecretRow> {

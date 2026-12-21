@@ -14,7 +14,13 @@ import { join, relative } from 'node:path';
 
 import ts from 'typescript';
 
-import { BUN_SQLITE_ALLOWED, REGISTRY_ALLOWED } from '../eslint.k1.mjs';
+import {
+  BUN_SQLITE_ALLOWED,
+  REGISTRY_ALLOWED,
+  REGISTRY_BUN_TEST_ALLOWED,
+  REGISTRY_CONTROL_ALLOWED,
+  REGISTRY_DB_ALLOWED,
+} from '../eslint.k1.mjs';
 import { declarationDrift, generateDeclaration } from './declaration.mjs';
 
 const failures = [];
@@ -33,9 +39,10 @@ const K1 = /env\s*(\.\s*DB\b|\[\s*['"]DB['"]\s*\])|(\.\s*|\[\s*['"])(prepare|bat
 
 /** K1 (design v0.8 L14, R1): the registry's binding belongs in `src/store/registry/`.
  * Matched over comment-blanked whole text (`registryFindings`), so a destructuring
- * may run over several lines; a quoted key (`{ 'REGISTRY': db }`) is a word too. */
+ * may run over several lines; a quoted key (`{ 'REGISTRY': db }`) is a word too,
+ * and G3 covers the assignment form `({ REGISTRY: db } = env)`. */
 const K1_REGISTRY =
-  /env\s*(?:\.\s*REGISTRY\b|\[\s*['"`]REGISTRY['"`]\s*\])|\b(?:const|let|var)\s*\{[^}]*\bREGISTRY\b[^}]*\}\s*=\s*env\b/;
+  /env\s*(?:\.\s*REGISTRY\b|\[\s*['"`]REGISTRY['"`]\s*\])|\{[^}]*\bREGISTRY\b[^}]*\}\s*\)?\s*=\s*env\b/;
 
 /** K1's Workers exceptions (design §7): the store, and the pre-Reader session lookup. */
 const EXCEPT = /^src\/(store\/|auth\/sessions\.ts$)/;
@@ -47,14 +54,18 @@ const BUN_ALLOWED = BUN_SQLITE_ALLOWED.map(
 );
 const bunAllowed = (file) => BUN_ALLOWED.some((pattern) => pattern.test(file));
 /** The registry allowlist, read from the same list `eslint.k1.mjs` exports (R1). */
-const REGISTRY_EXCEPT = new RegExp(
-  `^(?:${REGISTRY_ALLOWED.map((glob) =>
-    glob
+const globToRegExp = (glob) =>
+  new RegExp(
+    `^${glob
       .split('**')
       .map((part) => escapeGlob(part).replace(/\*/g, '[^/]*'))
-      .join('.*'),
-  ).join('|')})$`,
-);
+      .join('.*')}$`,
+  );
+const globsToRegExp = (globs) => new RegExp(`^(?:${globs.map((glob) => globToRegExp(glob).source.slice(1, -1)).join('|')})$`);
+const REGISTRY_EXCEPT = globsToRegExp(REGISTRY_ALLOWED);
+/** G3: the owners of the raw database/audit builders and of the Bun opener, from the same lists as ESLint. */
+const REGISTRY_DB_EXCEPT = globsToRegExp(REGISTRY_DB_ALLOWED);
+const REGISTRY_OPENER_EXCEPT = globsToRegExp([...REGISTRY_CONTROL_ALLOWED, ...REGISTRY_BUN_TEST_ALLOWED]);
 
 // A BOM may precede the fence and the fence may carry trailing whitespace, as in Astro's compiler.
 const ASTRO_FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -158,6 +169,26 @@ function bunFindings(file, text) {
   return [...lines].sort((left, right) => left - right);
 }
 
+/** K1 (F14, G3): lines of `file` that import the registry's raw database, audit builder or Bun opener outside their owners. */
+const REGISTRY_DB_TAIL = /(^|\/)registry\/(db|audit)(\.[cm]?[jt]sx?)?$/;
+const REGISTRY_OPENER_TAIL = /(^|\/)registry\/bun-registry(\.[cm]?[jt]sx?)?$/;
+function registryImportFindings(file, text) {
+  if (!file.endsWith('.astro') && !SCRIPT_EXT.test(file)) return [];
+  const dbAllowed = REGISTRY_DB_EXCEPT.test(file);
+  const openerAllowed = REGISTRY_OPENER_EXCEPT.test(file);
+  const lineOf = (offset) => text.slice(0, offset).split('\n').length;
+  const lines = new Set();
+  for (const { code, offset } of scriptsOf(file, text)) {
+    for (const imported of ts.preProcessFile(code, true, true).importedFiles) {
+      const specifier = imported.fileName;
+      const dbHit = !dbAllowed && REGISTRY_DB_TAIL.test(specifier);
+      const openerHit = !openerAllowed && REGISTRY_OPENER_TAIL.test(specifier);
+      if (dbHit || openerHit) lines.add(lineOf(offset + imported.pos));
+    }
+  }
+  return [...lines].sort((left, right) => left - right);
+}
+
 for (const file of sources.filter((path) => path.endsWith('.astro'))) {
   const text = readFileSync(file, 'utf8');
   text.split('\n').forEach((line, index) => {
@@ -174,19 +205,36 @@ for (const file of sources.filter((path) => path.endsWith('.astro'))) {
   }
 }
 
+/* 1b. K1 (F14, G3): registry internals are imported only by their owners; Astro
+ * frontmatter and script blocks have no ESLint, so this closes the gap. */
+for (const file of sources) {
+  const text = readFileSync(file, 'utf8');
+  for (const line of registryImportFindings(file, text)) {
+    fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
+  }
+}
+
 /* 2. K12: audit is append-only in code, not only in the schema. The `ON CONFLICT`
- * must sit in the same template literal and the same statement as the INSERT:
- * `[^`;]*?` stops at the literal's end or a `;`, so an audit append followed
- * by another table's upsert in a separate statement is not an audit rewrite. */
+ * form is scanned inside each string literal separately (G5), so an audit append
+ * followed by another table's upsert in the next string of one array is not an
+ * audit rewrite; the statement still ends at `;` inside a literal. The UPDATE,
+ * DELETE, REPLACE and INSERT OR REPLACE forms cannot span and scan the whole text. */
 const AUDIT_WRITE =
-  /\b(?:UPDATE\s+(?:audit|registry_audit)|DELETE\s+FROM\s+(?:audit|registry_audit)|INSERT\s+OR\s+REPLACE\s+INTO\s+(?:audit|registry_audit)|REPLACE\s+INTO\s+(?:audit|registry_audit)|INSERT\s+INTO\s+(?:audit|registry_audit)\s+[^`;]*?\bON\s+CONFLICT)\b/i;
-/** F17: K12 matches over comment-blanked whole text and returns the line the match starts on. */
+  /\b(?:UPDATE\s+(?:audit|registry_audit)|DELETE\s+FROM\s+(?:audit|registry_audit)|INSERT\s+OR\s+REPLACE\s+INTO\s+(?:audit|registry_audit)|REPLACE\s+INTO\s+(?:audit|registry_audit))\b/i;
+const AUDIT_UPSERT = /\bINSERT\s+INTO\s+(?:audit|registry_audit)\s+[^;]*?\bON\s+CONFLICT\b/i;
+const STRING_LITERAL = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g;
+/** F17/G5: K12 matches over comment-blanked whole text and returns the line the match starts on. */
 function auditFindings(text, astro) {
   const scanned = astro ? astroCode(text) : blankJsComments(text);
   const lineOf = (offset) => text.slice(0, offset).split('\n').length;
   const lines = new Set();
   for (const match of scanned.matchAll(new RegExp(AUDIT_WRITE.source, 'gi'))) {
     lines.add(lineOf(match.index));
+  }
+  for (const literal of scanned.matchAll(STRING_LITERAL)) {
+    for (const match of literal[0].matchAll(new RegExp(AUDIT_UPSERT.source, 'gi'))) {
+      lines.add(lineOf(literal.index + match.index));
+    }
   }
   return [...lines].sort((left, right) => left - right);
 }
@@ -235,6 +283,12 @@ const fixtures = [
   'test/fixtures/src/bun/types.d.ts',
   'test/fixtures/k12-registry-replace.ts',
   'test/fixtures/k12-audit-then-upsert.ts',
+  'test/fixtures/k12-adjacent-strings.ts',
+  'test/fixtures/k12-audit-on-conflict.ts',
+  'test/fixtures/src/plugin/k1-registry-template-import.ts',
+  'test/fixtures/src/plugin/k1-registry-assign-destructure.ts',
+  'test/fixtures/src/plugin/k1-registry-astro-import.astro',
+  'test/fixtures/src/store/registry/k1-registry-dynamic-in-store.ts',
 ];
 for (const fixture of fixtures) {
   const text = readFileSync(fixture, 'utf8');
@@ -255,6 +309,7 @@ for (const fixture of fixtures) {
   const source = fixture.replace(/^test\/fixtures\//, '');
   const guardLines = new Set(bunFindings(source, text));
   const registryLines = new Set(registryFindings(source, text));
+  const registryImportLines = new Set(registryImportFindings(source, text));
   const k12Lines = new Set(auditFindings(text, fixture.endsWith('.astro')));
   text.split('\n').forEach((line, index) => {
     const tag = line.match(/(?:\/\/|<!--)\s*expect:\s*(.+?)(?:\s*-->\s*)?$/)?.[1]?.trim();
@@ -266,7 +321,13 @@ for (const fixture of fixtures) {
           message.line === lineNo &&
           (message.ruleId === 'no-restricted-imports' || message.ruleId === 'no-restricted-syntax'),
       );
-      if (lint || guardLines.has(lineNo) || registryLines.has(lineNo) || k12Lines.has(lineNo)) {
+      if (
+        lint ||
+        guardLines.has(lineNo) ||
+        registryLines.has(lineNo) ||
+        registryImportLines.has(lineNo) ||
+        k12Lines.has(lineNo)
+      ) {
         fail(`K1/K12: ${fixture}:${lineNo} is reported where the fixture requires none: ${line.trim()}`);
       }
       return;
@@ -279,8 +340,9 @@ for (const fixture of fixtures) {
       } else if (want === 'K1') {
         const guardHit =
           guardLines.has(lineNo) ||
-          (!EXCEPT.test(source) && K1.test(line)) ||
-          registryLines.has(lineNo);
+          registryLines.has(lineNo) ||
+          registryImportLines.has(lineNo) ||
+          (!EXCEPT.test(source) && K1.test(line));
         if (!guardHit) fail(`K1: ${fixture}:${lineNo} is no longer reported by the guard's rule 4: ${line.trim()}`);
       } else {
         const hit = reported.some((message) => message.line === lineNo && message.ruleId === want);

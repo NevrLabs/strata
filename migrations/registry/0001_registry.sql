@@ -58,7 +58,7 @@ CREATE INDEX projects_site ON projects (site_id);
 CREATE TRIGGER registry_projects_no_overlap_insert BEFORE INSERT ON projects
 WHEN NEW.slug <> 'root' AND EXISTS (
   SELECT 1 FROM projects p
-  WHERE p.site_id = NEW.site_id AND p.id <> NEW.id AND p.slug <> 'root'
+  WHERE p.site_id = NEW.site_id AND p.slug <> 'root'
     AND (substr(NEW.slug, 1, length(p.slug) + 1) = p.slug || '/'
       OR substr(p.slug, 1, length(NEW.slug) + 1) = NEW.slug || '/')
 )
@@ -170,7 +170,9 @@ CREATE TABLE secrets (
   key_version INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   rotated_at TEXT,
-  revoked_at TEXT
+  revoked_at TEXT,
+  -- G1: a github_pull credential belongs to one project, never site-wide.
+  CHECK (kind <> 'github_pull' OR project_id IS NOT NULL)
 );
 
 CREATE INDEX secrets_site ON secrets (site_id);
@@ -219,10 +221,10 @@ CREATE TRIGGER registry_audit_no_delete BEFORE DELETE ON registry_audit BEGIN
   SELECT RAISE(ABORT, 'registry_audit is append-only');
 END;
 
--- F17: an explicit duplicate id is refused before insert. SQLite's REPLACE
--- deletes the conflicting row with recursive triggers off, so the database
--- trigger cannot see that path; the K12 guard is the control that refuses
--- REPLACE in source.
+-- F17: an explicit duplicate id is refused before insert. With recursive
+-- triggers off, SQLite's REPLACE deletes the conflicting row without firing
+-- the BEFORE DELETE trigger above; this BEFORE INSERT trigger sees the
+-- duplicate NEW.id and refuses it, and the K12 guard refuses REPLACE in source.
 CREATE TRIGGER registry_audit_no_replace BEFORE INSERT ON registry_audit
 WHEN EXISTS (SELECT 1 FROM registry_audit WHERE id = NEW.id)
 BEGIN

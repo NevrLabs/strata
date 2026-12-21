@@ -7,7 +7,11 @@ import {
   D1_SYNTAX,
   ENV_IMPORT,
   REGISTRY_ALLOWED,
+  REGISTRY_BUN_TEST_ALLOWED,
+  REGISTRY_CONTROL_ALLOWED,
+  REGISTRY_DB_ALLOWED,
   REGISTRY_DB_IMPORT_PATTERNS,
+  REGISTRY_DYNAMIC_IMPORT_SYNTAX,
   REGISTRY_IMPORT_PATTERNS,
   REGISTRY_OPENER_IMPORT_PATTERNS,
   REGISTRY_SYNTAX,
@@ -103,7 +107,7 @@ export default [
   {
     // K1 (F14): the registry store and its one test helper import the registry's
     // database and audit internals; every other module goes through the barrel.
-    files: ['src/store/registry/**', 'test/registry/helpers.ts'],
+    files: REGISTRY_DB_ALLOWED,
     rules: {
       'no-restricted-imports': [
         'error',
@@ -114,14 +118,14 @@ export default [
   {
     // K1 (F14): the control-plane entry (R2, design:1342) opens the Bun registry;
     // the raw database and audit builders stay restricted.
-    files: ['src/control/**'],
+    files: REGISTRY_CONTROL_ALLOWED,
     rules: {
       'no-restricted-imports': ['error', { ...STORE_IMPORTS, patterns: REGISTRY_DB_IMPORT_PATTERNS }],
     },
   },
   {
     // K1 (F14): the Bun tests open the registry; the raw builders stay restricted.
-    files: ['test/bun/**'],
+    files: REGISTRY_BUN_TEST_ALLOWED,
     rules: {
       'no-restricted-imports': ['error', { ...BUN_SQLITE_IMPORT, patterns: REGISTRY_DB_IMPORT_PATTERNS }],
     },
@@ -148,8 +152,9 @@ export default [
   {
     // The one registry allowlist (design v0.8 L14, R1): the registry store and
     // its fixture mirror. Load-bearing last: the fixture block above restricts
-    // syntax, this turns it off for the allowlisted paths alone.
+    // syntax, this keeps only the dynamic-import refusals (G2c) for the
+    // allowlisted paths — `env.REGISTRY` and D1 syntax are the store's alone.
     files: [...REGISTRY_ALLOWED, ...FIXTURE_REGISTRY_ALLOWED, 'test/setup.ts'],
-    rules: { 'no-restricted-syntax': 'off' },
+    rules: { 'no-restricted-syntax': ['error', ...REGISTRY_DYNAMIC_IMPORT_SYNTAX] },
   },
 ];
