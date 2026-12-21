@@ -36,35 +36,56 @@ export const BUN_SQLITE_ALLOWED = [
 
 /** K1 (design v0.8 L14, R1): the registry database's binding belongs in `src/store/registry/`. */
 export const K1_REGISTRY = 'K1: REGISTRY access belongs in src/store/registry.';
+/** A template literal hides the key from the regex, so every computed access on `env` is refused outside the store. */
+export const K1_REGISTRY_TEMPLATE =
+  'K1: computed access to env through a template literal is refused outside src/store/registry/ (the key cannot be seen); read the binding by name.';
+export const K1_REGISTRY_DYNAMIC_IMPORT =
+  'K1: registry internals are imported statically only (the database and audit builder by src/store/registry/, openBunRegistry by src/control/ and test/bun/); a dynamic import is refused everywhere.';
 export const REGISTRY_SYNTAX = [
   { selector: "MemberExpression[object.name='env'][property.name='REGISTRY']", message: K1_REGISTRY },
   { selector: "MemberExpression[object.name='env'][property.value='REGISTRY']", message: K1_REGISTRY },
   {
     selector: "MemberExpression[object.name='env'][computed=true][property.type='TemplateLiteral']",
-    message: K1_REGISTRY,
+    message: K1_REGISTRY_TEMPLATE,
   },
   {
     selector:
       "VariableDeclarator[id.type='ObjectPattern'][init.name='env']:has(Property[key.name='REGISTRY'])",
     message: K1_REGISTRY,
   },
+  // `const { 'REGISTRY': db } = env` names the key as a literal.
+  {
+    selector:
+      "VariableDeclarator[id.type='ObjectPattern'][init.name='env']:has(Property[key.value='REGISTRY'])",
+    message: K1_REGISTRY,
+  },
+  // `no-restricted-imports` reads no `ImportExpression`: a dynamic import would dodge
+  // every pattern below. Registry internals are imported statically, nowhere else.
+  {
+    selector:
+      'ImportExpression[source.value=/(^|\\/)registry\\/(db|audit|bun-registry)(\\.[cm]?js)?$/]',
+    message: K1_REGISTRY_DYNAMIC_IMPORT,
+  },
 ];
 
 /** The one registry allowlist: the registry store and its fixture mirror. */
 export const REGISTRY_ALLOWED = ['src/store/registry/**'];
 
-/** K1 (F14): the registry's raw database and audit builders stay inside the registry store. */
+/**
+ * K1 (F14): the registry's raw database and audit builders stay inside the registry store.
+ * The patterns match the specifier's tail, so a route-relative `../../store/registry/db`
+ * and a store-relative `./registry/db` are refused like the fixture's `../../src/store/registry/db`.
+ */
 export const K1_REGISTRY_DB_IMPORT =
   'K1: only src/store/registry/ and test/registry/helpers.ts import the registry database or audit internals.';
 /** K1 (F14): the Bun registry opener belongs to the control plane (R2's entry) and its Bun tests. */
 export const K1_REGISTRY_OPENER_IMPORT = 'K1: only src/control/ and test/bun/ import openBunRegistry.';
 export const REGISTRY_DB_IMPORT_PATTERNS = [
-  { group: ['**/src/store/registry/db'], message: K1_REGISTRY_DB_IMPORT },
-  { group: ['**/src/store/registry/audit'], message: K1_REGISTRY_DB_IMPORT },
+  { regex: '(^|/)registry/(db|audit)(\\.[cm]?js)?$', message: K1_REGISTRY_DB_IMPORT },
 ];
 export const REGISTRY_OPENER_IMPORT_PATTERNS = [
   {
-    group: ['**/src/store/registry/bun-registry'],
+    regex: '(^|/)registry/bun-registry(\\.[cm]?js)?$',
     importNames: ['openBunRegistry'],
     message: K1_REGISTRY_OPENER_IMPORT,
   },

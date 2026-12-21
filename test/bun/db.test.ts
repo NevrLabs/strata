@@ -7,7 +7,7 @@
  * Also usable as a preload for the unchanged existing D1 test files:
  *   STRATA_PRELOAD=1 bun test --preload ./test/bun/db.test.ts test/store/pages.test.ts
  */
-import { describe, expect, it, mock } from 'bun:test';
+import { afterEach, describe, expect, it, mock } from 'bun:test';
 
 import { openBunDb, type BunDb } from '../../src/store/bun-db';
 import { applyMigrations, loadMigrations, migrate } from '../../src/store/bun-migrate';
@@ -83,8 +83,9 @@ async function rejection(run: Promise<unknown>): Promise<Error> {
 }
 
 if (process.env.STRATA_PRELOAD === '1') {
-  // Unchanged existing D1 test files import `vitest`; map it to Bun's runner.
-  mock.module('vitest', () => ({ describe, expect, it }));
+  // Unchanged existing D1 test files import `vitest`; map it to Bun's runner,
+  // hooks included (`test/registry/sites.test.ts` cleans up in `afterEach`).
+  mock.module('vitest', () => ({ afterEach, describe, expect, it }));
   const db = openBunDb(':memory:');
   applyMigrations(db.raw, allMigrations);
   runtime.DB = db;

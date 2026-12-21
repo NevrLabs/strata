@@ -128,26 +128,38 @@ async function activeSecret(id: number): Promise<SecretLookup> {
 }
 
 /**
- * Revoke-first (F1): one bound instant revokes the old row, and the successor,
- * the linked pull source's retarget and the audit are all gated on that same
- * revoke in one batch. A lost race changes nothing and answers 409.
+ * A revoke writes a marker unique to its call into the row's `ciphertext`: the
+ * sealed value of a revoked credential is destroyed (nothing is left to
+ * unseal), and the writes that depend on this revoke gate on the marker, not
+ * on `revoked_at` — two calls in one second share a timestamp, never a marker.
+ */
+const revokeMarker = (): string =>
+  `revoked:${b64u(crypto.getRandomValues(new Uint8Array(16)))}`;
+
+/**
+ * Revoke-first (F1): one batch — the revoke stamps its marker, and the
+ * successor, the linked pull source's retarget and the audit are gated on it.
+ * A racing revoke or rotation leaves another call's marker (or the original
+ * ciphertext), so a lost race writes nothing and answers 409, whatever the
+ * instants (K12: no success row for a transition this call did not make).
  */
 export async function rotateSecret(operator: Operator, id: number, plaintext: string): Promise<SecretRow> {
   const db = registryDb();
   const current = await activeSecret(id);
   const ciphertext = await sealSecret(operator, plaintext);
   const at = nowIso();
+  const marker = revokeMarker();
   const revoke = db
-    .prepare(`UPDATE secrets SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`)
-    .bind(at, id);
+    .prepare(`UPDATE secrets SET revoked_at = ?, ciphertext = ? WHERE id = ? AND revoked_at IS NULL`)
+    .bind(at, marker, id);
   const insert = db
     .prepare(
       `INSERT INTO secrets (site_id, project_id, kind, name, ciphertext, key_version, rotated_at)
        SELECT site_id, project_id, kind, name, ?, 1, ?
-       FROM secrets WHERE id = ? AND revoked_at = ?
+       FROM secrets WHERE id = ? AND ciphertext = ?
        RETURNING ${SECRET_COLUMNS}`,
     )
-    .bind(ciphertext, at, id, at);
+    .bind(ciphertext, at, id, marker);
   const retarget = db
     .prepare(
       `UPDATE sources SET credential_id = (SELECT id FROM secrets WHERE ciphertext = ?)
@@ -171,43 +183,49 @@ export async function rotateSecret(operator: Operator, id: number, plaintext: st
     .catch((error: unknown): never =>
       translateConflict(error, `secret ${id} was already rotated or revoked`),
     );
+  // K15's one-404 rule: a lost race means the id is revoked, and an unknown or
+  // revoked id answers the same 404 as the pre-read — never a 409 that would
+  // tell the caller the id existed.
   if (results[0].meta.changes !== 1) {
-    throw new RegistryError(409, `secret ${id} was already rotated or revoked`);
+    throw new RegistryError(404, `secret ${id} not found`);
   }
   const row = results[1].results[0];
-  if (!row) throw new RegistryError(409, `secret ${id} was already rotated or revoked`);
+  if (!row) throw new RegistryError(404, `secret ${id} not found`);
   return row;
 }
 
 /**
- * Revoke-first (F1): the revoke, the linked source cleared and the audit all
- * share one bound instant; a lost race answers 404 and writes nothing.
+ * Revoke-first (F1): the revoke stamps its marker, and the linked source
+ * cleared and the audit are gated on it in one batch; a lost race (another
+ * revoke or a rotation won, whatever the instant) answers 404 and writes
+ * nothing — no success row for a transition this call did not make.
  */
 export async function revokeSecret(operator: Operator, id: number): Promise<void> {
   const db = registryDb();
   const current = await activeSecret(id);
   const at = nowIso();
+  const marker = revokeMarker();
   const revoke = db
-    .prepare(`UPDATE secrets SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`)
-    .bind(at, id);
+    .prepare(`UPDATE secrets SET revoked_at = ?, ciphertext = ? WHERE id = ? AND revoked_at IS NULL`)
+    .bind(at, marker, id);
   const clear = db
     .prepare(
       `UPDATE sources SET credential_id = NULL
-       WHERE credential_id = ? AND EXISTS (SELECT 1 FROM secrets WHERE id = ? AND revoked_at = ?)`,
+       WHERE credential_id = ? AND EXISTS (SELECT 1 FROM secrets WHERE id = ? AND ciphertext = ?)`,
     )
-    .bind(id, id, at);
+    .bind(id, id, marker);
   const audit = db
     .prepare(
       `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json)
        SELECT ?, ?, 'secret_rotate', 'ok', ?
-       WHERE EXISTS (SELECT 1 FROM secrets WHERE id = ? AND revoked_at = ?)`,
+       WHERE EXISTS (SELECT 1 FROM secrets WHERE id = ? AND ciphertext = ?)`,
     )
     .bind(
       operator.sub,
       current.site_id,
       JSON.stringify({ kind: current.kind, name: current.name, action: 'revoke' }),
       id,
-      at,
+      marker,
     );
   const results = await db.batch([revoke, clear, audit]);
   if (results[0].meta.changes !== 1) throw new RegistryError(404, `secret ${id} not found`);

@@ -51,11 +51,14 @@ CREATE TABLE projects (
 CREATE INDEX projects_site ON projects (site_id);
 
 -- L10 (F5): a site's non-root project prefixes are unique and non-overlapping;
--- the site store's substr rule (migrations/0011_projects.sql) in both directions.
+-- the site store's substr rule (migrations/0011_projects.sql) in both
+-- directions, with the same root: the reserved slug `root` (N1's ROOT_SLUG,
+-- the empty prefix) is exempt, so `project.configure` re-projects the registry's
+-- rows onto the site's without a mapping. The store refuses the empty slug.
 CREATE TRIGGER registry_projects_no_overlap_insert BEFORE INSERT ON projects
-WHEN NEW.slug <> '' AND EXISTS (
+WHEN NEW.slug <> 'root' AND EXISTS (
   SELECT 1 FROM projects p
-  WHERE p.site_id = NEW.site_id AND p.id <> NEW.id AND p.slug <> ''
+  WHERE p.site_id = NEW.site_id AND p.id <> NEW.id AND p.slug <> 'root'
     AND (substr(NEW.slug, 1, length(p.slug) + 1) = p.slug || '/'
       OR substr(p.slug, 1, length(NEW.slug) + 1) = NEW.slug || '/')
 )
@@ -64,9 +67,9 @@ BEGIN
 END;
 
 CREATE TRIGGER registry_projects_no_overlap_update BEFORE UPDATE OF slug, site_id ON projects
-WHEN NEW.slug <> '' AND EXISTS (
+WHEN NEW.slug <> 'root' AND EXISTS (
   SELECT 1 FROM projects p
-  WHERE p.site_id = NEW.site_id AND p.id <> OLD.id AND p.slug <> ''
+  WHERE p.site_id = NEW.site_id AND p.id <> OLD.id AND p.slug <> 'root'
     AND (substr(NEW.slug, 1, length(p.slug) + 1) = p.slug || '/'
       OR substr(p.slug, 1, length(NEW.slug) + 1) = NEW.slug || '/')
 )

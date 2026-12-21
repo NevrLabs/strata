@@ -31,9 +31,11 @@ const sources = [...walk('src'), 'scripts/guards.mjs', 'astro.config.mjs', 'vite
 /* 1. K1 in .astro scripts. */
 const K1 = /env\s*(\.\s*DB\b|\[\s*['"]DB['"]\s*\])|(\.\s*|\[\s*['"])(prepare|batch|exec|withSession)(['"]\s*\])?\s*\(/;
 
-/** K1 (design v0.8 L14, R1): the registry's binding belongs in `src/store/registry/`. */
+/** K1 (design v0.8 L14, R1): the registry's binding belongs in `src/store/registry/`.
+ * Matched over comment-blanked whole text (`registryFindings`), so a destructuring
+ * may run over several lines; a quoted key (`{ 'REGISTRY': db }`) is a word too. */
 const K1_REGISTRY =
-  /env\s*(?:\.\s*REGISTRY\b|\[\s*['"`]REGISTRY['"`]\s*\])|\b(?:const|let|var)\s*\{[^}\n]*\bREGISTRY\b[^}\n]*\}\s*=\s*env\b/;
+  /env\s*(?:\.\s*REGISTRY\b|\[\s*['"`]REGISTRY['"`]\s*\])|\b(?:const|let|var)\s*\{[^}]*\bREGISTRY\b[^}]*\}\s*=\s*env\b/;
 
 /** K1's Workers exceptions (design §7): the store, and the pre-Reader session lookup. */
 const EXCEPT = /^src\/(store\/|auth\/sessions\.ts$)/;
@@ -172,9 +174,12 @@ for (const file of sources.filter((path) => path.endsWith('.astro'))) {
   }
 }
 
-/* 2. K12: audit is append-only in code, not only in the schema. */
+/* 2. K12: audit is append-only in code, not only in the schema. The `ON CONFLICT`
+ * must sit in the same template literal and the same statement as the INSERT:
+ * `[^`;]*?` stops at the literal's end or a `;`, so an audit append followed
+ * by another table's upsert in a separate statement is not an audit rewrite. */
 const AUDIT_WRITE =
-  /\b(?:UPDATE\s+(?:audit|registry_audit)|DELETE\s+FROM\s+(?:audit|registry_audit)|INSERT\s+OR\s+REPLACE\s+INTO\s+(?:audit|registry_audit)|REPLACE\s+INTO\s+(?:audit|registry_audit)|INSERT\s+INTO\s+(?:audit|registry_audit)\s+[\s\S]*?\bON\s+CONFLICT)\b/i;
+  /\b(?:UPDATE\s+(?:audit|registry_audit)|DELETE\s+FROM\s+(?:audit|registry_audit)|INSERT\s+OR\s+REPLACE\s+INTO\s+(?:audit|registry_audit)|REPLACE\s+INTO\s+(?:audit|registry_audit)|INSERT\s+INTO\s+(?:audit|registry_audit)\s+[^`;]*?\bON\s+CONFLICT)\b/i;
 /** F17: K12 matches over comment-blanked whole text and returns the line the match starts on. */
 function auditFindings(text, astro) {
   const scanned = astro ? astroCode(text) : blankJsComments(text);
@@ -214,6 +219,14 @@ const fixtures = [
   'test/fixtures/src/plugin/k1-registry-import-route.ts',
   'test/fixtures/src/plugin/k1-registry-audit-import.ts',
   'test/fixtures/src/plugin/k1-bun-registry-import.ts',
+  'test/fixtures/src/plugin/k1-registry-dynamic-db.ts',
+  'test/fixtures/src/plugin/k1-registry-dynamic-audit.ts',
+  'test/fixtures/src/plugin/k1-registry-dynamic-opener.ts',
+  'test/fixtures/src/plugin/k1-registry-relative-db.ts',
+  'test/fixtures/src/plugin/k1-registry-relative-audit.ts',
+  'test/fixtures/src/plugin/k1-registry-relative-opener.ts',
+  'test/fixtures/src/plugin/k1-registry-quoted-key.ts',
+  'test/fixtures/src/plugin/k1-registry-multiline.astro',
   'test/fixtures/src/store/bun-adapter.ts',
   'test/fixtures/src/store/k1-registry-in-store.ts',
   'test/fixtures/src/store/registry/allowed.ts',
@@ -221,6 +234,7 @@ const fixtures = [
   'test/fixtures/src/control/k1-prepare.ts',
   'test/fixtures/src/bun/types.d.ts',
   'test/fixtures/k12-registry-replace.ts',
+  'test/fixtures/k12-audit-then-upsert.ts',
 ];
 for (const fixture of fixtures) {
   const text = readFileSync(fixture, 'utf8');

@@ -16,41 +16,42 @@ import {
 const DEPLOY_COLUMNS = `id, site_id, build_id, kind, state, target, artifact_sha256, version_id,
   actor_sub, lease_epoch, receipt_json, activated_at, rolled_back_at`;
 
-const nowSeconds = (): number => Math.floor(Date.now() / 1000);
-
 export interface LeaseRow {
   epoch: number;
   expires_at: number;
 }
 
 /**
- * §4.1: `INSERT ... ON CONFLICT(id) DO UPDATE ... WHERE site_lease.expires_at < ?`
+ * §4.1: `INSERT ... ON CONFLICT(id) DO UPDATE ... WHERE site_lease.expires_at < now`
  * with `RETURNING epoch, expires_at`, so the receipt is bound to the write
  * this call made (F2: a separate SELECT could return a successor's epoch).
+ * The clock is the database's own (`strftime('%s', 'now')`), read when the
+ * statement runs — never a `Date.now()` sampled before the round trip, which
+ * could let a lease that expires in between pass its own expiry check.
  * An empty RETURNING answers 409; an expired lease or an empty table is taken
  * and `epoch` increments.
  */
+const DB_NOW = `CAST(strftime('%s', 'now') AS INTEGER)`;
+
 export async function takeLease(
   operator: Operator,
   holder: string,
   ttlSeconds: number,
 ): Promise<LeaseRow> {
   const db = registryDb();
-  const now = nowSeconds();
-  const expiresAt = now + ttlSeconds;
   const results = await db.batch<LeaseRow>([
     db
       .prepare(
         `INSERT INTO site_lease (id, holder, epoch, expires_at)
-         VALUES (1, ?, 1, ?)
+         VALUES (1, ?, 1, ${DB_NOW} + ?)
          ON CONFLICT(id) DO UPDATE SET
            holder = excluded.holder,
            epoch = site_lease.epoch + 1,
            expires_at = excluded.expires_at
-         WHERE site_lease.expires_at < ?
+         WHERE site_lease.expires_at < ${DB_NOW}
          RETURNING epoch, expires_at`,
       )
-      .bind(holder, expiresAt, now),
+      .bind(holder, ttlSeconds),
   ]);
   const row = results[0].results[0];
   if (!row) throw new RegistryError(409, 'site lease is held');
@@ -60,6 +61,7 @@ export async function takeLease(
 /**
  * Conditional on `holder AND epoch` and a live lease (F2: a released or
  * expired lease is nobody's to renew); a stale holder changes nothing -> 409.
+ * The expiry is the database clock's, at the statement.
  */
 export async function renewLease(
   operator: Operator,
@@ -67,19 +69,18 @@ export async function renewLease(
   epoch: number,
   ttlSeconds: number,
 ): Promise<LeaseRow> {
-  const now = nowSeconds();
-  const expiresAt = now + ttlSeconds;
-  const result = await registryDb()
+  const row = await registryDb()
     .prepare(
-      `UPDATE site_lease SET expires_at = ?
-       WHERE id = 1 AND holder = ? AND epoch = ? AND expires_at >= ?`,
+      `UPDATE site_lease SET expires_at = ${DB_NOW} + ?
+       WHERE id = 1 AND holder = ? AND epoch = ? AND expires_at >= ${DB_NOW}
+       RETURNING epoch, expires_at`,
     )
-    .bind(expiresAt, holder, epoch, now)
-    .run();
-  if (result.meta.changes !== 1) {
+    .bind(ttlSeconds, holder, epoch)
+    .first<LeaseRow>();
+  if (!row) {
     throw new RegistryError(409, 'lease renewal refused: stale holder, epoch or expiry');
   }
-  return { epoch, expires_at: expiresAt };
+  return { epoch: Number(row.epoch), expires_at: Number(row.expires_at) };
 }
 
 /**
@@ -127,7 +128,6 @@ export async function recordDeploySwitching(
   if (input.kind === 'withdrawal') {
     throw new RegistryError(409, 'a withdrawal row is written pending by the withdrawal worker (ST3)');
   }
-  const now = nowSeconds();
   const db = registryDb();
   const insert = db
     .prepare(
@@ -136,7 +136,7 @@ export async function recordDeploySwitching(
        SELECT ?, ?, 'deploy', 'switching', ?, ?, ?, ?, ?, ?
        WHERE (SELECT epoch FROM site_lease WHERE id = 1) = ?
          AND (SELECT holder FROM site_lease WHERE id = 1) = ?
-         AND (SELECT expires_at FROM site_lease WHERE id = 1) >= ?
+         AND (SELECT expires_at FROM site_lease WHERE id = 1) >= ${DB_NOW}
        RETURNING ${DEPLOY_COLUMNS}`,
     )
     .bind(
@@ -150,7 +150,6 @@ export async function recordDeploySwitching(
       input.receipt_json ?? null,
       input.lease_epoch,
       input.holder,
-      now,
     );
   const results = await db.batch<Deploy>([insert]);
   const deploy = results[0].results[0];
@@ -178,7 +177,6 @@ export async function finishDeploy(
   holder: string,
   receipt?: string | null,
 ): Promise<void> {
-  const now = nowSeconds();
   const result = await registryDb()
     .prepare(
       `UPDATE deploys SET
@@ -188,9 +186,9 @@ export async function finishDeploy(
        WHERE id = ? AND lease_epoch = ? AND state = 'switching'
          AND (SELECT epoch FROM site_lease WHERE id = 1) = ?
          AND (SELECT holder FROM site_lease WHERE id = 1) = ?
-         AND (SELECT expires_at FROM site_lease WHERE id = 1) >= ?`,
+         AND (SELECT expires_at FROM site_lease WHERE id = 1) >= ${DB_NOW}`,
     )
-    .bind(state, receipt ?? null, state, id, epoch, epoch, holder, now)
+    .bind(state, receipt ?? null, state, id, epoch, epoch, holder)
     .run();
   if (result.meta.changes !== 1) {
     throw new RegistryError(409, `deploy ${id} cannot finish at epoch ${epoch} by ${holder}`);

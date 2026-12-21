@@ -18,7 +18,8 @@ import {
 const PROJECT_COLUMNS = `id, site_id, slug, source_kind, compiler_repo, compiler_path,
   compiler_commit, compiler_sha256, version, created_at`;
 
-const validSlug = (slug: string): boolean => slug === '' || SLUG.test(slug);
+/** N1's grammar, with N1's root: `root` is the reserved slug of the empty prefix; `''` is no slug. */
+const validSlug = (slug: string): boolean => SLUG.test(slug);
 
 export interface CreateProjectInput {
   site_id: number;
