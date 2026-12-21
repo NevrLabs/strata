@@ -63,7 +63,7 @@ export const REGISTRY_SYNTAX = [
   // every pattern below. Registry internals are imported statically, nowhere else.
   {
     selector:
-      'ImportExpression[source.value=/(^|\\/)registry\\/(db|audit|bun-registry)(\\.[cm]?js)?$/]',
+      'ImportExpression[source.value=/(^|\\/)registry\\/(db|audit|bun-registry)(\\.[cm]?[jt]sx?)?$/]',
     message: K1_REGISTRY_DYNAMIC_IMPORT,
   },
 ];
@@ -81,11 +81,11 @@ export const K1_REGISTRY_DB_IMPORT =
 /** K1 (F14): the Bun registry opener belongs to the control plane (R2's entry) and its Bun tests. */
 export const K1_REGISTRY_OPENER_IMPORT = 'K1: only src/control/ and test/bun/ import openBunRegistry.';
 export const REGISTRY_DB_IMPORT_PATTERNS = [
-  { regex: '(^|/)registry/(db|audit)(\\.[cm]?js)?$', message: K1_REGISTRY_DB_IMPORT },
+  { regex: '(^|/)registry/(db|audit)(\\.[cm]?[jt]sx?)?$', message: K1_REGISTRY_DB_IMPORT },
 ];
 export const REGISTRY_OPENER_IMPORT_PATTERNS = [
   {
-    regex: '(^|/)registry/bun-registry(\\.[cm]?js)?$',
+    regex: '(^|/)registry/bun-registry(\\.[cm]?[jt]sx?)?$',
     importNames: ['openBunRegistry'],
     message: K1_REGISTRY_OPENER_IMPORT,
   },

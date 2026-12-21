@@ -50,6 +50,7 @@ declare module 'bun:test' {
   export function expect<T = unknown>(actual: T): Matcher;
   export function describe(name: string, fn: () => void): void;
   export function it(name: string, fn: () => unknown | Promise<unknown>): void;
+  export function afterEach(fn: () => unknown | Promise<unknown>): void;
   export const mock: { module(path: string, factory: () => unknown): unknown };
 }
 

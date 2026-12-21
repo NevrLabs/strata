@@ -69,14 +69,16 @@ export async function renewLease(
   epoch: number,
   ttlSeconds: number,
 ): Promise<LeaseRow> {
-  const row = await registryDb()
-    .prepare(
-      `UPDATE site_lease SET expires_at = ${DB_NOW} + ?
-       WHERE id = 1 AND holder = ? AND epoch = ? AND expires_at >= ${DB_NOW}
-       RETURNING epoch, expires_at`,
-    )
-    .bind(ttlSeconds, holder, epoch)
-    .first<LeaseRow>();
+  const results = await registryDb().batch<LeaseRow>([
+    registryDb()
+      .prepare(
+        `UPDATE site_lease SET expires_at = ${DB_NOW} + ?
+         WHERE id = 1 AND holder = ? AND epoch = ? AND expires_at >= ${DB_NOW}
+         RETURNING epoch, expires_at`,
+      )
+      .bind(ttlSeconds, holder, epoch),
+  ]);
+  const row = results[0].results[0];
   if (!row) {
     throw new RegistryError(409, 'lease renewal refused: stale holder, epoch or expiry');
   }
