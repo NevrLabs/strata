@@ -115,7 +115,7 @@ export interface RecordDeploySwitchingInput {
  * §4.3: the row is its own audit — one statement, no registry_audit row.
  * F3: the insert names the current, unexpired lease in the same statement,
  * so a stale or released holder writes nothing and answers 409.
- * F9: a withdrawal row is written `pending` by the withdrawal worker (ST3);
+ * F9: a withdrawal row is written `pending` by the withdrawal worker (ST1; its host steps are ST3);
  * this deployment-only helper refuses one.
  * F12 (deferred to ST1): the build's move to `switching` and this row are two
  * operations until ST1 pairs them atomically and adds transition timestamps
@@ -128,7 +128,7 @@ export async function recordDeploySwitching(
   input: RecordDeploySwitchingInput,
 ): Promise<Deploy> {
   if (input.kind === 'withdrawal') {
-    throw new RegistryError(409, 'a withdrawal row is written pending by the withdrawal worker (ST3)');
+    throw new RegistryError(409, 'a withdrawal row is written pending by the withdrawal worker (ST1)');
   }
   const db = registryDb();
   const insert = db
