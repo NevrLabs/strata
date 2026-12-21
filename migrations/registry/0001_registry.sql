@@ -178,6 +178,10 @@ CREATE TRIGGER registry_audit_no_update BEFORE UPDATE ON registry_audit BEGIN
   SELECT RAISE(ABORT, 'registry_audit is append-only');
 END;
 
+CREATE TRIGGER registry_audit_no_delete BEFORE DELETE ON registry_audit BEGIN
+  SELECT RAISE(ABORT, 'registry_audit is append-only');
+END;
+
 -- §4.1 maintenance: the retention window's one row (L6). The migration
 -- inserts it and a trigger refuses its deletion; the triggers that read it
 -- are C3's.

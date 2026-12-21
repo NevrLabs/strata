@@ -72,7 +72,7 @@ export interface PutSecretInput {
 /** Seals, inserts, and batches `secret_rotate` naming kind and name, never the value. */
 export async function putSecret(operator: Operator, input: PutSecretInput): Promise<SecretRow> {
   const db = registryDb();
-  const ciphertext = `v1:${input.plaintext}`;
+  const ciphertext = await sealSecret(operator, input.plaintext);
   const insert = db
     .prepare(
       `INSERT INTO secrets (site_id, project_id, kind, name, ciphertext, key_version)

@@ -43,9 +43,10 @@ export async function takeLease(
        ON CONFLICT(id) DO UPDATE SET
          holder = excluded.holder,
          epoch = site_lease.epoch + 1,
-         expires_at = excluded.expires_at`,
+         expires_at = excluded.expires_at
+       WHERE site_lease.expires_at < ?`,
     )
-    .bind(holder, expiresAt)
+    .bind(holder, expiresAt, now)
     .run();
   if (result.meta.changes !== 1) throw new RegistryError(409, 'site lease is held');
   const row = await db
