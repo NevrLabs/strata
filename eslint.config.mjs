@@ -13,6 +13,24 @@ const STORE_IMPORTS = { paths: [...ENV_IMPORT.paths, ...BUN_SQLITE_IMPORT.paths]
 const FIXTURE_BUN_ALLOWED = BUN_SQLITE_ALLOWED.map((path) => `test/fixtures/${path}`);
 const FIXTURE_REGISTRY_ALLOWED = REGISTRY_ALLOWED.map((path) => `test/fixtures/${path}`);
 
+/** The store's Workers exceptions, including the registry store's tests (R1). */
+const STORE_FILES = [
+  'src/store/**',
+  'src/auth/sessions.ts',
+  'test/setup.ts',
+  'test/archive.ts',
+  'test/sync/db.ts',
+  'test/store/migration-0011.test.ts',
+  'test/registry/**',
+];
+
+/**
+ * ESLint 10 merges rule options across matching configs (arrays concatenate), so
+ * the store override turns `no-restricted-syntax` off and the next block sets
+ * only the registry selectors; with the selector list empty the rule stays off.
+ */
+const REGISTRY_RULE = REGISTRY_SYNTAX.length > 0 ? ['error', ...REGISTRY_SYNTAX] : 'off';
+
 export default [
   {
     ignores: [
@@ -52,23 +70,19 @@ export default [
     // K1's Workers exceptions (design §7): the store, the pre-Reader session
     // lookup, and the test harness that applies migrations to the ephemeral D1.
     // `bun:sqlite` is not a Workers binding: it stays restricted here until the
-    // one Bun allowlist below. The registry binding stays restricted to
-    // `src/store/registry/` (design v0.8 L14, R1); `test/registry/**` shares
-    // the D1-syntax exception its migration test needs, with REGISTRY syntax
-    // still restricted.
-    files: [
-      'src/store/**',
-      'src/auth/sessions.ts',
-      'test/setup.ts',
-      'test/archive.ts',
-      'test/sync/db.ts',
-      'test/store/migration-0011.test.ts',
-      'test/registry/**',
-    ],
+    // one Bun allowlist below. `test/registry/**` shares the store's D1-syntax
+    // exception (its tests call the registry binding directly).
+    files: STORE_FILES,
     rules: {
-      'no-restricted-syntax': ['error', ...REGISTRY_SYNTAX],
+      'no-restricted-syntax': 'off',
       'no-restricted-imports': ['error', BUN_SQLITE_IMPORT],
     },
+  },
+  {
+    // K1 (design v0.8 L14, R1): the store may read D1 but never `env.REGISTRY`
+    // outside `src/store/registry/`; the allowlist block below is last.
+    files: STORE_FILES,
+    rules: { 'no-restricted-syntax': REGISTRY_RULE },
   },
   {
     // Auth routes and the middleware read OIDC vars and secrets from `env`
