@@ -23,7 +23,8 @@ describe('registry migration 0001', () => {
     const tables = (
       await rows<{ name: string }>(
         `SELECT name FROM sqlite_master WHERE type = 'table'
-         AND name NOT LIKE 'sqlite_%' AND name <> 'strata_migrations' ORDER BY name`,
+         AND name NOT LIKE 'sqlite_%'
+         AND name NOT IN ('strata_migrations', 'd1_migrations') ORDER BY name`,
       )
     ).map((row) => row.name);
     expect(tables).toEqual([
