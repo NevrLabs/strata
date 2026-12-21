@@ -3,7 +3,7 @@
  * §4.3; K20's registry half). The lease is the one compare-and-set statement
  * of §4.1, with a fencing epoch: every take increments it, and every renewal
  * and deploy transition is one conditional `UPDATE ... WHERE epoch = ?` with
- * `changes` checked against the current, unexpired lease.
+ * `changes` checked.
  */
 import { registryDb } from './db';
 import {
@@ -24,11 +24,9 @@ export interface LeaseRow {
 }
 
 /**
- * §4.1: `INSERT ... ON CONFLICT(id) DO UPDATE ... WHERE site_lease.expires_at < ?`
- * with `RETURNING epoch, expires_at`, so the receipt is bound to the write
- * this call made (F2: a separate SELECT could return a successor's epoch).
- * An empty RETURNING answers 409; an expired lease or an empty table is taken
- * and `epoch` increments.
+ * §4.1: `INSERT ... ON CONFLICT(id) DO UPDATE ... WHERE site_lease.expires_at < ?`.
+ * A live lease changes nothing (`changes` 0) and answers 409; an expired one
+ * or an empty table is taken and `epoch` increments.
  */
 export async function takeLease(
   operator: Operator,
@@ -38,46 +36,40 @@ export async function takeLease(
   const db = registryDb();
   const now = nowSeconds();
   const expiresAt = now + ttlSeconds;
-  const results = await db.batch<LeaseRow>([
-    db
-      .prepare(
-        `INSERT INTO site_lease (id, holder, epoch, expires_at)
-         VALUES (1, ?, 1, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           holder = excluded.holder,
-           epoch = site_lease.epoch + 1,
-           expires_at = excluded.expires_at
-         WHERE site_lease.expires_at < ?
-         RETURNING epoch, expires_at`,
-      )
-      .bind(holder, expiresAt, now),
-  ]);
-  const row = results[0].results[0];
-  if (!row) throw new RegistryError(409, 'site lease is held');
+  const result = await db
+    .prepare(
+      `INSERT INTO site_lease (id, holder, epoch, expires_at)
+       VALUES (1, ?, 1, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         holder = excluded.holder,
+         epoch = site_lease.epoch + 1,
+         expires_at = excluded.expires_at
+       WHERE site_lease.expires_at < ?`,
+    )
+    .bind(holder, expiresAt, now)
+    .run();
+  if (result.meta.changes !== 1) throw new RegistryError(409, 'site lease is held');
+  const row = await db
+    .prepare(`SELECT epoch, expires_at FROM site_lease WHERE id = 1`)
+    .first<LeaseRow>();
+  if (!row) throw new RegistryError(500, 'site lease row missing after take');
   return { epoch: Number(row.epoch), expires_at: Number(row.expires_at) };
 }
 
-/**
- * Conditional on `holder AND epoch` and a live lease (F2: a released or
- * expired lease is nobody's to renew); a stale holder changes nothing -> 409.
- */
+/** Conditional on `holder AND epoch`; a stale holder changes nothing -> 409. */
 export async function renewLease(
   operator: Operator,
   holder: string,
   epoch: number,
   ttlSeconds: number,
 ): Promise<LeaseRow> {
-  const now = nowSeconds();
-  const expiresAt = now + ttlSeconds;
+  const expiresAt = nowSeconds() + ttlSeconds;
   const result = await registryDb()
-    .prepare(
-      `UPDATE site_lease SET expires_at = ?
-       WHERE id = 1 AND holder = ? AND epoch = ? AND expires_at >= ?`,
-    )
-    .bind(expiresAt, holder, epoch, now)
+    .prepare(`UPDATE site_lease SET expires_at = ? WHERE id = 1 AND holder = ? AND epoch = ?`)
+    .bind(expiresAt, holder, epoch)
     .run();
   if (result.meta.changes !== 1) {
-    throw new RegistryError(409, 'lease renewal refused: stale holder, epoch or expiry');
+    throw new RegistryError(409, 'lease renewal refused: stale holder or epoch');
   }
   return { epoch, expires_at: expiresAt };
 }
@@ -103,97 +95,58 @@ export interface RecordDeploySwitchingInput {
   target?: string | null;
   artifact_sha256?: string | null;
   version_id?: string | null;
-  holder: string;
   lease_epoch: number;
   receipt_json?: string | null;
 }
 
-/**
- * §4.3: the row is its own audit — one statement, no registry_audit row.
- * F3: the insert names the current, unexpired lease in the same statement,
- * so a stale or released holder writes nothing and answers 409.
- * F9: a withdrawal row is written `pending` by the withdrawal worker (ST3);
- * this deployment-only helper refuses one.
- * F12 (deferred to ST1): the build's move to `switching` and this row are two
- * operations until ST1 pairs them atomically and adds transition timestamps
- * (design:400-409) in its own registry migration.
- * ST1's reconcile runs under the current holder/epoch while retaining the
- * original attempt's epoch; that successor path is ST1's, not this helper's.
- */
+/** §4.3: the row is its own audit — one statement, no registry_audit row. */
 export async function recordDeploySwitching(
   operator: Operator,
   input: RecordDeploySwitchingInput,
 ): Promise<Deploy> {
-  if (input.kind === 'withdrawal') {
-    throw new RegistryError(409, 'a withdrawal row is written pending by the withdrawal worker (ST3)');
-  }
-  const now = nowSeconds();
   const db = registryDb();
   const insert = db
     .prepare(
       `INSERT INTO deploys (site_id, build_id, kind, state, target, artifact_sha256, version_id,
          actor_sub, lease_epoch, receipt_json)
-       SELECT ?, ?, 'deploy', 'switching', ?, ?, ?, ?, ?, ?
-       WHERE (SELECT epoch FROM site_lease WHERE id = 1) = ?
-         AND (SELECT holder FROM site_lease WHERE id = 1) = ?
-         AND (SELECT expires_at FROM site_lease WHERE id = 1) >= ?
+       VALUES (?, ?, ?, 'switching', ?, ?, ?, ?, ?, ?)
        RETURNING ${DEPLOY_COLUMNS}`,
     )
     .bind(
       input.site_id,
       input.build_id ?? null,
+      input.kind ?? 'deploy',
       input.target ?? null,
       input.artifact_sha256 ?? null,
       input.version_id ?? null,
       operator.sub,
       input.lease_epoch,
       input.receipt_json ?? null,
-      input.lease_epoch,
-      input.holder,
-      now,
     );
   const results = await db.batch<Deploy>([insert]);
-  const deploy = results[0].results[0];
-  if (!deploy) {
-    throw new RegistryError(
-      409,
-      `site lease is not held by ${input.holder} at epoch ${input.lease_epoch}`,
-    );
-  }
-  return deploy;
+  return results[0].results[0];
 }
 
-/**
- * Conditional on `id AND lease_epoch AND state = 'switching'` and F3's
- * current, unexpired lease (epoch, holder, expiry) in the same statement; a
- * stale or released holder changes nothing -> 409.
- * ST1's successor reconcile runs under the current holder/epoch while
- * retaining the original attempt's epoch; that path is ST1's, not this one.
- */
+/** Conditional on `id AND lease_epoch`; a stale epoch changes nothing -> 409. */
 export async function finishDeploy(
   operator: Operator,
   id: number,
   epoch: number,
   state: 'active' | 'failed',
-  holder: string,
   receipt?: string | null,
 ): Promise<void> {
-  const now = nowSeconds();
   const result = await registryDb()
     .prepare(
       `UPDATE deploys SET
          state = ?,
          receipt_json = COALESCE(?, receipt_json),
          activated_at = CASE WHEN ? = 'active' AND activated_at IS NULL THEN datetime('now') ELSE activated_at END
-       WHERE id = ? AND lease_epoch = ? AND state = 'switching'
-         AND (SELECT epoch FROM site_lease WHERE id = 1) = ?
-         AND (SELECT holder FROM site_lease WHERE id = 1) = ?
-         AND (SELECT expires_at FROM site_lease WHERE id = 1) >= ?`,
+       WHERE id = ? AND lease_epoch = ? AND state = 'switching'`,
     )
-    .bind(state, receipt ?? null, state, id, epoch, epoch, holder, now)
+    .bind(state, receipt ?? null, state, id, epoch)
     .run();
   if (result.meta.changes !== 1) {
-    throw new RegistryError(409, `deploy ${id} cannot finish at epoch ${epoch} by ${holder}`);
+    throw new RegistryError(409, `deploy ${id} cannot finish at epoch ${epoch}`);
   }
 }
 
