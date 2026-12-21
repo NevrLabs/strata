@@ -42,7 +42,7 @@ const K1 = /env\s*(\.\s*DB\b|\[\s*['"]DB['"]\s*\])|(\.\s*|\[\s*['"])(prepare|bat
  * may run over several lines; a quoted key (`{ 'REGISTRY': db }`) is a word too,
  * and G3 covers the assignment form `({ REGISTRY: db } = env)`. */
 const K1_REGISTRY =
-  /env\s*(?:\.\s*REGISTRY\b|\[\s*['"`]REGISTRY['"`]\s*\])|\{[^}]*\bREGISTRY\b[^}]*\}\s*\)?\s*=\s*env\b/;
+  /env\s*(?:\.\s*REGISTRY\b|\[\s*['"`]REGISTRY['"`]\s*\])|\{[^{}]*\bREGISTRY\b[^{}]*\}\s*\)?\s*=\s*env\b/;
 
 /** K1's Workers exceptions (design §7): the store, and the pre-Reader session lookup. */
 const EXCEPT = /^src\/(store\/|auth\/sessions\.ts$)/;
