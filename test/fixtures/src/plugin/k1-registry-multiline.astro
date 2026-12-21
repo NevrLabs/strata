@@ -1,0 +1,11 @@
+---
+// @ts-nocheck
+---
+<script>
+  // @ts-nocheck
+  // K1 negative fixture (F16): a destructuring over several lines. ESLint does
+  // not read an .astro script, so this is the guard's whole-text match alone.
+  const { // expect: K1
+    REGISTRY: registry
+  } = env;
+</script>

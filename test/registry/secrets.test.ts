@@ -271,7 +271,7 @@ describe('registry secrets (L4, K15, K16)', () => {
     try {
       const error = await failure(rotateSecret(admin, original.id, 'successor-value'));
       expect(error).toBeInstanceOf(RegistryError);
-      expect((error as RegistryError).status).toBe(409);
+      expect((error as RegistryError).status).toBe(404);
     } finally {
       restore();
     }
@@ -290,6 +290,65 @@ describe('registry secrets (L4, K15, K16)', () => {
       source.id,
     );
     expect(linked?.credential_id).toBe(original.id);
+  });
+
+  it('F1: a racing revoke in the same second still refuses rotation; a revoke destroys the sealed value', async () => {
+    const siteId = await site('secret-race-same-second');
+    const project = await createProject(admin, {
+      site_id: siteId,
+      slug: 'docs',
+      source_kind: 'github_pull',
+    });
+    const original = await putSecret(admin, {
+      site_id: siteId,
+      project_id: project.id,
+      kind: 'github_pull',
+      name: 'race-same-second',
+      plaintext: CANARY,
+    });
+    // `nowIso()` reads the global Date: frozen, the racing revoke and the
+    // rotation share one instant, so a gate on `revoked_at = at` could not tell
+    // them apart. The gate is the marker this call's own revoke writes.
+    const RealDate = globalThis.Date;
+    const frozen = RealDate.now();
+    class FrozenDate extends RealDate {
+      constructor(value?: number | string | Date) {
+        super(value ?? frozen);
+      }
+      static override now(): number {
+        return frozen;
+      }
+    }
+    globalThis.Date = FrozenDate as unknown as DateConstructor;
+    const restore = beforeNextBatch(async () => {
+      await revokeSecret(admin, original.id);
+    });
+    try {
+      const error = await failure(rotateSecret(admin, original.id, 'successor-value'));
+      expect(error).toBeInstanceOf(RegistryError);
+      expect((error as RegistryError).status).toBe(404);
+    } finally {
+      restore();
+      globalThis.Date = RealDate;
+    }
+    const live = await rows<{ id: number }>(
+      `SELECT id FROM secrets WHERE project_id = ? AND kind = 'github_pull' AND revoked_at IS NULL`,
+      project.id,
+    );
+    expect(live).toEqual([]);
+    const rotateAudits = await rows<{ detail_json: string | null }>(
+      `SELECT detail_json FROM registry_audit WHERE action = 'secret_rotate' AND site_id = ?`,
+      siteId,
+    );
+    expect(rotateAudits.filter((audit) => (audit.detail_json ?? '').includes('"action":"rotate"')).length).toBe(0);
+    // The revoke won: one revoke audit row, and the sealed value is gone.
+    expect(rotateAudits.filter((audit) => (audit.detail_json ?? '').includes('"action":"revoke"')).length).toBe(1);
+    const revoked = await one<{ revoked_at: string | null; ciphertext: string }>(
+      `SELECT revoked_at, ciphertext FROM secrets WHERE id = ?`,
+      original.id,
+    );
+    expect(revoked?.revoked_at).not.toBeNull();
+    expect(revoked?.ciphertext.startsWith('revoked:')).toBe(true);
   });
 
   it('F1: two rotations of one id leave one successor, one rotate audit row and the source on the successor', async () => {
@@ -320,7 +379,7 @@ describe('registry secrets (L4, K15, K16)', () => {
     try {
       const error = await failure(rotateSecret(admin, original.id, 'loser-value'));
       expect(error).toBeInstanceOf(RegistryError);
-      expect((error as RegistryError).status).toBe(409);
+      expect((error as RegistryError).status).toBe(404);
     } finally {
       restore();
     }

@@ -171,19 +171,26 @@ describe('registry projects and sources stores', () => {
 
   it('F5: refuses overlapping project prefixes and allows the root and disjoint slugs', async () => {
     const site = await createSite(admin, { slug: 'prefix-site', name: 'Prefixes', runtime: 'bun' });
-    const root = await createProject(admin, { site_id: site.id, slug: '', source_kind: 'upload' });
-    expect(root.slug).toBe('');
+    // N1's vocabulary: the root project is the reserved slug `root` (the empty
+    // prefix); the empty string is no slug, as the site's own validator refuses it.
+    const empty = await failure(createProject(admin, { site_id: site.id, slug: '', source_kind: 'upload' }));
+    expect(empty).toBeInstanceOf(RegistryError);
+    expect((empty as RegistryError).status).toBe(400);
+    const root = await createProject(admin, { site_id: site.id, slug: 'root', source_kind: 'wysiwyg' });
+    expect(root.slug).toBe('root');
     await createProject(admin, { site_id: site.id, slug: 'docs', source_kind: 'github_pull' });
     const overlap = await failure(
       createProject(admin, { site_id: site.id, slug: 'docs/api', source_kind: 'github_pull' }),
     );
     expect(overlap).toBeInstanceOf(RegistryError);
     expect((overlap as RegistryError).status).toBe(409);
+    // The root is exempt from overlap, as it is at the site: `root/api` is its own namespace.
+    await createProject(admin, { site_id: site.id, slug: 'root/api', source_kind: 'github_push' });
     const stored = await rows<{ slug: string }>(
       `SELECT slug FROM projects WHERE site_id = ? ORDER BY id`,
       site.id,
     );
-    expect(stored.map((row) => row.slug)).toEqual(['', 'docs']);
+    expect(stored.map((row) => row.slug)).toEqual(['root', 'docs', 'root/api']);
 
     const api = await createProject(admin, { site_id: site.id, slug: 'api', source_kind: 'upload' });
     const renamePatch = { slug: 'docs/api/v1' };
@@ -325,9 +332,18 @@ describe('registry projects and sources stores', () => {
       plaintext: 'throwaway-test-value',
     });
     await revokeSecret(admin, own.id);
+    // On a project that has no source yet, so only the credential check can
+    // refuse it: the one-source-per-project index would hide a lost check.
+    const fresh = await createProject(admin, {
+      site_id: siteA.id,
+      slug: 'fresh',
+      source_kind: 'github_pull',
+    });
+    const beforeCount = (await rows(`SELECT id FROM sources`)).length;
+    const beforeAudits = (await rows(`SELECT id FROM registry_audit WHERE action = 'source_create'`)).length;
     const revokedCreate = await failure(
       createSource(admin, {
-        project_id: project.id,
+        project_id: fresh.id,
         kind: 'github_pull',
         repo: 'acme/other',
         ref: 'dev',
@@ -336,6 +352,9 @@ describe('registry projects and sources stores', () => {
     );
     expect(revokedCreate).toBeInstanceOf(RegistryError);
     expect((revokedCreate as RegistryError).status).toBe(409);
+    expect((await rows(`SELECT id FROM sources`)).length).toBe(beforeCount);
+    expect((await rows(`SELECT id FROM registry_audit WHERE action = 'source_create'`)).length).toBe(beforeAudits);
+    expect(await rows(`SELECT id FROM sources WHERE project_id = ?`, fresh.id)).toEqual([]);
     const revokedUpdate = await failure(updateSource(admin, source.id, { credential_id: own.id }));
     expect(revokedUpdate).toBeInstanceOf(RegistryError);
     expect((revokedUpdate as RegistryError).status).toBe(409);

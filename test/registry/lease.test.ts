@@ -15,7 +15,7 @@ import {
 } from '../../src/store/registry/deploys';
 import { createSite } from '../../src/store/registry/sites';
 import { RegistryError, type Operator } from '../../src/store/registry/types';
-import { admin, execute, failure, one, rows } from './helpers';
+import { admin, beforeNextBatch, execute, failure, one, rows } from './helpers';
 
 interface LeaseSnapshot {
   holder: string;
@@ -195,6 +195,33 @@ describe('site_lease compare-and-set and fencing epoch (K20)', () => {
     expect((releasedRecord as RegistryError).status).toBe(409);
     const afterRelease = (await rows<{ n: number }>(`SELECT count(*) AS n FROM deploys WHERE site_id = ?`, site.id))[0].n;
     expect(afterRelease).toBe(before);
+  });
+
+  it('F3: the fence reads the clock when the statement runs, not when the caller sampled it', async () => {
+    await resetLease();
+    const site = await createSite(admin, { slug: 'lease-clock', name: 'Clock site', runtime: 'bun' });
+    // Start inside one second, away from its edge.
+    if (Date.now() % 1000 > 800) {
+      await new Promise((resolve) => setTimeout(resolve, 1000 - (Date.now() % 1000) + 30));
+    }
+    const taken = await takeLease(admin, 'holder-a', 900);
+    const sampledSecond = Math.floor(Date.now() / 1000);
+    // The lease expires while the statement is in flight: the seam waits for the
+    // next second and expires the lease on the second the caller would have sampled.
+    const restore = beforeNextBatch(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1000 - (Date.now() % 1000) + 30));
+      await execute(`UPDATE site_lease SET expires_at = ? WHERE id = 1`, sampledSecond);
+    });
+    try {
+      const error = await failure(
+        recordDeploySwitching(admin, { site_id: site.id, lease_epoch: taken.epoch, holder: 'holder-a', target: 'bun' }),
+      );
+      expect(error).toBeInstanceOf(RegistryError);
+      expect((error as RegistryError).status).toBe(409);
+    } finally {
+      restore();
+    }
+    expect(await rows<{ id: number }>(`SELECT id FROM deploys WHERE site_id = ?`, site.id)).toEqual([]);
   });
 
   it('F9: recordDeploySwitching refuses a withdrawal; listDeployWithdrawals lists withdrawal rows', async () => {

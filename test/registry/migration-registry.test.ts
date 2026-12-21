@@ -155,9 +155,11 @@ describe('registry migration 0001', () => {
   it('F5: the project prefix triggers refuse overlapping prefixes and allow the root and disjoint slugs', async () => {
     const siteA = await fixtureSite('overlap-a');
     const siteB = await fixtureSite('overlap-b');
-    for (const slug of ['', 'docs', 'api', 'doc']) {
+    for (const slug of ['root', 'docs', 'api', 'doc']) {
       await execute(`INSERT INTO projects (site_id, slug, source_kind) VALUES (?, ?, 'upload')`, siteA, slug);
     }
+    // The root is exempt from overlap, as it is at the site (N1's ROOT_SLUG).
+    await execute(`INSERT INTO projects (site_id, slug, source_kind) VALUES (?, 'root/api', 'upload')`, siteA);
     const nested = await failure(
       execute(`INSERT INTO projects (site_id, slug, source_kind) VALUES (?, 'docs/api', 'upload')`, siteA),
     );
@@ -176,7 +178,7 @@ describe('registry migration 0001', () => {
       `SELECT slug FROM projects WHERE site_id = ? ORDER BY id`,
       siteA,
     );
-    expect(stored.map((row) => row.slug)).toEqual(['', 'docs', 'api', 'doc']);
+    expect(stored.map((row) => row.slug)).toEqual(['root', 'docs', 'api', 'doc', 'root/api']);
   });
 
   it('F10: one source per project (sources_project is unique)', async () => {
