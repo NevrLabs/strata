@@ -127,12 +127,14 @@ export async function putSecret(operator: Operator, input: PutSecretInput): Prom
   const audit = db
     .prepare(
       `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json)
-       SELECT ?, ?, 'secret_rotate', 'ok', ?`,
+       SELECT ?, ?, 'secret_rotate', 'ok', ?
+       WHERE EXISTS (SELECT 1 FROM secrets WHERE ciphertext = ?)`,
     )
     .bind(
       operator.sub,
       siteId,
       JSON.stringify({ kind: input.kind, name: input.name, action: 'put' }),
+      ciphertext,
     );
   const results = await db
     .batch<SecretRow>([insert, audit])
