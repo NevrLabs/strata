@@ -127,6 +127,9 @@ export async function recordDeploySwitching(
   operator: Operator,
   input: RecordDeploySwitchingInput,
 ): Promise<Deploy> {
+  if (input.kind === 'withdrawal') {
+    throw new RegistryError(409, 'a withdrawal row is written pending by the withdrawal worker (ST3)');
+  }
   const db = registryDb();
   const insert = db
     .prepare(
@@ -134,6 +137,7 @@ export async function recordDeploySwitching(
          actor_sub, lease_epoch, receipt_json)
        SELECT ?, ?, 'deploy', 'switching', ?, ?, ?, ?, ?, ?
        WHERE (SELECT epoch FROM site_lease WHERE id = 1) = ?
+         AND (SELECT holder FROM site_lease WHERE id = 1) = ?
          AND (SELECT expires_at FROM site_lease WHERE id = 1) >= ${DB_NOW}
        RETURNING ${DEPLOY_COLUMNS}`,
     )
@@ -147,6 +151,7 @@ export async function recordDeploySwitching(
       input.lease_epoch,
       input.receipt_json ?? null,
       input.lease_epoch,
+      input.holder,
     );
   const results = await db.batch<Deploy>([insert]);
   const deploy = results[0].results[0];
