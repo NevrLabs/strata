@@ -291,7 +291,7 @@ describe('registry projects and sources stores', () => {
     expect(await rows(`SELECT id FROM sources WHERE project_id = ?`, project.id)).toEqual([]);
   });
 
-  it('F4: refuses a credential from another site or a revoked one, writing nothing', async () => {
+  it('F4: refuses a credential from another site, another project or a revoked one, writing nothing', async () => {
     const siteA = await createSite(admin, { slug: 'cred-a', name: 'Cred A', runtime: 'bun' });
     const siteB = await createSite(admin, { slug: 'cred-b', name: 'Cred B', runtime: 'bun' });
     const project = await createProject(admin, {
@@ -299,8 +299,14 @@ describe('registry projects and sources stores', () => {
       slug: 'docs',
       source_kind: 'github_pull',
     });
+    const projectB = await createProject(admin, {
+      site_id: siteB.id,
+      slug: 'docs',
+      source_kind: 'github_pull',
+    });
     const foreign = await putSecret(admin, {
       site_id: siteB.id,
+      project_id: projectB.id,
       kind: 'github_pull',
       name: 'foreign',
       plaintext: 'throwaway-test-value',
@@ -334,11 +340,20 @@ describe('registry projects and sources stores', () => {
     await revokeSecret(admin, own.id);
     // On a project that has no source yet, so only the credential check can
     // refuse it: the one-source-per-project index would hide a lost check.
+    // Its own revoked credential, so the project custody check cannot mask revocation.
     const fresh = await createProject(admin, {
       site_id: siteA.id,
       slug: 'fresh',
       source_kind: 'github_pull',
     });
+    const freshCred = await putSecret(admin, {
+      site_id: siteA.id,
+      project_id: fresh.id,
+      kind: 'github_pull',
+      name: 'fresh-revoked',
+      plaintext: 'throwaway-test-value',
+    });
+    await revokeSecret(admin, freshCred.id);
     const beforeCount = (await rows(`SELECT id FROM sources`)).length;
     const beforeAudits = (await rows(`SELECT id FROM registry_audit WHERE action = 'source_create'`)).length;
     const revokedCreate = await failure(
@@ -347,7 +362,7 @@ describe('registry projects and sources stores', () => {
         kind: 'github_pull',
         repo: 'acme/other',
         ref: 'dev',
-        credential_id: own.id,
+        credential_id: freshCred.id,
       }),
     );
     expect(revokedCreate).toBeInstanceOf(RegistryError);
@@ -359,6 +374,70 @@ describe('registry projects and sources stores', () => {
     expect(revokedUpdate).toBeInstanceOf(RegistryError);
     expect((revokedUpdate as RegistryError).status).toBe(409);
     expect((await getSource(admin, source.id))?.credential_id).toBeNull();
+  });
+
+  it('G1: refuses a sibling project\'s credential on create and update, writing no link or audit', async () => {
+    const site = await createSite(admin, { slug: 'cred-sibling', name: 'Cred sibling', runtime: 'bun' });
+    const docs = await createProject(admin, { site_id: site.id, slug: 'docs', source_kind: 'github_pull' });
+    const api = await createProject(admin, { site_id: site.id, slug: 'api', source_kind: 'github_pull' });
+    const docsCred = await putSecret(admin, {
+      site_id: site.id,
+      project_id: docs.id,
+      kind: 'github_pull',
+      name: 'docs-pull',
+      plaintext: 'throwaway-test-value',
+    });
+
+    const beforeCreates = (
+      await rows(`SELECT id FROM registry_audit WHERE action = 'source_create' AND site_id = ?`, site.id)
+    ).length;
+    const createError = await failure(
+      createSource(admin, {
+        project_id: api.id,
+        kind: 'github_pull',
+        repo: 'acme/api',
+        ref: 'main',
+        credential_id: docsCred.id,
+      }),
+    );
+    expect(createError).toBeInstanceOf(RegistryError);
+    expect((createError as RegistryError).status).toBe(409);
+    expect(await rows(`SELECT id FROM sources WHERE project_id = ?`, api.id)).toEqual([]);
+    expect(
+      (await rows(`SELECT id FROM registry_audit WHERE action = 'source_create' AND site_id = ?`, site.id))
+        .length,
+    ).toBe(beforeCreates);
+
+    const apiSource = await createSource(admin, {
+      project_id: api.id,
+      kind: 'github_pull',
+      repo: 'acme/api',
+      ref: 'main',
+    });
+    const beforeUpdates = (
+      await rows(`SELECT id FROM registry_audit WHERE action = 'source_update' AND site_id = ?`, site.id)
+    ).length;
+    const updateError = await failure(updateSource(admin, apiSource.id, { credential_id: docsCred.id }));
+    expect(updateError).toBeInstanceOf(RegistryError);
+    expect((updateError as RegistryError).status).toBe(409);
+    expect((await getSource(admin, apiSource.id))?.credential_id).toBeNull();
+    expect(
+      (await rows(`SELECT id FROM registry_audit WHERE action = 'source_update' AND site_id = ?`, site.id))
+        .length,
+    ).toBe(beforeUpdates);
+
+    // A pull credential without an owning project cannot be created through the store at all.
+    const noProject = await failure(
+      putSecret(admin, {
+        site_id: site.id,
+        kind: 'github_pull',
+        name: 'no-project',
+        plaintext: 'throwaway-test-value',
+      }),
+    );
+    expect(noProject).toBeInstanceOf(RegistryError);
+    expect((noProject as RegistryError).status).toBe(400);
+    expect(await rows(`SELECT id FROM secrets WHERE name = 'no-project'`)).toEqual([]);
   });
 
   it('F10: refuses a second source for one project with 409 and keeps one row', async () => {

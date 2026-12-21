@@ -17,7 +17,7 @@ import {
 } from '../../src/store/registry/secrets';
 import { createSite } from '../../src/store/registry/sites';
 import { createSource } from '../../src/store/registry/sources';
-import { RegistryError, systemActor } from '../../src/store/registry/types';
+import { RegistryError, systemActor, type Operator } from '../../src/store/registry/types';
 import { admin, beforeNextBatch, execute, failure, one, rows } from './helpers';
 
 // Throwaway test keys (32 bytes, base64) — not real secrets. KEY_A matches
@@ -87,20 +87,20 @@ describe('registry secrets (L4, K15, K16)', () => {
 
   it('withSecret hands the callback the canary and returns only the callback result', async () => {
     const siteId = await site('secret-with');
+    const project = await createProject(admin, {
+      site_id: siteId,
+      slug: 'docs',
+      source_kind: 'github_pull',
+    });
     const row = await putSecret(admin, {
       site_id: siteId,
+      project_id: project.id,
       kind: 'github_pull',
       name: 'pull',
       plaintext: CANARY,
     });
     const matched = await withSecret(admin, row.id, (plaintext) => plaintext === CANARY);
     expect(matched).toBe(true);
-
-    let seen = '';
-    await withSecret(admin, row.id, (plaintext) => {
-      seen = plaintext;
-    });
-    expect(seen).toBe(CANARY);
   });
 
   it('a ciphertext sealed under a different key refuses and the callback never runs', async () => {
@@ -188,8 +188,14 @@ describe('registry secrets (L4, K15, K16)', () => {
 
   it('writes a secret_rotate audit row with the actor sub, naming kind and name and never the value', async () => {
     const siteId = await site('secret-audit');
+    const auditedProject = await createProject(admin, {
+      site_id: siteId,
+      slug: 'audited',
+      source_kind: 'github_pull',
+    });
     const row = await putSecret(admin, {
       site_id: siteId,
+      project_id: auditedProject.id,
       kind: 'github_pull',
       name: 'audited',
       plaintext: CANARY,
@@ -205,8 +211,14 @@ describe('registry secrets (L4, K15, K16)', () => {
     expect(match?.detail_json ?? '').not.toContain(CANARY);
     expect(row.name).toBe('audited');
 
+    const systemProject = await createProject(admin, {
+      site_id: siteId,
+      slug: 'system-row',
+      source_kind: 'github_pull',
+    });
     await putSecret(systemActor, {
       site_id: siteId,
+      project_id: systemProject.id,
       kind: 'github_pull',
       name: 'system-row',
       plaintext: CANARY,
@@ -241,6 +253,132 @@ describe('registry secrets (L4, K15, K16)', () => {
       siteId,
     );
     expect(live.map((row) => row.name)).toEqual(['first']);
+  });
+
+  it('G1: github_pull requires an owning project and takes its site; other kinds must match their site', async () => {
+    const siteA = await site('secret-custody-a');
+    const siteB = await site('secret-custody-b');
+    const projectA = await createProject(admin, { site_id: siteA, slug: 'docs', source_kind: 'github_pull' });
+    const projectB = await createProject(admin, { site_id: siteB, slug: 'docs', source_kind: 'github_pull' });
+
+    const noProject = await failure(
+      putSecret(admin, { site_id: siteA, kind: 'github_pull', name: 'no-project', plaintext: CANARY }),
+    );
+    expect(noProject).toBeInstanceOf(RegistryError);
+    expect((noProject as RegistryError).status).toBe(400);
+    expect(await rows(`SELECT id FROM secrets WHERE name = 'no-project'`)).toEqual([]);
+
+    const owned = await putSecret(admin, {
+      project_id: projectA.id,
+      kind: 'github_pull',
+      name: 'owned',
+      plaintext: CANARY,
+    });
+    expect(owned.site_id).toBe(siteA);
+    expect(owned.project_id).toBe(projectA.id);
+
+    const wrongSite = await failure(
+      putSecret(admin, {
+        site_id: siteB,
+        project_id: projectA.id,
+        kind: 'github_pull',
+        name: 'wrong-site',
+        plaintext: CANARY,
+      }),
+    );
+    expect(wrongSite).toBeInstanceOf(RegistryError);
+    expect((wrongSite as RegistryError).status).toBe(400);
+    expect(await rows(`SELECT id FROM secrets WHERE name = 'wrong-site'`)).toEqual([]);
+
+    const writeOtherSite = await failure(
+      putSecret(admin, {
+        site_id: siteA,
+        project_id: projectB.id,
+        kind: 'github_write',
+        name: 'write-b',
+        plaintext: CANARY,
+      }),
+    );
+    expect(writeOtherSite).toBeInstanceOf(RegistryError);
+    expect((writeOtherSite as RegistryError).status).toBe(400);
+    expect(await rows(`SELECT id FROM secrets WHERE name = 'write-b'`)).toEqual([]);
+
+    const writeSameSite = await putSecret(admin, {
+      site_id: siteA,
+      project_id: projectA.id,
+      kind: 'github_write',
+      name: 'write-a',
+      plaintext: CANARY,
+    });
+    expect(writeSameSite.site_id).toBe(siteA);
+    expect(writeSameSite.project_id).toBe(projectA.id);
+  });
+
+  it('F1: a revoke that loses its own race after the pre-read answers 404 and writes no audit', async () => {
+    const siteId = await site('secret-race-revoke-revoke');
+    const project = await createProject(admin, {
+      site_id: siteId,
+      slug: 'docs',
+      source_kind: 'github_pull',
+    });
+    const original = await putSecret(admin, {
+      site_id: siteId,
+      project_id: project.id,
+      kind: 'github_pull',
+      name: 'revoke-race',
+      plaintext: CANARY,
+    });
+    const source = await createSource(admin, {
+      project_id: project.id,
+      kind: 'github_pull',
+      repo: 'acme/docs',
+      ref: 'main',
+      credential_id: original.id,
+    });
+    const otherOperator: Operator = { sub: 'operator-2', perms: ['site:admin'] };
+    // Frozen time: both revokes stamp the same second, so only the marker this
+    // call wrote distinguishes the winner from the loser.
+    const RealDate = globalThis.Date;
+    const frozen = RealDate.now();
+    class FrozenDate extends RealDate {
+      constructor(value?: number | string | Date) {
+        super(value ?? frozen);
+      }
+      static override now(): number {
+        return frozen;
+      }
+    }
+    globalThis.Date = FrozenDate as unknown as DateConstructor;
+    const restore = beforeNextBatch(async () => {
+      await revokeSecret(otherOperator, original.id);
+    });
+    try {
+      const error = await failure(revokeSecret(admin, original.id));
+      expect(error).toBeInstanceOf(RegistryError);
+      expect((error as RegistryError).status).toBe(404);
+    } finally {
+      restore();
+      globalThis.Date = RealDate;
+    }
+    const audits = await rows<{ actor_sub: string | null; detail_json: string | null }>(
+      `SELECT actor_sub, detail_json FROM registry_audit WHERE action = 'secret_rotate' AND site_id = ?`,
+      siteId,
+    );
+    const revokes = audits.filter((audit) => (audit.detail_json ?? '').includes('"action":"revoke"'));
+    expect(revokes.length).toBe(1);
+    expect(revokes[0].actor_sub).toBe(otherOperator.sub);
+    expect(revokes[0].actor_sub).not.toBe(admin.sub);
+    const linked = await one<{ credential_id: number | null }>(
+      `SELECT credential_id FROM sources WHERE id = ?`,
+      source.id,
+    );
+    expect(linked?.credential_id).toBeNull();
+    const revoked = await one<{ revoked_at: string | null; ciphertext: string }>(
+      `SELECT revoked_at, ciphertext FROM secrets WHERE id = ?`,
+      original.id,
+    );
+    expect(revoked?.revoked_at).not.toBeNull();
+    expect(revoked?.ciphertext.startsWith('revoked:')).toBe(true);
   });
 
   it('F1: a revoke between the pre-read and the batch refuses rotation with no successor, audit or retarget', async () => {

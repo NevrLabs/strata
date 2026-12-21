@@ -235,6 +235,12 @@ const fixtures = [
   'test/fixtures/src/bun/types.d.ts',
   'test/fixtures/k12-registry-replace.ts',
   'test/fixtures/k12-audit-then-upsert.ts',
+  'test/fixtures/k12-adjacent-strings.ts',
+  'test/fixtures/k12-audit-on-conflict.ts',
+  'test/fixtures/src/plugin/k1-registry-template-import.ts',
+  'test/fixtures/src/plugin/k1-registry-assign-destructure.ts',
+  'test/fixtures/src/plugin/k1-registry-astro-import.astro',
+  'test/fixtures/src/store/registry/k1-registry-dynamic-in-store.ts',
 ];
 for (const fixture of fixtures) {
   const text = readFileSync(fixture, 'utf8');

@@ -163,6 +163,12 @@ describe('site_lease compare-and-set and fencing epoch (K20)', () => {
     const deploy = await recordDeploySwitching(admin, aInput);
     expect(deploy.state).toBe('switching');
 
+    // The right epoch with the wrong holder: the fence names the holder too.
+    const wrongHolder = await failure(recordDeploySwitching(admin, { ...aInput, holder: 'holder-b' }));
+    expect(wrongHolder).toBeInstanceOf(RegistryError);
+    expect((wrongHolder as RegistryError).status).toBe(409);
+    expect(await rows(`SELECT id FROM deploys WHERE site_id = ?`, site.id)).toHaveLength(1);
+
     // A's lease expires by the clock; B takes epoch 2.
     await execute(`UPDATE site_lease SET expires_at = ? WHERE id = 1`, Math.floor(Date.now() / 1000) - 5);
     const b = await takeLease(admin, 'holder-b', 900);
@@ -195,6 +201,27 @@ describe('site_lease compare-and-set and fencing epoch (K20)', () => {
     expect((releasedRecord as RegistryError).status).toBe(409);
     const afterRelease = (await rows<{ n: number }>(`SELECT count(*) AS n FROM deploys WHERE site_id = ?`, site.id))[0].n;
     expect(afterRelease).toBe(before);
+
+    // A switching deploy cannot finish after its holder released the lease.
+    await resetLease();
+    const released = await takeLease(admin, 'holder-a', 900);
+    const switching = await recordDeploySwitching(admin, {
+      site_id: site.id,
+      lease_epoch: released.epoch,
+      holder: 'holder-a',
+      target: 'bun',
+    });
+    await releaseLease(admin, 'holder-a', released.epoch);
+    const releasedFinish = await failure(
+      finishWithHolder(admin, switching.id, released.epoch, 'active', 'holder-a'),
+    );
+    expect(releasedFinish).toBeInstanceOf(RegistryError);
+    expect((releasedFinish as RegistryError).status).toBe(409);
+    const unchangedAfterRelease = await one<{ state: string; activated_at: string | null }>(
+      `SELECT state, activated_at FROM deploys WHERE id = ?`,
+      switching.id,
+    );
+    expect(unchangedAfterRelease).toEqual({ state: 'switching', activated_at: null });
   });
 
   it('F3: the fence reads the clock when the statement runs, not when the caller sampled it', async () => {
@@ -227,10 +254,11 @@ describe('site_lease compare-and-set and fencing epoch (K20)', () => {
   it('F9: recordDeploySwitching refuses a withdrawal; listDeployWithdrawals lists withdrawal rows', async () => {
     await resetLease();
     const site = await createSite(admin, { slug: 'deploy-site', name: 'Deploy site', runtime: 'bun' });
+    const lease = await takeLease(admin, 'holder-w', 900);
     const withdrawalInput = {
       site_id: site.id,
       kind: 'withdrawal' as const,
-      lease_epoch: 7,
+      lease_epoch: lease.epoch,
       holder: 'holder-w',
     };
     const error = await failure(recordDeploySwitching(admin, withdrawalInput));

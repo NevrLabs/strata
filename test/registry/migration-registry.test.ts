@@ -19,7 +19,7 @@ async function fixtureSite(slug: string): Promise<number> {
 }
 
 describe('registry migration 0001', () => {
-  it('creates the ten tables, the seven indexes and the three triggers; foreign_key_check is empty', async () => {
+  it('creates the ten tables, the nine named indexes and the seven triggers; foreign_key_check is empty', async () => {
     const tables = (
       await rows<{ name: string }>(
         `SELECT name FROM sqlite_master WHERE type = 'table'
@@ -108,6 +108,26 @@ describe('registry migration 0001', () => {
       expect(`${testCase.name}: ${error ? 'refused' : 'ACCEPTED'}`).toBe(`${testCase.name}: refused`);
       expect(`${testCase.name}: ${error?.message ?? ''}`).toMatch(/CHECK constraint failed/i);
     }
+  });
+
+  it('G1: the schema refuses a github_pull secret without a project and accepts a github_write without one', async () => {
+    const siteId = await fixtureSite('pull-project-check');
+    const refused = await failure(
+      execute(
+        `INSERT INTO secrets (site_id, project_id, kind, name, ciphertext) VALUES (?, NULL, 'github_pull', 'no-project', 'v1:a:b')`,
+        siteId,
+      ),
+    );
+    expect(refused.message).toMatch(/CHECK constraint failed/i);
+    await execute(
+      `INSERT INTO secrets (site_id, project_id, kind, name, ciphertext) VALUES (?, NULL, 'github_write', 'site-write', 'v1:a:b')`,
+      siteId,
+    );
+    const stored = await one<{ kind: string; project_id: number | null }>(
+      `SELECT kind, project_id FROM secrets WHERE site_id = ? AND name = 'site-write'`,
+      siteId,
+    );
+    expect(stored).toEqual({ kind: 'github_write', project_id: null });
   });
 
   it('refuses duplicate site slugs and duplicate project slugs within one site, allowing the same slug on another site', async () => {
