@@ -179,7 +179,7 @@ for (const file of sources.filter((path) => path.endsWith('.astro'))) {
  * `[^`;]*?` stops at the literal's end or a `;`, so an audit append followed
  * by another table's upsert in a separate statement is not an audit rewrite. */
 const AUDIT_WRITE =
-  /\b(?:UPDATE\s+(?:audit|registry_audit)|DELETE\s+FROM\s+(?:audit|registry_audit)|INSERT\s+OR\s+REPLACE\s+INTO\s+(?:audit|registry_audit)|REPLACE\s+INTO\s+(?:audit|registry_audit)|INSERT\s+INTO\s+(?:audit|registry_audit)\s+[^`;]*?\bON\s+CONFLICT)\b/i;
+  /\b(?:UPDATE\s+(?:audit|registry_audit)|DELETE\s+FROM\s+(?:audit|registry_audit)|INSERT\s+OR\s+REPLACE\s+INTO\s+(?:audit|registry_audit)|REPLACE\s+INTO\s+(?:audit|registry_audit)|INSERT\s+INTO\s+(?:audit|registry_audit)\s+[\s\S]*?\bON\s+CONFLICT)\b/i; // MUTATION PROBE (not for merge): unbounded
 /** F17: K12 matches over comment-blanked whole text and returns the line the match starts on. */
 function auditFindings(text, astro) {
   const scanned = astro ? astroCode(text) : blankJsComments(text);
