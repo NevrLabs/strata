@@ -187,7 +187,7 @@ describe('registry projects and sources stores', () => {
 
     const api = await createProject(admin, { site_id: site.id, slug: 'api', source_kind: 'upload' });
     const renamePatch = { slug: 'docs/api/v1' };
-    const rename = await failure(configureProject(admin, api.id, renamePatch));
+    const rename = await failure(configureProject(admin, api.id, renamePatch as never));
     expect(rename).toBeInstanceOf(RegistryError);
     expect((rename as RegistryError).status).toBe(409);
     expect((await getProject(admin, api.id))?.slug).toBe('api');
