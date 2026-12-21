@@ -4,7 +4,6 @@
  * batches its audit row; a credential link must name an active `github_pull`
  * secret of the source project's site, checked in the same batch.
  */
-import { registryAudit } from './audit';
 import { registryDb } from './db';
 import { RegistryError, translateConflict, type Operator, type Source } from './types';
 
