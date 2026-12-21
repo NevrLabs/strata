@@ -156,10 +156,10 @@ export async function rotateSecret(operator: Operator, id: number, plaintext: st
     .prepare(
       `INSERT INTO secrets (site_id, project_id, kind, name, ciphertext, key_version, rotated_at)
        SELECT site_id, project_id, kind, name, ?, 1, ?
-       FROM secrets WHERE id = ? AND revoked_at = ?
+       FROM secrets WHERE id = ? AND ciphertext = ?
        RETURNING ${SECRET_COLUMNS}`,
     )
-    .bind(ciphertext, at, id, at); // MUTATION PROBE (not for merge): the gate back on the timestamp
+    .bind(ciphertext, at, id, marker);
   const retarget = db
     .prepare(
       `UPDATE sources SET credential_id = (SELECT id FROM secrets WHERE ciphertext = ?)
