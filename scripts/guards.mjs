@@ -544,6 +544,8 @@ for (const [file, code, expected] of [
   ['test/control/other.test.ts', 'const { STRATA_BEARER_KEYS } = env;', 1],
   ['test/control/other.test.ts', 'const { STRATA_REGISTRY_KEY: r } = process.env;', 1],
   ['test/control/other.test.ts', 'const k = controlEnv().STRATA_BEARER_KEYS;', 1],
+  ['test/control/other.test.ts', 'const { STRATA_BEARER_KEYS }: Env = env;', 1],
+  ['test/control/other.test.ts', 'const runtime: { STRATA_BEARER_KEYS: string } = cfg;', 0],
   ['test/control/other.test.ts', "const literal = { STRATA_BEARER_KEYS: 'x' };", 0],
   ['test/control/other.test.ts', "const c = { STRATA_BEARER_KEYS: 'x' };", 0],
   ['test/control/other.test.ts', "const s = 'STRATA_BEARER_KEYS';", 0],
