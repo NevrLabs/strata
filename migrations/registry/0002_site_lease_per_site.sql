@@ -15,7 +15,7 @@ CREATE TABLE site_lease_next (
   site_id INTEGER PRIMARY KEY REFERENCES sites (id) ON DELETE CASCADE,
   holder TEXT NOT NULL,
   epoch INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL, probe INTEGER
+  expires_at INTEGER NOT NULL
 );
 
 INSERT INTO site_lease_next (site_id, holder, epoch, expires_at)
