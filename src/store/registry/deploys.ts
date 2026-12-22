@@ -46,7 +46,7 @@ export async function takeLease(
     db
       .prepare(
         `INSERT INTO site_lease (site_id, holder, epoch, expires_at)
-         VALUES (1, ?, 1, ${DB_NOW} + ?)
+         VALUES (?, ?, 1, ${DB_NOW} + ?)
          ON CONFLICT(site_id) DO UPDATE SET
            holder = excluded.holder,
            epoch = site_lease.epoch + 1,
@@ -54,7 +54,7 @@ export async function takeLease(
          WHERE site_lease.expires_at < ${DB_NOW}
          RETURNING epoch, expires_at`,
       )
-      .bind(holder, ttlSeconds),
+      .bind(siteId, holder, ttlSeconds),
   ]);
   const row = results[0].results[0];
   if (!row) throw new RegistryError(409, 'site lease is held');
