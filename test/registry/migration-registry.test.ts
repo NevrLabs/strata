@@ -295,3 +295,31 @@ describe('registry migration 0003 — operator sessions and CLI codes (R2, D2, D
     expect(duplicate.message).toMatch(/UNIQUE constraint failed/i);
   });
 });
+
+describe('registry migration 0002', () => {
+  it('rebuilds site_lease keyed by site_id: the four columns without id, the sites foreign key, no autoindex, foreign_key_check empty, and a lease for a missing site refused', async () => {
+    const columns = (await rows<{ name: string }>(`PRAGMA table_info('site_lease')`)).map(
+      (row) => row.name,
+    );
+    expect(columns).toEqual(['site_id', 'holder', 'epoch', 'expires_at']);
+
+    const foreignKeys = await rows<{ table: string; from: string; to: string }>(
+      `PRAGMA foreign_key_list('site_lease')`,
+    );
+    expect(foreignKeys.map((row) => row.table)).toEqual(['sites']);
+    expect(foreignKeys.map((row) => row.from)).toEqual(['site_id']);
+    expect(foreignKeys.map((row) => row.to)).toEqual(['id']);
+
+    const indexes = await rows<{ name: string }>(`PRAGMA index_list('site_lease')`);
+    expect(indexes).toEqual([]);
+
+    expect(await rows(`PRAGMA foreign_key_check`)).toEqual([]);
+
+    const error = await failure(
+      execute(`INSERT INTO site_lease (site_id, holder, epoch, expires_at) VALUES (999999, 'holder-x', 1, 0)`),
+    );
+    expect(error.message).toMatch(/FOREIGN KEY constraint failed/i);
+    expect(await rows(`SELECT site_id FROM site_lease WHERE site_id = 999999`)).toEqual([]);
+    expect(await rows(`PRAGMA foreign_key_check`)).toEqual([]);
+  });
+});
