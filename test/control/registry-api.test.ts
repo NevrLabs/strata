@@ -184,15 +184,27 @@ describe('K7: the registry API is bearer-only, one kind per route', () => {
   });
 
   it('a wrong code_verifier is 400 and the code is spent: the right verifier next is 400 too', async () => {
+    const env = controlEnv();
+    const sessionId = await createSession(env, {
+      sub: 'op-seed-1',
+      name: 'Seed One',
+      clearance: 1,
+      perms: ['build:run'],
+      refreshEnc: null,
+      idTokenEnc: null,
+      accessExp: now() + 300,
+      expiresAt: now() + 3600,
+    });
     const code = await issueCliCode(systemActor, {
       challenge: await challengeOf(VERIFIER),
-      sessionIdHash: 'session-hash-1',
-      sub: 'op-1',
+      sessionIdHash: await sha256Hex(sessionId),
+      sub: 'op-seed-1',
       perms: ['build:run'],
       expiresAt: now() + 300,
     });
     const wrong = await exchange({ code, code_verifier: `${VERIFIER}-wrong` });
     expect(wrong.status).toBe(400);
+    expect(await countRows('cli_codes')).toBe(0);
     const right = await exchange({ code, code_verifier: VERIFIER });
     expect(right.status).toBe(400);
   });
@@ -223,16 +235,26 @@ describe('K7: the registry API is bearer-only, one kind per route', () => {
   });
 
   it('an expired code is 400 and is spent', async () => {
-    const before = await countRows('cli_codes');
+    const env = controlEnv();
+    const sessionId = await createSession(env, {
+      sub: 'op-seed-1',
+      name: 'Seed One',
+      clearance: 1,
+      perms: ['build:run'],
+      refreshEnc: null,
+      idTokenEnc: null,
+      accessExp: now() + 300,
+      expiresAt: now() + 3600,
+    });
     const code = await issueCliCode(systemActor, {
       challenge: await challengeOf(VERIFIER),
-      sessionIdHash: 'session-hash-3',
-      sub: 'op-1',
+      sessionIdHash: await sha256Hex(sessionId),
+      sub: 'op-seed-1',
       perms: ['build:run'],
       expiresAt: now() - 1,
     });
     expect((await exchange({ code, code_verifier: VERIFIER })).status).toBe(400);
-    expect(await countRows('cli_codes')).toBe(before);
+    expect(await countRows('cli_codes')).toBe(0);
   });
 
   it('a non-loopback redirect_uri on /login is 400 and the IdP is never contacted', async () => {

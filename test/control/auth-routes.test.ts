@@ -219,6 +219,53 @@ describe('K8: POST /_strata/c/logout is same-origin only', () => {
   });
 });
 
+describe('K8: logout behind the public origin (H1)', () => {
+  const PUBLIC_ORIGIN = 'https://control.example.test';
+  const INTERNAL_ORIGIN = 'http://control.test';
+
+  async function liveSession(configured: ReturnType<typeof env>): Promise<string> {
+    return createSession(configured, {
+      sub: 'op-1',
+      name: 'Op One',
+      clearance: 1,
+      perms: [],
+      refreshEnc: null,
+      idTokenEnc: null,
+      accessExp: now() + 300,
+      expiresAt: now() + 3600,
+    });
+  }
+
+  function logout(origin: string, sessionId: string, configured: ReturnType<typeof env>): Promise<Response> {
+    return worker.fetch(
+      new Request(`${INTERNAL_ORIGIN}/_strata/c/logout`, {
+        method: 'POST',
+        headers: { origin, cookie: `__Host-strata=${sessionId}` },
+      }),
+      configured,
+    );
+  }
+
+  it('a POST with the trusted public Origin ends the session and clears the cookie', async () => {
+    const configured = { ...env(), STRATA_PUBLIC_ORIGIN: PUBLIC_ORIGIN } as unknown as ReturnType<typeof env>;
+    const sessionId = await liveSession(configured);
+    const sessions = await countRows('sessions');
+    const response = await logout(PUBLIC_ORIGIN, sessionId, configured);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('set-cookie')).toContain('__Host-strata=;');
+    expect(await countRows('sessions')).toBe(sessions - 1);
+  });
+
+  it('the internal request origin is refused when a public origin is configured, and the session stays', async () => {
+    const configured = { ...env(), STRATA_PUBLIC_ORIGIN: PUBLIC_ORIGIN } as unknown as ReturnType<typeof env>;
+    const sessionId = await liveSession(configured);
+    const sessions = await countRows('sessions');
+    const response = await logout(INTERNAL_ORIGIN, sessionId, configured);
+    expect(response.status).toBe(403);
+    expect(await countRows('sessions')).toBe(sessions);
+  });
+});
+
 describe('G6: STRATA_PUBLIC_ORIGIN is the trusted IdP-facing origin', () => {
   it('uses the configured public origin for the IdP redirect_uri and ignores forwarded headers', async () => {
     const configured = { ...env(), STRATA_PUBLIC_ORIGIN: 'https://control.example.test' } as unknown as ReturnType<
@@ -248,6 +295,14 @@ describe('G6: STRATA_PUBLIC_ORIGIN is the trusted IdP-facing origin', () => {
       expect(login.status).toBe(503);
       const callback = await worker.fetch(new Request(`${ORIGIN}/_strata/c/callback`), malformed);
       expect(callback.status).toBe(503);
+      const logoutResponse = await worker.fetch(
+        new Request(`${ORIGIN}/_strata/c/logout`, {
+          method: 'POST',
+          headers: { origin: 'https://evil.example' },
+        }),
+        malformed,
+      );
+      expect(logoutResponse.status).toBe(503);
     }
   });
 });

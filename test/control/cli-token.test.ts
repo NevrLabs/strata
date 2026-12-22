@@ -217,27 +217,40 @@ describe('L12: the exchange spends the code on every outcome (fix round 1)', () 
   }
 
   async function issue(): Promise<string> {
+    const env = controlEnv();
+    const sessionId = await createSession(env, {
+      sub: 'op-1',
+      name: 'Op One',
+      clearance: 1,
+      perms: ['build:run'],
+      refreshEnc: null,
+      idTokenEnc: null,
+      accessExp: now() + 300,
+      expiresAt: now() + 3600,
+    });
     return issueCliCode(systemActor, {
       challenge: b64u(await sha256(VERIFIER)),
-      sessionIdHash: 'session-hash-malformed-verifier',
+      sessionIdHash: await sha256Hex(sessionId),
       sub: 'op-1',
       perms: ['build:run'],
       expiresAt: now() + 300,
     });
   }
 
-  it('an empty code_verifier is 400 and the code is spent: the right verifier afterwards is 400', async () => {
+  it('an empty code_verifier is 400, the code is spent, and the right verifier afterwards is 400', async () => {
     const code = await issue();
     const empty = await exchange({ code, code_verifier: '' });
     expect(empty.status).toBe(400);
+    expect(await countRows('cli_codes')).toBe(0);
     const right = await exchange({ code, code_verifier: VERIFIER });
     expect(right.status).toBe(400);
   });
 
-  it('a missing code_verifier is 400 and the code is spent', async () => {
+  it('a missing code_verifier is 400, the code is spent, and the right verifier afterwards is 400', async () => {
     const code = await issue();
     const missing = await exchange({ code });
     expect(missing.status).toBe(400);
+    expect(await countRows('cli_codes')).toBe(0);
     const right = await exchange({ code, code_verifier: VERIFIER });
     expect(right.status).toBe(400);
   });
@@ -308,6 +321,14 @@ describe('D3: the bearer verifier contract (G5)', () => {
     const token = await mintCliBearer(steady, { sub: 'op-1', perms: ['build:run'] });
     expect(await verifyCliBearer(bearerRequest(token), steady)).toEqual({ sub: 'op-1', perms: ['build:run'] });
   });
+
+  it('refuses a future-dated iat and an iat older than the bearer lifetime', async () => {
+    const at = now();
+    const future = await signed({ perms: [] }, { aud: 'strata-cli', iat: at + 3600, exp: at + 4200 });
+    await expect(verifyCliBearer(bearerRequest(future), env)).rejects.toThrow();
+    const old = await signed({ perms: [] }, { aud: 'strata-cli', iat: at - 4000, exp: at + 600 });
+    await expect(verifyCliBearer(bearerRequest(old), env)).rejects.toThrow();
+  });
 });
 
 describe('L12: a pending grant does not outlive its authority (G4)', () => {
@@ -363,6 +384,22 @@ describe('L12: a pending grant does not outlive its authority (G4)', () => {
     await registryExecute(`UPDATE sessions SET expires_at = ? WHERE id_hash = ?`, now() - 1, sessionIdHash);
     const response = await exchange(code);
     expect(response.status).toBe(400);
+  });
+
+  it('a code whose session access token has expired is 400, mints no bearer and leaves no cli_codes row', async () => {
+    const { sessionIdHash, code } = await issueFor('op-1');
+    await registryExecute(`UPDATE sessions SET access_exp = ? WHERE id_hash = ?`, now() - 1, sessionIdHash);
+    const response = await exchange(code);
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect('access_token' in body).toBe(false);
+    expect(await countRows('cli_codes')).toBe(0);
+  });
+
+  it('the same code with a live session access token mints a bearer', async () => {
+    const { code } = await issueFor('op-1');
+    const response = await exchange(code);
+    expect(response.status).toBe(200);
   });
 
   it('a code whose operator row was deleted is 400 (the sub is removed from STRATA_OPERATORS first)', async () => {

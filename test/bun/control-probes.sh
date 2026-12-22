@@ -129,6 +129,10 @@ idp_discovery_count() {
   curl -s "$IDP_URL/__stats" | grep -o '"discovery":[0-9]*' | cut -d: -f2
 }
 
+idp_token_count() {
+  curl -s "$IDP_URL/__stats" | grep -o '"token":[0-9]*' | cut -d: -f2
+}
+
 # --- D6: the operators were seeded at boot, once each, audited once -----------
 if [ "${OP_COUNT:-}" = 2 ] && [ "${OP_AUDIT_COUNT:-}" = 2 ]; then
   result d6-operators-seeded-at-boot 0 "operators=$OP_COUNT operator_create_rows=$OP_AUDIT_COUNT"
@@ -315,15 +319,19 @@ idp_loc=$(hval "$idp_hdr" location)
 idp_tx=$(cookie_pair "$idp_hdr")
 idp_state=$(printf '%s' "$idp_loc" | sed -n 's/.*[?&]state=\([^&]*\).*/\1/p')
 sessions_before=$(db_count sessions)
+idp_token_before=$(idp_token_count)
 idp_callback=$(curl -s -o "$idp_body" -w '%{http_code}' -H "Cookie: $idp_tx" \
   "$BASE/_strata/c/callback?code=idp-garbage&state=$idp_state")
+idp_token_after=$(idp_token_count)
 sessions_after=$(db_count sessions)
 idp_body_text=$(cat "$idp_body")
 if [ "$idp_login" = 302 ] && [ -n "$idp_tx" ] && [ "$idp_callback" = 400 ] &&
-  [ "$idp_body_text" = "Sign-in failed" ] && [ -n "$sessions_before" ] && [ "$sessions_before" = "$sessions_after" ]; then
-  result l12-idp-jwt-refused 0 "login_status=$idp_login callback_status=$idp_callback body='$idp_body_text' sessions=$sessions_before->$sessions_after"
+  [ "$idp_body_text" = "Sign-in failed" ] && [ -n "$idp_token_before" ] &&
+  [ "$idp_token_after" = "$((idp_token_before + 1))" ] &&
+  [ -n "$sessions_before" ] && [ "$sessions_before" = "$sessions_after" ]; then
+  result l12-idp-jwt-refused 0 "login_status=$idp_login callback_status=$idp_callback body='$idp_body_text' token=$idp_token_before->$idp_token_after sessions=$sessions_before->$sessions_after"
 else
-  result l12-idp-jwt-refused 1 "login_status=$idp_login callback_status=$idp_callback body='$idp_body_text' tx_present=$([ -n "$idp_tx" ] && echo yes || echo no) sessions=${sessions_before:-none}->${sessions_after:-none}"
+  result l12-idp-jwt-refused 1 "login_status=$idp_login callback_status=$idp_callback body='$idp_body_text' token=${idp_token_before:-none}->${idp_token_after:-none} tx_present=$([ -n "$idp_tx" ] && echo yes || echo no) sessions=${sessions_before:-none}->${sessions_after:-none}"
 fi
 
 # --- G4: a live session renews through /login without the IdP -----------------
@@ -361,6 +369,59 @@ if [ "$code" = 403 ]; then
   result k8-logout-cross-origin-403 0 "status=$code"
 else
   result k8-logout-cross-origin-403 1 "status=$code"
+fi
+
+# --- K8: the internal request origin is refused behind the public origin ------
+sessions_before=$(db_count sessions)
+code=$(status_of -X POST -H "Origin: http://127.0.0.1:4602" -H "Cookie: __Host-strata=$SESSION_ID" "$BASE/_strata/c/logout")
+sessions_after=$(db_count sessions)
+if [ "$code" = 403 ] && [ -n "$sessions_before" ] && [ "$sessions_before" = "$sessions_after" ]; then
+  result k8-logout-internal-origin-403 0 "status=$code sessions=$sessions_before->$sessions_after"
+else
+  result k8-logout-internal-origin-403 1 "status=$code sessions=${sessions_before:-none}->${sessions_after:-none}"
+fi
+
+# --- K8: the trusted public origin ends the session (1 -> 0) ------------------
+sessions_before=$(db_count sessions)
+logout_hdr=/tmp/r2-logout.hdr
+logout_status=$(curl -s -o /dev/null -D "$logout_hdr" -w '%{http_code}' -X POST \
+  -H "Origin: https://control.example.test" -H "Cookie: __Host-strata=$SESSION_ID" "$BASE/_strata/c/logout")
+sessions_after=$(db_count sessions)
+logout_cookie=$(tr -d '\r' <"$logout_hdr" | grep -i '^set-cookie:' | grep -c '__Host-strata=;' || true)
+if [ "$logout_status" = 200 ] && [ "$logout_cookie" -ge 1 ] && [ "$sessions_before" = 1 ] && [ "$sessions_after" = 0 ]; then
+  result k8-logout-public-origin-200 0 "status=$logout_status sessions=$sessions_before->$sessions_after cookie_cleared=yes"
+else
+  result k8-logout-public-origin-200 1 "status=$logout_status sessions=${sessions_before:-none}->${sessions_after:-none} cookie_cleared=$([ "$logout_cookie" -ge 1 ] && echo yes || echo no)"
+fi
+
+# --- H4: a valid id_token completes the callback, a session and a code --------
+valid_hdr=/tmp/r2-valid.hdr
+valid_login=$(curl -s -o /dev/null -D "$valid_hdr" -w '%{http_code}' \
+  "$BASE/_strata/c/login?code_challenge=$CHALLENGE&redirect_uri=http%3A%2F%2F127.0.0.1%3A5000%2Fcallback")
+valid_loc=$(hval "$valid_hdr" location)
+valid_tx=$(cookie_pair "$valid_hdr")
+valid_state=$(printf '%s' "$valid_loc" | sed -n 's/.*[?&]state=\([^&]*\).*/\1/p')
+valid_nonce=$(printf '%s' "$valid_loc" | sed -n 's/.*[?&]nonce=\([^&]*\).*/\1/p')
+sessions_before=$(db_count sessions)
+valid_cb_hdr=/tmp/r2-valid-cb.hdr
+valid_cb=$(curl -s -o /dev/null -D "$valid_cb_hdr" -w '%{http_code}' -H "Cookie: $valid_tx" \
+  "$BASE/_strata/c/callback?code=nonce%3A$valid_nonce&state=$valid_state")
+valid_redirect=$(hval "$valid_cb_hdr" location)
+valid_code=$(printf '%s' "$valid_redirect" | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')
+valid_redeem=000
+if [ -n "$valid_code" ]; then
+  valid_redeem=$(status_of -X POST -H 'content-type: application/json' \
+    --data "{\"code\":\"$valid_code\",\"code_verifier\":\"$VERIFIER\"}" "$BASE/_strata/c/cli/token")
+fi
+sessions_after=$(db_count sessions)
+valid_loopback=no
+printf '%s' "$valid_redirect" | grep -q '^http://127\.0\.0\.1:5000/callback?code=' && valid_loopback=yes
+if [ "$valid_login" = 302 ] && [ -n "$valid_tx" ] && [ "$valid_cb" = 302 ] && [ "$valid_loopback" = yes ] &&
+  [ -n "$valid_code" ] && [ "$valid_redeem" = 200 ] &&
+  [ -n "$sessions_before" ] && [ "$sessions_after" = "$((sessions_before + 1))" ]; then
+  result l12-callback-valid-token-302 0 "login_status=$valid_login callback_status=$valid_cb loopback=yes code_present=yes redeem_status=$valid_redeem sessions=$sessions_before->$sessions_after"
+else
+  result l12-callback-valid-token-302 1 "login_status=$valid_login callback_status=$valid_cb tx_present=$([ -n "$valid_tx" ] && echo yes || echo no) loopback=$valid_loopback code_present=$([ -n "$valid_code" ] && echo yes || echo no) redeem_status=$valid_redeem sessions=${sessions_before:-none}->${sessions_after:-none}"
 fi
 
 # --- K7: /_strata/mcp is 401 for nothing, a cookie, a site token, a CLI bearer -
