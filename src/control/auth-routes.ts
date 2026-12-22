@@ -25,7 +25,7 @@ import { isSameOrigin } from '../auth/http';
 import { discovery, exchangeCode, revoke, verifyIdToken } from '../auth/oidc';
 import { SESSION_IDLE_SECONDS, SESSION_MAX_SECONDS, createSession, deleteSession, readSession } from '../auth/sessions';
 import { CLI_CODE_TTL_SECONDS, cliCodePerms, issueCliCode, spendCliCode } from '../store/registry/cli-codes';
-import type { Operator } from '../store/registry/types';
+import { systemActor, type Operator } from '../store/registry/types';
 
 import { constantTimeEqual, isRegistryPerm, operatorFor, operatorFromCookie } from './auth';
 import type { ControlEnv } from './env';
