@@ -242,10 +242,11 @@ function keyReadings(file, text, name) {
  * Fix round 2 (H2): dot or optional-chain access with optional whitespace
  * (`env . KEY`, `env?.KEY`, `controlEnv().KEY`, an alias), bracket access with
  * a quoted key (`env['KEY']`) and destructuring (`{ KEY } = env`,
- * `{ KEY: alias } = process.env`) are reads on any expression; a literal key in
- * an object (`{ KEY: 'x' }`) or a string (`'KEY'`) stays fixture setup. An
- * alias of the key's value through a computed string is out of a regex scan's
- * reach.
+ * `{ KEY: alias } = process.env`, `{ KEY }: Env = env` — a type annotation
+ * between the pattern and the `=` is allowed) are reads on any expression; a
+ * literal key in an object (`{ KEY: 'x' }`) or a string (`'KEY'`) stays
+ * fixture setup. An alias of the key's value through a computed string is out
+ * of a regex scan's reach.
  */
 const TEST_KEY_NAME = '(?:STRATA_REGISTRY_KEY|STRATA_BEARER_KEYS)';
 const TEST_KEY_READ = new RegExp(
