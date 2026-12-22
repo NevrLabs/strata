@@ -205,7 +205,7 @@ describe('Bun env activation boundaries (#66)', () => {
       expect(typeof prepare).toBe('function');
       expect(typeof batch).toBe('function');
       const row = await prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
-      expect(row?.n).toBe(1);
+      expect(row?.n).toBe(2);
       const table = await prepare(
         `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'registry_audit'`,
       ).first<{ name: string }>();
