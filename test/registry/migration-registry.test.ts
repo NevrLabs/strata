@@ -267,7 +267,7 @@ describe('registry migration 0003 — operator sessions and CLI codes (R2, D2, D
     expect(await rows(`PRAGMA foreign_key_check`)).toEqual([]);
   });
 
-  it('sessions takes a row in the site store's column list and refuses a duplicate id_hash', async () => {
+  it('sessions takes a row in the site store column list and refuses a duplicate id_hash', async () => {
     await execute(
       `INSERT INTO sessions (id_hash, sub, clearance, perms_json, refresh_enc, id_token_enc, access_exp, refresh_lock_until, expires_at, name)
        VALUES ('m3-hash-1', 'op-1', 1, '[]', NULL, NULL, 100, NULL, 200, 'Op One')`,

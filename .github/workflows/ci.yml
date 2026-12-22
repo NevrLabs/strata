@@ -985,6 +985,11 @@ jobs:
               {
                 name: "strata-config",
                 setup(build) {
+                  // The Bun build's `cloudflare:workers` is the store's shim
+                  // (src/bun/bindings.ts), as the Bun adapter resolves it.
+                  build.onResolve({ filter: /^cloudflare:workers$/ }, () => ({
+                    path: process.cwd() + "/src/bun/bindings.ts",
+                  }));
                   build.onResolve({ filter: /^virtual:strata\/config$/ }, () => ({
                     path: "virtual:strata/config",
                     namespace: "strata-config",
