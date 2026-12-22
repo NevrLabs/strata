@@ -294,6 +294,34 @@ describe('registry migration 0003 — operator sessions and CLI codes (R2, D2, D
     );
     expect(duplicate.message).toMatch(/UNIQUE constraint failed/i);
   });
+
+  it('G3: sites_operator_token_sha256 is a unique index — one non-null hash per site, NULL hashes allowed', async () => {
+    const index = await one<{ name: string; unique: number }>(
+      `SELECT name, "unique" FROM pragma_index_list('sites') WHERE name = 'sites_operator_token_sha256'`,
+    );
+    expect(index).toMatchObject({ name: 'sites_operator_token_sha256', unique: 1 });
+    const schema = await one<{ name: string }>(
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'sites_operator_token_sha256'`,
+    );
+    expect(schema?.name).toBe('sites_operator_token_sha256');
+
+    await execute(
+      `INSERT INTO sites (slug, name, runtime, operator_token_sha256) VALUES ('tok-a', 'A', 'bun', 'shared-token-hash-0001')`,
+    );
+    const duplicate = await failure(
+      execute(
+        `INSERT INTO sites (slug, name, runtime, operator_token_sha256) VALUES ('tok-b', 'B', 'bun', 'shared-token-hash-0001')`,
+      ),
+    );
+    expect(duplicate.message).toMatch(/UNIQUE constraint failed/i);
+
+    await execute(`INSERT INTO sites (slug, name, runtime, operator_token_sha256) VALUES ('tok-null-a', 'NA', 'bun', NULL)`);
+    await execute(`INSERT INTO sites (slug, name, runtime, operator_token_sha256) VALUES ('tok-null-b', 'NB', 'bun', NULL)`);
+    const stored = await rows<{ slug: string }>(
+      `SELECT slug FROM sites WHERE slug IN ('tok-a', 'tok-b', 'tok-null-a', 'tok-null-b') ORDER BY slug`,
+    );
+    expect(stored.map((row) => row.slug)).toEqual(['tok-a', 'tok-null-a', 'tok-null-b']);
+  });
 });
 
 describe('registry migration 0002', () => {

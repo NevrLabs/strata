@@ -363,6 +363,10 @@ const fixtures = [
   'test/fixtures/src/control/k16-bearer-keys.ts',
   'test/fixtures/src/control/k1-store-import.ts',
   'test/fixtures/src/control/k1-registry-import.ts',
+  'test/fixtures/scripts/k16-key-read.ts',
+  'test/fixtures/test/control/k16-env-read.ts',
+  'test/fixtures/test/control/env.ts',
+  'test/fixtures/test/control/other-env.ts',
 ];
 for (const fixture of fixtures) {
   const text = readFileSync(fixture, 'utf8');

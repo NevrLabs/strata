@@ -8,15 +8,15 @@
 import { SignJWT } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { bearerKeys, mintCliBearer, verifyCliBearer } from '../../src/auth/cli-bearer';
-import { b64u, sha256 } from '../../src/auth/cookies';
-import { createSession } from '../../src/auth/sessions';
+import { mintCliBearer, verifyCliBearer } from '../../src/auth/cli-bearer';
+import { b64u, sha256, sha256Hex, unb64u } from '../../src/auth/cookies';
+import { createSession, deleteSession } from '../../src/auth/sessions';
 import worker from '../../src/control/worker';
 import { issueCliCode } from '../../src/store/registry/cli-codes';
 import { seedOperators } from '../../src/store/registry/operators';
-import { systemActor } from '../../src/store/registry/types';
+import { systemActor, type RegistryPerm } from '../../src/store/registry/types';
 import { FakeIdp } from '../auth/fake-idp';
-import { controlEnv, countRows } from './env';
+import { controlEnv, countRows, registryExecute } from './env';
 
 const ORIGIN = 'https://control.test';
 const VERIFIER = 'verifier-0123456789abcdefghijklmnopqrstuvwxyz-ABCDE';
@@ -69,8 +69,7 @@ describe('the CLI bearer (D3, L12)', () => {
   });
 
   it('verifyCliBearer refuses a token of another audience, another issuer or another key', async () => {
-    const [key] = bearerKeys(controlEnv({ STRATA_BEARER_KEYS: TWO_KEYS })) ?? [];
-    expect(key).toBeTruthy();
+    const key = unb64u(KEY_CURRENT);
     const sign = (claims: { aud: string; iss: string; key: Uint8Array<ArrayBuffer>; kid: string }) =>
       new SignJWT({ perms: [] })
         .setProtectedHeader({ alg: 'HS256', kid: claims.kid })
@@ -82,10 +81,10 @@ describe('the CLI bearer (D3, L12)', () => {
         .sign(claims.key);
     const env = controlEnv({ STRATA_BEARER_KEYS: TWO_KEYS });
     for (const minted of [
-      await sign({ aud: 'strata', iss: 'strata:control', key: key!.key, kid: key!.kid }),
-      await sign({ aud: 'strata-cli', iss: 'https://idp.control.test', key: key!.key, kid: key!.kid }),
-      await sign({ aud: 'strata-cli', iss: 'strata:control', key: new Uint8Array(32).fill(7), kid: key!.kid }),
-      await sign({ aud: 'strata-cli', iss: 'strata:control', key: key!.key, kid: 'unknown-kid' }),
+      await sign({ aud: 'strata', iss: 'strata:control', key, kid: 'test-k1' }),
+      await sign({ aud: 'strata-cli', iss: 'https://idp.control.test', key, kid: 'test-k1' }),
+      await sign({ aud: 'strata-cli', iss: 'strata:control', key: new Uint8Array(32).fill(7), kid: 'test-k1' }),
+      await sign({ aud: 'strata-cli', iss: 'strata:control', key, kid: 'unknown-kid' }),
     ]) {
       await expect(verifyCliBearer(bearerRequest(minted), env)).rejects.toThrow();
     }
@@ -230,5 +229,148 @@ describe('L12: the exchange spends the code on every outcome (fix round 1)', () 
     expect(missing.status).toBe(400);
     const right = await exchange({ code, code_verifier: VERIFIER });
     expect(right.status).toBe(400);
+  });
+
+  it('a non-string code_verifier is 400 and the code is spent, with no row left', async () => {
+    const code = await issue();
+    const bad = await exchange({ code, code_verifier: 123 });
+    expect(bad.status).toBe(400);
+    expect(await countRows('cli_codes')).toBe(0);
+    const right = await exchange({ code, code_verifier: VERIFIER });
+    expect(right.status).toBe(400);
+    expect(await countRows('cli_codes')).toBe(0);
+  });
+});
+
+describe('D3: the bearer verifier contract (G5)', () => {
+  const env = controlEnv({ STRATA_BEARER_KEYS: TWO_KEYS });
+  const key = unb64u(KEY_CURRENT);
+
+  async function signed(
+    payload: Record<string, unknown>,
+    claims: { aud?: string | string[]; iat?: number; exp?: number } = {},
+  ): Promise<string> {
+    let jwt = new SignJWT(payload)
+      .setProtectedHeader({ alg: 'HS256', kid: 'test-k1' })
+      .setIssuer('strata:control')
+      .setSubject('op-1');
+    if (claims.aud !== undefined) jwt = jwt.setAudience(claims.aud);
+    if (claims.iat !== undefined) jwt = jwt.setIssuedAt(claims.iat);
+    if (claims.exp !== undefined) jwt = jwt.setExpirationTime(claims.exp);
+    return jwt.sign(key);
+  }
+
+  it('refuses a token without exp, without iat, or with a lifetime over one hour', async () => {
+    const at = now();
+    for (const token of [
+      await signed({ perms: [] }, { aud: 'strata-cli', iat: at }),
+      await signed({ perms: [] }, { aud: 'strata-cli', exp: at + 600 }),
+      await signed({ perms: [] }, { aud: 'strata-cli', iat: at, exp: at + 7200 }),
+    ]) {
+      await expect(verifyCliBearer(bearerRequest(token), env)).rejects.toThrow();
+    }
+  });
+
+  it('refuses a list audience (one entry or many) and a non-array or non-string perms claim', async () => {
+    const at = now();
+    for (const token of [
+      await signed({ perms: [] }, { aud: ['strata-cli'], iat: at, exp: at + 600 }),
+      await signed({ perms: [] }, { aud: ['strata-cli', 'other'], iat: at, exp: at + 600 }),
+      await signed({ perms: 'build:run' }, { aud: 'strata-cli', iat: at, exp: at + 600 }),
+      await signed({ perms: ['build:run', 1] }, { aud: 'strata-cli', iat: at, exp: at + 600 }),
+    ]) {
+      await expect(verifyCliBearer(bearerRequest(token), env)).rejects.toThrow();
+    }
+    const good = await signed({ perms: ['build:run'] }, { aud: 'strata-cli', iat: at, exp: at + 600 });
+    expect(await verifyCliBearer(bearerRequest(good), env)).toEqual({ sub: 'op-1', perms: ['build:run'] });
+  });
+
+  it('refuses an empty key slot in STRATA_BEARER_KEYS for both mint and verify', async () => {
+    const valid = await mintCliBearer(controlEnv(), { sub: 'op-1', perms: [] });
+    const malformed = controlEnv({ STRATA_BEARER_KEYS: `test-k1:${KEY_CURRENT},` });
+    await expect(mintCliBearer(malformed, { sub: 'op-1', perms: [] })).rejects.toThrow();
+    await expect(verifyCliBearer(bearerRequest(valid), malformed)).rejects.toThrow();
+  });
+
+  it('a single configured current key still mints and verifies (the steady state after a rotation)', async () => {
+    const steady = controlEnv({ STRATA_BEARER_KEYS: CURRENT_ONLY });
+    const token = await mintCliBearer(steady, { sub: 'op-1', perms: ['build:run'] });
+    expect(await verifyCliBearer(bearerRequest(token), steady)).toEqual({ sub: 'op-1', perms: ['build:run'] });
+  });
+});
+
+describe('L12: a pending grant does not outlive its authority (G4)', () => {
+  async function issueFor(
+    sub: string,
+    perms: readonly RegistryPerm[] = ['site:create', 'build:run'],
+  ): Promise<{ sessionId: string; sessionIdHash: string; code: string }> {
+    const env = controlEnv();
+    const sessionId = await createSession(env, {
+      sub,
+      name: sub,
+      clearance: 1,
+      perms,
+      refreshEnc: null,
+      idTokenEnc: null,
+      accessExp: now() + 300,
+      expiresAt: now() + 3600,
+    });
+    const sessionIdHash = await sha256Hex(sessionId);
+    const code = await issueCliCode(systemActor, {
+      challenge: b64u(await sha256(VERIFIER)),
+      sessionIdHash,
+      sub,
+      perms,
+      expiresAt: now() + 300,
+    });
+    return { sessionId, sessionIdHash, code };
+  }
+
+  async function exchange(code: string, env = controlEnv()): Promise<Response> {
+    return worker.fetch(
+      new Request(`${ORIGIN}/_strata/c/cli/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code, code_verifier: VERIFIER }),
+      }),
+      env,
+    );
+  }
+
+  it('a code whose session was deleted is 400, mints no bearer and leaves no cli_codes row', async () => {
+    const { sessionIdHash, code } = await issueFor('op-1');
+    await deleteSession(controlEnv(), sessionIdHash);
+    const response = await exchange(code);
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect('access_token' in body).toBe(false);
+    expect(await countRows('cli_codes')).toBe(0);
+  });
+
+  it('a code whose session expired is 400', async () => {
+    const { sessionIdHash, code } = await issueFor('op-1');
+    await registryExecute(`UPDATE sessions SET expires_at = ? WHERE id_hash = ?`, now() - 1, sessionIdHash);
+    const response = await exchange(code);
+    expect(response.status).toBe(400);
+  });
+
+  it('a code whose operator row was deleted is 400 (the sub is removed from STRATA_OPERATORS first)', async () => {
+    const { code } = await issueFor('op-seed-1');
+    await registryExecute(`DELETE FROM operators WHERE sub = ?`, 'op-seed-1');
+    const response = await exchange(code, controlEnv({ STRATA_OPERATORS: '' }));
+    expect(response.status).toBe(400);
+  });
+
+  it('the bearer perms are narrowed to the live operator row: site:create is dropped after the issue', async () => {
+    const { code } = await issueFor('op-1', ['site:create', 'build:run']);
+    await registryExecute(`UPDATE operators SET perms_json = ? WHERE sub = ?`, JSON.stringify(['build:run']), 'op-1');
+    const response = await exchange(code);
+    expect(response.status).toBe(200);
+    const { access_token: token } = (await response.json()) as { access_token: string };
+    const segment = token.split('.')[1];
+    const payload = JSON.parse(
+      atob(`${segment.replace(/-/g, '+').replace(/_/g, '/')}${'='.repeat((4 - (segment.length % 4)) % 4)}`),
+    ) as { perms: string[] };
+    expect(payload.perms).toEqual(['build:run']);
   });
 });

@@ -218,3 +218,36 @@ describe('K8: POST /_strata/c/logout is same-origin only', () => {
     expect(await countRows('sessions')).toBe(sessions - 1);
   });
 });
+
+describe('G6: STRATA_PUBLIC_ORIGIN is the trusted IdP-facing origin', () => {
+  it('uses the configured public origin for the IdP redirect_uri and ignores forwarded headers', async () => {
+    const configured = { ...env(), STRATA_PUBLIC_ORIGIN: 'https://control.example.test' } as unknown as ReturnType<
+      typeof env
+    >;
+    const response = await worker.fetch(
+      new Request(`${ORIGIN}/_strata/c/login`, {
+        headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.example' },
+      }),
+      configured,
+    );
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.searchParams.get('redirect_uri')).toBe(
+      'https://control.example.test/_strata/c/callback',
+    );
+  });
+
+  it('a malformed public origin is 503 on the sign-in routes', async () => {
+    for (const value of [
+      'https://control.example.test/path',
+      'https://control.example.test/?q=1',
+      'ftp://control.example.test',
+    ]) {
+      const malformed = { ...env(), STRATA_PUBLIC_ORIGIN: value } as unknown as ReturnType<typeof env>;
+      const login = await worker.fetch(new Request(`${ORIGIN}/_strata/c/login`), malformed);
+      expect(login.status).toBe(503);
+      const callback = await worker.fetch(new Request(`${ORIGIN}/_strata/c/callback`), malformed);
+      expect(callback.status).toBe(503);
+    }
+  });
+});

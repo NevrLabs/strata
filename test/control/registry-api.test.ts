@@ -130,6 +130,37 @@ describe('K7: the registry API is bearer-only, one kind per route', () => {
     expect(await notAnId.json()).toEqual({ error: 'not found' });
   });
 
+  it('G7: GET builds/9007199254740993 is the one 404 and writes nothing (characterization)', async () => {
+    await fixture();
+    const token = await cliBearer();
+    const audits = await countRows('registry_audit');
+    const sites = await countRows('sites');
+    const response = await request('/_strata/c/registry/builds/9007199254740993', { headers: bearer(token) });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'not found' });
+    expect(await countRows('registry_audit')).toBe(audits);
+    expect(await countRows('sites')).toBe(sites);
+  });
+
+  it('G8: GET builds/<id> needs build:run — an empty or site:create bearer is 403 and writes nothing', async () => {
+    const { buildId } = await fixture();
+    const audits = await countRows('registry_audit');
+    const sites = await countRows('sites');
+    for (const perms of [[], ['site:create']] as const) {
+      const response = await request(`/_strata/c/registry/builds/${buildId}`, {
+        headers: bearer(await cliBearer(perms)),
+      });
+      expect(response.status).toBe(403);
+    }
+    expect(await countRows('registry_audit')).toBe(audits);
+    expect(await countRows('sites')).toBe(sites);
+    const ok = await request(`/_strata/c/registry/builds/${buildId}`, {
+      headers: bearer(await cliBearer(['build:run'])),
+    });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ id: buildId });
+  });
+
   it('a site token on a CLI route is 401', async () => {
     const { buildId, token } = await fixture();
     const response = await request(`/_strata/c/registry/builds/${buildId}`, { headers: bearer(token) });
@@ -167,10 +198,21 @@ describe('K7: the registry API is bearer-only, one kind per route', () => {
   });
 
   it('a replayed code is 400: the first exchange mints, the second is spent', async () => {
+    const env = controlEnv();
+    const sessionId = await createSession(env, {
+      sub: 'op-seed-1',
+      name: 'Seed One',
+      clearance: 1,
+      perms: ['build:run'],
+      refreshEnc: null,
+      idTokenEnc: null,
+      accessExp: now() + 300,
+      expiresAt: now() + 3600,
+    });
     const code = await issueCliCode(systemActor, {
       challenge: await challengeOf(VERIFIER),
-      sessionIdHash: 'session-hash-2',
-      sub: 'op-1',
+      sessionIdHash: await sha256Hex(sessionId),
+      sub: 'op-seed-1',
       perms: ['build:run'],
       expiresAt: now() + 300,
     });
@@ -268,6 +310,42 @@ describe('K7: the registry API is bearer-only, one kind per route', () => {
       body: 'not json',
     });
     expect(notJson.status).toBe(400);
+  });
+
+  it('G3: registration refuses a non-null operator_token_sha256 (400, nothing written) and accepts null (201)', async () => {
+    const token = await cliBearer(['site:create']);
+    const siteToken = 'site-token-registration-refused-0001';
+    const hash = await sha256Hex(siteToken);
+    const sites = await countRows('sites');
+    const audits = await countRows('registry_audit');
+    const refused = await request('/_strata/c/registry/sites', {
+      method: 'POST',
+      headers: { ...bearer(token), 'content-type': 'application/json' },
+      body: JSON.stringify({
+        slug: nextSlug(),
+        name: 'Hash at registration',
+        runtime: 'bun',
+        operator_token_sha256: hash,
+      }),
+    });
+    expect(refused.status).toBe(400);
+    expect(await countRows('sites')).toBe(sites);
+    expect(await countRows('registry_audit')).toBe(audits);
+    // No token authenticates from an ordinary registration.
+    const self = await request('/_strata/c/registry/sites/self', { headers: bearer(siteToken) });
+    expect(self.status).toBe(404);
+
+    const accepted = await request('/_strata/c/registry/sites', {
+      method: 'POST',
+      headers: { ...bearer(token), 'content-type': 'application/json' },
+      body: JSON.stringify({
+        slug: nextSlug(),
+        name: 'Null hash',
+        runtime: 'bun',
+        operator_token_sha256: null,
+      }),
+    });
+    expect(accepted.status).toBe(201);
   });
 
   it('everything else under /_strata/c/ is the one 404, and so is a path outside it', async () => {

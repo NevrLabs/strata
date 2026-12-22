@@ -35,3 +35,19 @@ export async function countRows(
   const row = await registry.prepare(`SELECT count(*) AS n FROM ${table}`).first<{ n: number }>();
   return row?.n ?? 0;
 }
+
+/** Direct fixture reads (a row's sub, a session's expiry) through the one binding. */
+export async function registryRows<T>(sql: string, ...args: unknown[]): Promise<T[]> {
+  const registry = env.REGISTRY;
+  if (!registry) throw new Error('test/control/env: the REGISTRY binding is missing');
+  const statement = args.length > 0 ? registry.prepare(sql).bind(...args) : registry.prepare(sql);
+  return (await statement.all<T>()).results;
+}
+
+/** Direct fixture writes (G4: an expired session, a narrowed operator row). */
+export async function registryExecute(sql: string, ...args: unknown[]): Promise<void> {
+  const registry = env.REGISTRY;
+  if (!registry) throw new Error('test/control/env: the REGISTRY binding is missing');
+  const statement = args.length > 0 ? registry.prepare(sql).bind(...args) : registry.prepare(sql);
+  await statement.run();
+}

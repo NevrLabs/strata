@@ -669,7 +669,7 @@ jobs:
             test/store/teaser.test.ts:3 \
             test/store/triggers.test.ts:5 \
             test/store/migration-0011.test.ts:4 \
-            test/registry/migration-registry.test.ts:13 \
+            test/registry/migration-registry.test.ts:14 \
             test/registry/sites.test.ts:18 \
             test/registry/builds.test.ts:7 \
             test/registry/lease.test.ts:11 \
@@ -808,7 +808,7 @@ jobs:
           }
           log=/tmp/b2-env-test.log
           bun test ./test/bun/env.test.ts 2>&1 | tee "$log"
-          check_summary "$log" 11
+          check_summary "$log" 12
 
       - name: Seed the Bun HTTP data directory through the store
         if: ${{ !cancelled() }}
@@ -1019,27 +1019,15 @@ jobs:
           set +e
           . /tmp/nonode.env; no_node
           CTRL_DATA=$(mktemp -d)
-          cat > /tmp/idp-control.js <<'EOF'
-          Bun.serve({
-            hostname: "127.0.0.1",
-            port: 4603,
-            fetch(request) {
-              const { pathname } = new URL(request.url);
-              if (pathname === "/.well-known/openid-configuration") {
-                return Response.json({
-                  authorization_endpoint: "http://127.0.0.1:4603/authorize",
-                  token_endpoint: "http://127.0.0.1:4603/token",
-                  jwks_uri: "http://127.0.0.1:4603/jwks",
-                });
-              }
-              return new Response("not found", { status: 404 });
-            },
-          });
-          EOF
-          bun /tmp/idp-control.js > /tmp/idp-control.log 2>&1 &
+          IDP_PORT=4603 bun test/bun/control-idp.ts > /tmp/idp-control.log 2>&1 &
           cidp=$!
+          for _ in $(seq 1 100); do
+            curl -sf http://127.0.0.1:4603/__stats >/dev/null 2>&1 && break
+            sleep 0.05
+          done
 
           STRATA_DATA_DIR="$CTRL_DATA" HOST=127.0.0.1 PORT=4602 \
+            STRATA_PUBLIC_ORIGIN=https://control.example.test \
             OIDC_ISSUER=http://127.0.0.1:4603 OIDC_CLIENT_ID=r2-client OIDC_CLIENT_SECRET=r2-client-secret \
             OIDC_PROJECT_ID=r2-project SESSION_SECRET=r2-session-secret-0123456789abcdef \
             STRATA_REGISTRY_KEY=QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE= \
@@ -1058,6 +1046,7 @@ jobs:
           cat /tmp/control.log
           if [ "$code" = 401 ]; then
             BASE=http://127.0.0.1:4602 DATA_DIR="$CTRL_DATA" SITE_TOKEN=site-token-fixture-0001 \
+              IDP_URL=http://127.0.0.1:4603 \
               BEARER_KEYS="test-k1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=,test-k0:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=" \
               bash test/bun/control-probes.sh > /tmp/control-probes.log 2>&1
             probe_rc=$?
@@ -1083,7 +1072,7 @@ jobs:
 
           cat /tmp/r2-results.txt /tmp/control-probes.log > /tmp/r2-all.txt 2>/dev/null || true
           . "$RUNNER_TEMP/strict-labels.sh" || exit 1
-          labels="control-build control-boot control-probes-suite control-shutdown d6-operators-seeded-at-boot k15-no-authorization-401 k7-cookie-401 k7-cookie-beside-bearer-401 k7-cli-bearer-builds-200 k7-cli-bearer-unknown-build-404 k7-site-token-on-cli-route-401 k7-cli-bearer-on-sites-self-401 k15-site-self-200 k15-unknown-site-token-404 k7-wrong-verifier-spent-400 k7-good-code-mints-replay-400 k7-mcp-401 k7-sites-create-201-403 one-404-unknown-path"
+          labels="control-build control-boot control-probes-suite control-shutdown d6-operators-seeded-at-boot k15-no-authorization-401 k7-cookie-401 k7-cookie-beside-bearer-401 k7-cli-bearer-builds-200 k7-cli-bearer-unknown-build-404 k7-site-token-on-cli-route-401 k7-cli-bearer-on-sites-self-401 k15-site-self-200 k15-unknown-site-token-404 k7-wrong-verifier-spent-400 k7-good-code-mints-replay-400 k7-mcp-401 k7-sites-create-201-403 one-404-unknown-path k8-logout-cross-origin-403 l12-redirect-refused-before-discovery l12-idp-jwt-refused l12-expired-code-spent l12-malformed-verifier-spent l12-session-renewal k15-unknown-token-no-write public-origin-configured k7-build-read-needs-build-run"
           missing=0
           strict_labels /tmp/r2-all.txt R2_RESULT $labels || missing=1
           if grep -E '^R2_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/r2-all.txt; then
