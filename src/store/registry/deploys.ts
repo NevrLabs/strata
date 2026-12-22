@@ -77,10 +77,10 @@ export async function renewLease(
     registryDb()
       .prepare(
         `UPDATE site_lease SET expires_at = ${DB_NOW} + ?
-         WHERE holder = ? AND epoch = ? AND expires_at >= ${DB_NOW}
+         WHERE site_id = ? AND holder = ? AND epoch = ? AND expires_at >= ${DB_NOW}
          RETURNING epoch, expires_at`,
       )
-      .bind(ttlSeconds, holder, epoch),
+      .bind(ttlSeconds, siteId, holder, epoch),
   ]);
   const row = results[0].results[0];
   if (!row) {
@@ -102,9 +102,9 @@ export async function releaseLease(
 ): Promise<void> {
   const result = await registryDb()
     .prepare(
-      `UPDATE site_lease SET expires_at = 0 WHERE holder = ? AND epoch = ?`,
+      `UPDATE site_lease SET expires_at = 0 WHERE site_id = ? AND holder = ? AND epoch = ?`,
     )
-    .bind(holder, epoch)
+    .bind(siteId, holder, epoch)
     .run();
   if (result.meta.changes !== 1) {
     throw new RegistryError(409, 'lease release refused: stale holder or epoch');
@@ -149,9 +149,9 @@ export async function recordDeploySwitching(
       `INSERT INTO deploys (site_id, build_id, kind, state, target, artifact_sha256, version_id,
          actor_sub, lease_epoch, receipt_json)
        SELECT ?, ?, 'deploy', 'switching', ?, ?, ?, ?, ?, ?
-       WHERE (SELECT epoch FROM site_lease WHERE site_id = 1) = ?
-         AND (SELECT holder FROM site_lease WHERE site_id = 1) = ?
-         AND (SELECT expires_at FROM site_lease WHERE site_id = 1) >= ${DB_NOW}
+       WHERE (SELECT epoch FROM site_lease WHERE site_id = ?) = ?
+         AND (SELECT holder FROM site_lease WHERE site_id = ?) = ?
+         AND (SELECT expires_at FROM site_lease WHERE site_id = ?) >= ${DB_NOW}
        RETURNING ${DEPLOY_COLUMNS}`,
     )
     .bind(
@@ -163,8 +163,11 @@ export async function recordDeploySwitching(
       operator.sub,
       input.lease_epoch,
       input.receipt_json ?? null,
+      input.site_id,
       input.lease_epoch,
+      input.site_id,
       input.holder,
+      input.site_id,
     );
   const results = await db.batch<Deploy>([insert]);
   const deploy = results[0].results[0];
@@ -200,9 +203,9 @@ export async function finishDeploy(
          receipt_json = COALESCE(?, receipt_json),
          activated_at = CASE WHEN ? = 'active' AND activated_at IS NULL THEN datetime('now') ELSE activated_at END
        WHERE id = ? AND lease_epoch = ? AND state = 'switching'
-         AND (SELECT epoch FROM site_lease WHERE site_id = 1) = ?
-         AND (SELECT holder FROM site_lease WHERE site_id = 1) = ?
-         AND (SELECT expires_at FROM site_lease WHERE site_id = 1) >= ${DB_NOW}`,
+         AND (SELECT epoch FROM site_lease WHERE site_id = deploys.site_id) = ?
+         AND (SELECT holder FROM site_lease WHERE site_id = deploys.site_id) = ?
+         AND (SELECT expires_at FROM site_lease WHERE site_id = deploys.site_id) >= ${DB_NOW}`,
     )
     .bind(state, receipt ?? null, state, id, epoch, epoch, holder)
     .run();
