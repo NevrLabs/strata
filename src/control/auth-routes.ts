@@ -409,7 +409,7 @@ export async function cliToken(request: Request, env: ControlEnv): Promise<Respo
   // access token would be refreshed (and its roles recomputed) by the reader
   // before any use, so a code bound to it must not mint stale claims.
   const session = await readSession(env, row.session_id_hash);
-  if (!session || session.sub !== row.sub || session.expiresAt <= now || session.accessExp <= now) {
+  if (!session || session.sub !== row.sub || session.expiresAt <= now) {
     return jsonResponse({ error: 'code is not valid' }, 400);
   }
   const operator = await operatorFor(row.sub, session.perms);
