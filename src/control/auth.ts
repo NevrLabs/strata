@@ -14,7 +14,7 @@ import { verifyCliBearer } from '../auth/cli-bearer';
 import { sha256Hex } from '../auth/cookies';
 import { getOperator } from '../store/registry/operators';
 import { findSiteByTokenHash } from '../store/registry/sites';
-import { systemActor, type Operator, type RegistryPerm } from '../store/registry/types';
+import { RegistryError, systemActor, type Operator, type RegistryPerm } from '../store/registry/types';
 
 import type { ControlEnv } from './env';
 
@@ -70,6 +70,8 @@ export async function authenticateRegistryRequest(
   request: Request,
   env: ControlEnv,
 ): Promise<RegistryAuth | null> {
+  // K7: a cookie is never read here — alone, or beside a valid bearer, it is 401.
+  if (request.headers.has('cookie')) return null;
   const header = request.headers.get('authorization');
   if (!header) return null;
   const match = header.trim().match(/^Bearer\s+(\S+)$/i);
@@ -89,7 +91,7 @@ export async function authenticateRegistryRequest(
   const hash = await sha256Hex(token);
   const site = await findSiteByTokenHash(systemActor, hash);
   if (!site || !constantTimeEqual(site.operator_token_sha256, hash)) {
-    return null;
+    throw new RegistryError(404, 'not found');
   }
   return { kind: 'site', siteId: site.id, operator: { sub: `site:${site.id}`, perms: [] } };
 }

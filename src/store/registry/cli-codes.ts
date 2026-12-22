@@ -87,16 +87,3 @@ export function cliCodePerms(row: Pick<CliCodeRow, 'perms_json'>): RegistryPerm[
     return value as RegistryPerm;
   });
 }
-
-/** D4 (probe P2 defect b): a read before the spend — the code is not spent on a wrong verifier. */
-export async function peekCliCode(
-  _operator: Operator,
-  code: string,
-): Promise<CliCodeRow | null> {
-  const hash = await sha256Hex(code);
-  const row = await registryDb()
-    .prepare(`SELECT challenge, sub, perms_json, expires_at FROM cli_codes WHERE code_hash = ?`)
-    .bind(hash)
-    .first<CliCodeRow>();
-  return row ?? null;
-}

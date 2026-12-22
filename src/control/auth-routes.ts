@@ -24,7 +24,7 @@ import {
 import { isSameOrigin } from '../auth/http';
 import { discovery, exchangeCode, revoke, verifyIdToken } from '../auth/oidc';
 import { SESSION_IDLE_SECONDS, SESSION_MAX_SECONDS, createSession, deleteSession, readSession } from '../auth/sessions';
-import { CLI_CODE_TTL_SECONDS, cliCodePerms, issueCliCode, peekCliCode, spendCliCode } from '../store/registry/cli-codes';
+import { CLI_CODE_TTL_SECONDS, cliCodePerms, issueCliCode, spendCliCode } from '../store/registry/cli-codes';
 import { systemActor } from '../store/registry/types';
 
 import { constantTimeEqual, isRegistryPerm, operatorFor, operatorFromCookie } from './auth';
@@ -332,17 +332,14 @@ export async function cliToken(request: Request, env: ControlEnv): Promise<Respo
     return jsonResponse({ error: 'code_verifier is required' }, 400);
   }
 
-  // probe P2 defect b: read first, spend only the code whose verifier matches.
-  const peeked = await peekCliCode(systemActor, code);
+  const row = await spendCliCode(systemActor, code);
   const now = Math.floor(Date.now() / 1000);
-  if (!peeked || peeked.expires_at <= now) return jsonResponse({ error: 'code is not valid' }, 400);
+  if (!row || row.expires_at <= now) return jsonResponse({ error: 'code is not valid' }, 400);
 
   const bound = b64u(await sha256(verifier));
-  if (!constantTimeEqual(bound, peeked.challenge)) {
+  if (!constantTimeEqual(bound, row.challenge)) {
     return jsonResponse({ error: 'code_verifier does not match' }, 400);
   }
-  const row = await spendCliCode(systemActor, code);
-  if (!row) return jsonResponse({ error: 'code is not valid' }, 400);
 
   let accessToken: string;
   try {
