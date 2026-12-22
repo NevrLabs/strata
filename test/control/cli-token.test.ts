@@ -33,7 +33,7 @@ const bearerRequest = (token: string): Request =>
   new Request(`${ORIGIN}/_strata/c/registry/builds/1`, { headers: { authorization: `Bearer ${token}` } });
 
 beforeEach(async () => {
-  await seedOperators(['op-1', 'op-seed-1', 'op-seed-2']);
+  await seedOperators(systemActor, ['op-1', 'op-seed-1', 'op-seed-2']);
 });
 
 afterEach(() => {

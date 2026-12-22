@@ -14,7 +14,7 @@ import { CSP } from '../../src/csp';
 import { queueBuild } from '../../src/store/registry/builds';
 import { createSite } from '../../src/store/registry/sites';
 import { seedOperators } from '../../src/store/registry/operators';
-import type { Operator } from '../../src/store/registry/types';
+import { systemActor, type Operator } from '../../src/store/registry/types';
 import { FakeIdp } from '../auth/fake-idp';
 import { controlEnv } from './env';
 
@@ -27,7 +27,7 @@ function request(path: string, init: RequestInit = {}, env = controlEnv()): Prom
 }
 
 beforeEach(async () => {
-  await seedOperators(['op-1', 'op-seed-1', 'op-seed-2']);
+  await seedOperators(systemActor, ['op-1', 'op-seed-1', 'op-seed-2']);
 });
 
 describe('§8 headers on every control-plane answer', () => {

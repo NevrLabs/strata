@@ -25,7 +25,6 @@ import { systemActor, type Operator, type RegistryPerm } from '../../src/store/r
 import { controlEnv, countRows } from './env';
 
 const ORIGIN = 'https://control.test';
-const SITE_TOKEN = 'site-token-fixture-0001';
 const VERIFIER = 'verifier-0123456789abcdefghijklmnopqrstuvwxyz-ABCDE';
 
 const admin: Operator = { sub: 'op-1', perms: ['site:create', 'site:admin', 'build:run'] };
@@ -61,15 +60,18 @@ async function sessionCookie(): Promise<string> {
   return `__Host-strata=${id}`;
 }
 
-async function fixture(): Promise<{ siteId: number; buildId: number }> {
+/** One site with its own operator token (each fixture's hash is unique) and one build row. */
+async function fixture(): Promise<{ siteId: number; buildId: number; token: string }> {
+  const slug = nextSlug();
+  const token = `site-token-${slug}`;
   const site = await createSite(admin, {
-    slug: nextSlug(),
+    slug,
     name: 'Registry API fixture',
     runtime: 'bun',
-    operator_token_sha256: await sha256Hex(SITE_TOKEN),
+    operator_token_sha256: await sha256Hex(token),
   });
   const build = await queueBuild(admin, { site_id: site.id, kind: 'site', trigger: 'manual', mode: 'server' });
-  return { siteId: site.id, buildId: build.id };
+  return { siteId: site.id, buildId: build.id, token };
 }
 
 async function challengeOf(verifier: string): Promise<string> {
@@ -87,7 +89,7 @@ function exchange(body: unknown): Promise<Response> {
 beforeEach(async () => {
   // The Worker seeds `STRATA_OPERATORS` lazily; seed the same subs here so a
   // request never writes the seed's audit rows while a count is taken.
-  await seedOperators(['op-seed-1', 'op-seed-2']);
+  await seedOperators(systemActor, ['op-seed-1', 'op-seed-2']);
 });
 
 afterEach(() => {
@@ -129,8 +131,8 @@ describe('K7: the registry API is bearer-only, one kind per route', () => {
   });
 
   it('a site token on a CLI route is 401', async () => {
-    const { buildId } = await fixture();
-    const response = await request(`/_strata/c/registry/builds/${buildId}`, { headers: bearer(SITE_TOKEN) });
+    const { buildId, token } = await fixture();
+    const response = await request(`/_strata/c/registry/builds/${buildId}`, { headers: bearer(token) });
     expect(response.status).toBe(401);
   });
 
@@ -219,12 +221,13 @@ describe('K7: the registry API is bearer-only, one kind per route', () => {
   });
 
   it('/_strata/mcp is 401 for every kind: nothing, a cookie, a site token and a CLI bearer', async () => {
+    const { token: siteToken } = await fixture();
     const cookie = await sessionCookie();
     const token = await cliBearer();
     for (const headers of [
       {} as Record<string, string>,
       { cookie },
-      bearer(SITE_TOKEN),
+      bearer(siteToken),
       bearer(token),
       { ...bearer(token), cookie },
     ]) {
@@ -295,16 +298,16 @@ describe('K15: the site operator token and the one 404', () => {
   });
 
   it('a wrong site token for a known site is the one 404, and nothing is written', async () => {
-    await fixture();
+    const { token } = await fixture();
     const audits = await countRows('registry_audit');
-    const response = await request('/_strata/c/registry/sites/self', { headers: bearer('not-the-sites-token') });
+    const response = await request('/_strata/c/registry/sites/self', { headers: bearer(`${token}-wrong`) });
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: 'not found' });
     expect(await countRows('registry_audit')).toBe(audits);
   });
 
   it('nothing is written on any refused call (registry_audit and the sites count unchanged)', async () => {
-    const { buildId } = await fixture();
+    const { buildId, token: siteToken } = await fixture();
     const audits = await countRows('registry_audit');
     const sites = await countRows('sites');
     const token = await cliBearer();
@@ -313,11 +316,11 @@ describe('K15: the site operator token and the one 404', () => {
       await request(`/_strata/c/registry/builds/${buildId}`),
       await request(`/_strata/c/registry/builds/${buildId}`, { headers: { cookie } }),
       await request(`/_strata/c/registry/builds/${buildId}`, { headers: { ...bearer(token), cookie } }),
-      await request(`/_strata/c/registry/builds/${buildId}`, { headers: bearer(SITE_TOKEN) }),
+      await request(`/_strata/c/registry/builds/${buildId}`, { headers: bearer(siteToken) }),
       await request('/_strata/c/registry/sites/self', { headers: bearer(token) }),
       await request('/_strata/c/registry/sites/self', { headers: bearer('unknown-token-x') }),
       await request('/_strata/c/registry/sites/self', { headers: bearer('unknown-token-y') }),
-      await request('/_strata/mcp', { headers: bearer(SITE_TOKEN) }),
+      await request('/_strata/mcp', { headers: bearer(siteToken) }),
     ];
     expect(refused.map((response) => response.status)).toEqual([401, 401, 401, 401, 401, 404, 404, 401]);
     expect(await countRows('registry_audit')).toBe(audits);
@@ -325,15 +328,15 @@ describe('K15: the site operator token and the one 404', () => {
   });
 
   it('a valid site token on sites/self is 200 with its own row only, and no token hash', async () => {
-    const { siteId } = await fixture();
+    const { siteId, token } = await fixture();
     const other = await createSite(admin, { slug: nextSlug(), name: 'Other site', runtime: 'bun' });
-    const response = await request('/_strata/c/registry/sites/self', { headers: bearer(SITE_TOKEN) });
+    const response = await request('/_strata/c/registry/sites/self', { headers: bearer(token) });
     expect(response.status).toBe(200);
     const row = (await response.json()) as Record<string, unknown>;
     expect(row.id).toBe(siteId);
     expect(row.id).not.toBe(other.id);
     expect('operator_token_sha256' in row).toBe(false);
     expect(Object.keys(row)).toContain('slug');
-    expect(JSON.stringify(row)).not.toContain(SITE_TOKEN);
+    expect(JSON.stringify(row)).not.toContain(token);
   });
 });

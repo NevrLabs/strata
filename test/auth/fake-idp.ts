@@ -32,6 +32,8 @@ export class FakeIdp {
   readonly jwksUri: string;
   /** ID token claims the token endpoint mints. */
   sub = 'user-1';
+  /** When set, the minted ID token carries this nonce (a BFF callback's check). */
+  nonce: string | undefined;
   roles: Record<string, Record<string, string>> = {};
   tokenCalls = 0;
   onToken: () => Promise<Response>;
@@ -80,6 +82,7 @@ export class FakeIdp {
       aud: this.clientId,
       exp: now + 300,
       iat: now,
+      ...(this.nonce === undefined ? {} : { nonce: this.nonce }),
       'urn:zitadel:iam:org:project:roles': this.roles,
     })
       .setProtectedHeader({ alg: 'RS256', kid: 'key-1', typ: 'JWT' })

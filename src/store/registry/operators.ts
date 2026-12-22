@@ -91,8 +91,13 @@ export async function getOperator(operator: Operator, sub: string): Promise<Oper
  * is written only when the insert is the one that creates the row: the audit
  * statement is gated on the row's absence in the same batch (R1's pattern; D1
  * carries no `changes()` across a batch's statements).
+ *
+ * ASSUMPTION: D6 names `seedOperators(subs)`; L14 and R1's signature test
+ * (test/registry/signature.test.ts) require every exported function of
+ * src/store/registry/ that issues SQL to take `operator: Operator` first, so
+ * the seed takes the actor (`systemActor` at boot) and records its sub.
  */
-export async function seedOperators(subs: readonly string[]): Promise<number> {
+export async function seedOperators(operator: Operator, subs: readonly string[]): Promise<number> {
   const unique = [...new Set(subs.map((sub) => sub.trim()).filter((sub) => sub !== ''))];
   if (unique.length === 0) return 0;
   const db = registryDb();
@@ -101,10 +106,10 @@ export async function seedOperators(subs: readonly string[]): Promise<number> {
     db
       .prepare(
         `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json)
-         SELECT NULL, NULL, 'operator_create', 'ok', ?
+         SELECT ?, NULL, 'operator_create', 'ok', ?
          WHERE NOT EXISTS (SELECT 1 FROM operators WHERE sub = ?)`,
       )
-      .bind(JSON.stringify({ sub, perms: PERMS }), sub),
+      .bind(operator.sub, JSON.stringify({ sub, perms: PERMS }), sub),
     db
       .prepare(`INSERT INTO operators (sub, name, perms_json) VALUES (?, ?, ?) ON CONFLICT(sub) DO NOTHING`)
       .bind(sub, sub, permsJson),

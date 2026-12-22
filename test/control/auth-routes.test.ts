@@ -10,6 +10,7 @@ import { b64u, sha256 } from '../../src/auth/cookies';
 import { createSession } from '../../src/auth/sessions';
 import worker from '../../src/control/worker';
 import { seedOperators } from '../../src/store/registry/operators';
+import { systemActor } from '../../src/store/registry/types';
 import { FakeIdp } from '../auth/fake-idp';
 import { controlEnv, countRows } from './env';
 
@@ -49,7 +50,7 @@ beforeEach(async () => {
   idp.sub = 'op-1';
   idp.roles = { 'strata:site:create': { 'org-1': 'example.com' } };
   idp.install();
-  await seedOperators(['op-1', 'op-seed-1', 'op-seed-2']);
+  await seedOperators(systemActor, ['op-1', 'op-seed-1', 'op-seed-2']);
 });
 
 afterEach(() => {
@@ -74,6 +75,7 @@ describe('the operator BFF (L12)', () => {
     const location = new URL(login.headers.get('location') ?? '');
     const tx = cookieValue(login, '__Host-strata-tx');
     const state = location.searchParams.get('state') ?? '';
+    idp.nonce = location.searchParams.get('nonce') ?? undefined;
 
     const callback = await request(`/_strata/c/callback?code=idp-code&state=${encodeURIComponent(state)}`, {
       headers: { cookie: `__Host-strata-tx=${tx}` },
@@ -94,6 +96,7 @@ describe('the operator BFF (L12)', () => {
     expect(authorize.origin).toBe(idp.issuer);
     const tx = cookieValue(login, '__Host-strata-tx');
     const state = authorize.searchParams.get('state') ?? '';
+    idp.nonce = authorize.searchParams.get('nonce') ?? undefined;
 
     const callback = await request(`/_strata/c/callback?code=idp-code&state=${encodeURIComponent(state)}`, {
       headers: { cookie: `__Host-strata-tx=${tx}` },
@@ -160,7 +163,9 @@ describe('the operator BFF (L12)', () => {
       `/_strata/c/login?code_challenge=${encodeURIComponent(challenge)}&redirect_uri=${encodeURIComponent(REDIRECT)}`,
     );
     const tx = cookieValue(login, '__Host-strata-tx');
-    const state = new URL(login.headers.get('location') ?? '').searchParams.get('state') ?? '';
+    const authorize = new URL(login.headers.get('location') ?? '');
+    const state = authorize.searchParams.get('state') ?? '';
+    idp.nonce = authorize.searchParams.get('nonce') ?? undefined;
     const callback = await request(`/_strata/c/callback?code=idp-code&state=${encodeURIComponent(state)}`, {
       headers: { cookie: `__Host-strata-tx=${tx}` },
     });

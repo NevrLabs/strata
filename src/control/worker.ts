@@ -8,6 +8,7 @@
  * one 404. Every answer carries the §8 header set, set once here.
  */
 import { seedOperators } from '../store/registry/operators';
+import { systemActor } from '../store/registry/types';
 
 import { callback, cliToken, login, logout } from './auth-routes';
 import type { ControlEnv } from './env';
@@ -41,7 +42,7 @@ function ensureOperators(env: ControlEnv): Promise<unknown> {
     seeded =
       subs.length === 0
         ? Promise.resolve()
-        : seedOperators(subs).catch((error: unknown) => {
+        : seedOperators(systemActor, subs).catch((error: unknown) => {
             seeded = null;
             throw error;
           });

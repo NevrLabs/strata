@@ -10,6 +10,7 @@
 import { closeBunEnv, initBunControlEnv } from '../bun/control-env';
 import { openBunRegistry } from '../store/registry/bun-registry';
 import { seedOperators } from '../store/registry/operators';
+import { systemActor } from '../store/registry/types';
 
 import type { ControlEnv } from './env';
 import worker, { operatorSubs } from './worker';
@@ -22,7 +23,7 @@ const bindings = initBunControlEnv(openBunRegistry(dataDir));
 const env = bindings as unknown as ControlEnv;
 
 const subs = operatorSubs(process.env.STRATA_OPERATORS);
-if (subs.length > 0) await seedOperators(subs);
+if (subs.length > 0) await seedOperators(systemActor, subs);
 
 const hostname = process.env.HOST ?? '127.0.0.1';
 const port = Number(process.env.PORT ?? 4322);

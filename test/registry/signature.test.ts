@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest';
 
 import auditSource from '../../src/store/registry/audit.ts?raw';
 import buildsSource from '../../src/store/registry/builds.ts?raw';
+import cliCodesSource from '../../src/store/registry/cli-codes.ts?raw';
 import bunRegistrySource from '../../src/store/registry/bun-registry.ts?raw';
 import dbSource from '../../src/store/registry/db.ts?raw';
 import deploysSource from '../../src/store/registry/deploys.ts?raw';
@@ -28,6 +29,7 @@ import typesSource from '../../src/store/registry/types.ts?raw';
 const SOURCES: [string, string][] = [
   ['audit.ts', auditSource],
   ['builds.ts', buildsSource],
+  ['cli-codes.ts', cliCodesSource],
   ['bun-registry.ts', bunRegistrySource],
   ['db.ts', dbSource],
   ['deploys.ts', deploysSource],
