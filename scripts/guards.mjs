@@ -315,6 +315,10 @@ const fixtures = [
   'test/fixtures/src/plugin/k1-registry-nested-destructure.astro',
   'test/fixtures/src/plugin/k1-registry-astro-expression.astro',
   'test/fixtures/src/store/registry/k1-registry-dynamic-in-store.ts',
+  'test/fixtures/src/control/k16-registry-key.ts',
+  'test/fixtures/src/control/k16-bearer-keys.ts',
+  'test/fixtures/src/control/k1-store-import.ts',
+  'test/fixtures/src/control/k1-registry-import.ts',
 ];
 for (const fixture of fixtures) {
   const text = readFileSync(fixture, 'utf8');
