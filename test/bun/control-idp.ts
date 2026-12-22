@@ -13,6 +13,9 @@ const { privateKey, publicKey } = await generateKeyPair('RS256');
 const jwk = { ...(await exportJWK(publicKey)), kid: 'key-1', alg: 'RS256', use: 'sig' };
 let discoveryCalls = 0;
 let tokenCalls = 0;
+/** The one valid token code carries the callback's nonce; the other is garbage. */
+const VALID_CODE_PREFIX = 'nonce:';
+const GARBAGE_CODE = 'idp-garbage';
 
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -53,10 +56,13 @@ Bun.serve({
       tokenCalls += 1;
       const form = new URLSearchParams(await request.text());
       const code = form.get('code') ?? '';
-      if (code === 'idp-garbage') {
+      if (code === GARBAGE_CODE) {
         return json({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 300, id_token: 'not-a-jwt' });
       }
-      const nonce = code.startsWith('nonce:') ? code.slice('nonce:'.length) : undefined;
+      // One valid code names the callback's nonce (`nonce:<nonce>`): the
+      // signed id_token must carry it for the callback's nonce check.
+      if (!code.startsWith(VALID_CODE_PREFIX)) return json({ error: 'invalid_grant' }, 400);
+      const nonce = code.slice(VALID_CODE_PREFIX.length);
       return json({
         access_token: 'access-1',
         refresh_token: 'refresh-1',

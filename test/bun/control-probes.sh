@@ -140,12 +140,12 @@ else
   result d6-operators-seeded-at-boot 1 "operators=${OP_COUNT:-none} operator_create_rows=${OP_AUDIT_COUNT:-none}"
 fi
 
-# --- K15: no Authorization on the registry API is 401 -------------------------
+# --- K7: no Authorization on the registry API is 401 --------------------------
 code=$(status_of "$BASE/_strata/c/registry/builds/$BUILD_ID")
 if [ "$code" = 401 ]; then
-  result k15-no-authorization-401 0 "status=$code"
+  result k7-no-authorization-401 0 "status=$code"
 else
-  result k15-no-authorization-401 1 "status=$code"
+  result k7-no-authorization-401 1 "status=$code"
 fi
 
 # --- K7: a cookie on the registry API is 401 ----------------------------------

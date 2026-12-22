@@ -1,10 +1,10 @@
 /** Request-shape helpers shared by the auth routes and middleware. */
 
-export function isSameOrigin(request: Request): boolean {
+export function isSameOrigin(request: Request, expectedOrigin?: string): boolean {
   const origin = request.headers.get('origin');
   if (!origin) return false;
   try {
-    return new URL(origin).origin === new URL(request.url).origin;
+    return new URL(origin).origin === (expectedOrigin ?? new URL(request.url).origin);
   } catch {
     return false;
   }

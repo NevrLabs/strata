@@ -316,9 +316,12 @@ export async function callback(request: Request, env: ControlEnv): Promise<Respo
 /** `POST /_strata/c/logout` — POST only, same-origin (K8); deletes the session and revokes the refresh token. */
 export async function logout(request: Request, env: ControlEnv): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST');
-  if (!isSameOrigin(request)) return textResponse('Forbidden', 403);
+  // K8 behind the TLS proxy (H1): the browser's origin is the trusted public
+  // origin, not the cleartext listener's request URL; a malformed setting is
+  // the 503 the other routes answer.
   const origin = publicOrigin(request, env);
   if (origin === null) return textResponse('Sign-in is not configured', 503);
+  if (!isSameOrigin(request, origin)) return textResponse('Forbidden', 403);
 
   const cfg = authConfig(env);
   const cookie = readCookie(request, SESSION_COOKIE);
@@ -402,9 +405,11 @@ export async function cliToken(request: Request, env: ControlEnv): Promise<Respo
   }
 
   // G4 (L12): the grant lives no longer than the issuing session and the
-  // operator's live row; the stored perms are the upper bound.
+  // operator's live row; the stored perms are the upper bound. An expired
+  // access token would be refreshed (and its roles recomputed) by the reader
+  // before any use, so a code bound to it must not mint stale claims.
   const session = await readSession(env, row.session_id_hash);
-  if (!session || session.sub !== row.sub || session.expiresAt <= now) {
+  if (!session || session.sub !== row.sub || session.expiresAt <= now || session.accessExp <= now) {
     return jsonResponse({ error: 'code is not valid' }, 400);
   }
   const operator = await operatorFor(row.sub, session.perms);
