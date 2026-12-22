@@ -2,7 +2,7 @@ import type { StarlightPlugin } from '@astrojs/starlight/types';
 import { describe, expect, it } from 'vitest';
 
 import { LEVELS, TOP_LEVEL } from '../../src/levels';
-import { CONFIG_ID } from '../../src/plugin/config';
+import { CONFIG_ID } from '../../src/plugin/config.js';
 import { strata } from '../../src/plugin/index';
 
 type PluginModule = { name: string; load: (id: string) => string | null };
