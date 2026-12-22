@@ -12,6 +12,7 @@ import {
   ensurePrivateDirectory,
   openBunDb,
   type BunD1Database,
+  type BunDb,
 } from '../bun-db';
 import { defaultRegistryMigrations } from '../bun-env';
 import { migrate } from '../bun-migrate';
