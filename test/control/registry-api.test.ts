@@ -87,8 +87,8 @@ function exchange(body: unknown): Promise<Response> {
 }
 
 beforeEach(async () => {
-  // The Worker seeds `STRATA_OPERATORS` lazily; seed the same subs here so a
-  // request never writes the seed's audit rows while a count is taken.
+  // The registry API never seeds (fix round 1: a refused call writes
+  // nothing); seed here so the D5 cases have their rows.
   await seedOperators(systemActor, ['op-seed-1', 'op-seed-2']);
 });
 

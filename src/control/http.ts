@@ -26,8 +26,16 @@ export function methodNotAllowed(allow: string): Response {
   return new Response('Method not allowed', { status: 405, headers: { allow } });
 }
 
-/** One spelling per object id: anything but a plain positive integer is a miss. */
-export const parseId = (value: string): number | null => (/^[1-9]\d{0,15}$/.test(value) ? Number(value) : null);
+/**
+ * One spelling per object id: anything but a plain positive integer is a miss
+ — including one `Number` cannot represent exactly (2^53 + 1 would round to
+ another object's id).
+ */
+export function parseId(value: string): number | null {
+  if (!/^[1-9]\d{0,15}$/.test(value)) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) ? id : null;
+}
 
 /**
  * §8 (src/plugin/middleware.ts:26-36): the four headers, set once in the

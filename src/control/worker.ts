@@ -31,9 +31,10 @@ export function operatorSubs(configured: string | undefined): string[] {
 }
 
 /**
- * D6: the Worker seeds once per isolate, lazily, on the first request that
- * needs an operator. A failed seed clears the promise so a later request can
- * try again.
+ * D6: the Worker seeds once per isolate, lazily, on the first sign-in request
+ * that looks an operator up (`/login`, `/callback`) — never before a registry
+ * request is authenticated: a refused call writes nothing (K15). A failed
+ * seed clears the promise so a later request can try again.
  */
 let seeded: Promise<unknown> | null = null;
 function ensureOperators(env: ControlEnv): Promise<unknown> {
@@ -54,9 +55,15 @@ async function route(request: Request, env: ControlEnv, pathname: string): Promi
   if (pathname === '/_strata/mcp') return jsonUnauthorized();
   if (!pathname.startsWith('/_strata/c/')) return jsonNotFound();
 
-  await ensureOperators(env);
   const handler = AUTH_ROUTES[pathname];
-  if (handler) return handler(request, env);
+  if (handler) {
+    // The sign-in paths look operators up; the registry API and `/cli/token`
+    // never do, so a refused registry call writes nothing (K15).
+    if (pathname === '/_strata/c/login' || pathname === '/_strata/c/callback') {
+      await ensureOperators(env);
+    }
+    return handler(request, env);
+  }
   if (pathname === '/_strata/c/registry/sites' || pathname.startsWith('/_strata/c/registry/')) {
     return registryRoute(request, env, pathname);
   }

@@ -328,11 +328,13 @@ export async function cliToken(request: Request, env: ControlEnv): Promise<Respo
   }
   const { code, code_verifier: verifier } = body as { code?: unknown; code_verifier?: unknown };
   if (typeof code !== 'string' || code === '') return jsonResponse({ error: 'code is required' }, 400);
+
+  // Spent on every outcome (D4): a malformed verifier must not leave the code
+  // live for the right one afterwards.
+  const row = await spendCliCode(systemActor, code);
   if (typeof verifier !== 'string' || verifier === '') {
     return jsonResponse({ error: 'code_verifier is required' }, 400);
   }
-
-  const row = await spendCliCode(systemActor, code);
   const now = Math.floor(Date.now() / 1000);
   if (!row || row.expires_at <= now) return jsonResponse({ error: 'code is not valid' }, 400);
 
