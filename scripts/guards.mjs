@@ -391,7 +391,6 @@ const fixtures = [
   'test/fixtures/src/control/k1-registry-import.ts',
   'test/fixtures/scripts/k16-key-read.ts',
   'test/fixtures/test/control/k16-env-read.ts',
-  'test/fixtures/test/control/env.ts',
   'test/fixtures/test/control/other-env.ts',
 ];
 for (const fixture of fixtures) {
@@ -511,6 +510,25 @@ for (const file of new Set(KEY_ROOTS)) {
   }
   for (const line of controlImportFindings(file, text)) {
     fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
+  }
+}
+/* 4c. R2 fix round 1 (G6): the K16 scan's scope and readings, proved on paths
+ * this checkout does not carry as real files: scripts/ and root configs report
+ * the key names, test/** reports an environment read only (never a literal
+ * key name), and the two fixture-setup exceptions are exact paths. */
+for (const [file, code, expected] of [
+  ['scripts/helper.ts', 'export const k = env.STRATA_BEARER_KEYS;', 1],
+  ['astro.config.mjs', 'export const k = env.STRATA_BEARER_KEYS;', 1],
+  ['test/control/other.test.ts', 'export const k = env.STRATA_BEARER_KEYS;', 1],
+  ['test/control/other.test.ts', 'const k = process.env.STRATA_REGISTRY_KEY;', 1],
+  ['test/control/other.test.ts', "const literal = { STRATA_BEARER_KEYS: 'x' };", 0],
+  ['test/control/env.ts', 'const k = env.STRATA_BEARER_KEYS;', 0],
+  ['test/setup.ts', 'const k = env.STRATA_BEARER_KEYS;', 0],
+  ['test/control/other-env.ts', 'const k = env.STRATA_BEARER_KEYS;', 1],
+]) {
+  const found = keyViolationLines(file, code).length;
+  if (found !== expected) {
+    fail(`K16: ${file} expected ${expected} finding(s), got ${found}: ${code}`);
   }
 }
 
