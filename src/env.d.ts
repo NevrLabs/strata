@@ -26,5 +26,7 @@ declare namespace Cloudflare {
     STRATA_BEARER_KEYS?: string;
     /** R2 (D6, L5): the seeded operator subs, comma-separated. */
     STRATA_OPERATORS?: string;
+    /** R2 (G6): the deployment-set public origin for IdP-facing URLs; unset → request origin. */
+    STRATA_PUBLIC_ORIGIN?: string;
   }
 }

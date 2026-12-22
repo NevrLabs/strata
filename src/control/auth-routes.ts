@@ -25,7 +25,8 @@ import { isSameOrigin } from '../auth/http';
 import { discovery, exchangeCode, revoke, verifyIdToken } from '../auth/oidc';
 import { SESSION_IDLE_SECONDS, SESSION_MAX_SECONDS, createSession, deleteSession, readSession } from '../auth/sessions';
 import { CLI_CODE_TTL_SECONDS, cliCodePerms, issueCliCode, spendCliCode } from '../store/registry/cli-codes';
-import { systemActor } from '../store/registry/types';
+import { seedOperators } from '../store/registry/operators';
+import { systemActor, type Operator } from '../store/registry/types';
 
 import { constantTimeEqual, isRegistryPerm, operatorFor, operatorFromCookie } from './auth';
 import type { ControlEnv } from './env';
@@ -34,6 +35,53 @@ import { jsonResponse, methodNotAllowed, textResponse } from './http';
 const TX_SECONDS = 600;
 const ACCESS_FALLBACK_SECONDS = 300;
 const CONTROL_HOME = '/_strata/c/';
+
+/** D6: `STRATA_OPERATORS` is a comma-separated list of subs; unset → nothing is seeded. */
+export function operatorSubs(configured: string | undefined): string[] {
+  return (configured ?? '')
+    .split(',')
+    .map((sub) => sub.trim())
+    .filter((sub) => sub !== '');
+}
+
+/**
+ * D6 (G1): the Worker seeds once per isolate, lazily, at the operator lookup
+ * point — the sign-in paths that need an operator, never before a refused
+ * request (K15: nothing written on refusal). A failed seed clears the promise
+ * so a later request can try again.
+ */
+let seeded: Promise<unknown> | null = null;
+function ensureOperators(env: ControlEnv): Promise<unknown> {
+  if (!seeded) {
+    const subs = operatorSubs(env.STRATA_OPERATORS);
+    seeded =
+      subs.length === 0
+        ? Promise.resolve()
+        : seedOperators(systemActor, subs).catch((error: unknown) => {
+            seeded = null;
+            throw error;
+          });
+  }
+  return seeded;
+}
+
+/** G6: the trusted public origin for IdP-facing URLs, else the request's; malformed → null (503). */
+function publicOrigin(request: Request, env: ControlEnv): string | null {
+  const configured = env.STRATA_PUBLIC_ORIGIN;
+  if (configured === undefined) return new URL(request.url).origin;
+  const value = configured.trim();
+  if (value === '') return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  if (url.username !== '' || url.password !== '') return null;
+  if (url.pathname !== '/' || url.search !== '' || url.hash !== '') return null;
+  return url.origin;
+}
 
 interface CliTx {
   challenge: string;
@@ -101,6 +149,8 @@ export async function login(request: Request, env: ControlEnv): Promise<Response
   if (request.method !== 'GET') return methodNotAllowed('GET');
   const cfg = authConfig(env);
   if (!cfg) return textResponse('Sign-in is not configured', 503);
+  const origin = publicOrigin(request, env);
+  if (origin === null) return textResponse('Sign-in is not configured', 503);
 
   const url = new URL(request.url);
   const challenge = url.searchParams.get('code_challenge');
@@ -120,6 +170,7 @@ export async function login(request: Request, env: ControlEnv): Promise<Response
   // L12 / D4: a live operator session answers the CLI's /login without the IdP:
   // the browser is sent straight to the loopback with a fresh code.
   if (cli) {
+    await ensureOperators(env);
     const operator = await operatorFromCookie(request, env);
     const sessionId = readCookie(request, SESSION_COOKIE);
     if (operator?.sub && sessionId) {
@@ -155,7 +206,7 @@ export async function login(request: Request, env: ControlEnv): Promise<Response
 
   const authorize = new URL(doc.authorization_endpoint);
   authorize.searchParams.set('client_id', cfg.clientId);
-  authorize.searchParams.set('redirect_uri', `${url.origin}/_strata/c/callback`);
+  authorize.searchParams.set('redirect_uri', `${origin}/_strata/c/callback`);
   authorize.searchParams.set('response_type', 'code');
   authorize.searchParams.set('scope', cfg.scopes);
   authorize.searchParams.set('state', state);
@@ -177,6 +228,8 @@ export async function callback(request: Request, env: ControlEnv): Promise<Respo
   if (request.method !== 'GET') return methodNotAllowed('GET');
   const cfg = authConfig(env);
   if (!cfg) return textResponse('Sign-in is not configured', 503);
+  const origin = publicOrigin(request, env);
+  if (origin === null) return textResponse('Sign-in is not configured', 503);
 
   const url = new URL(request.url);
   const code = url.searchParams.get('code');
@@ -191,7 +244,7 @@ export async function callback(request: Request, env: ControlEnv): Promise<Respo
     const tokens = await exchangeCode(cfg, {
       code,
       verifier: tx.verifier,
-      redirectUri: `${url.origin}/_strata/c/callback`,
+      redirectUri: `${origin}/_strata/c/callback`,
     });
     if (!tokens.id_token) throw new Error('no id_token');
     const claims = await verifyIdToken(cfg, tokens.id_token, { nonce: tx.nonce });
@@ -212,7 +265,11 @@ export async function callback(request: Request, env: ControlEnv): Promise<Respo
   }
 
   // D5: a CLI login mints for an operator only — a role without a row is not one.
-  const operator = tx.cli ? await operatorFor(identity.sub, identity.perms) : null;
+  let operator: Operator | null = null;
+  if (tx.cli) {
+    await ensureOperators(env);
+    operator = await operatorFor(identity.sub, identity.perms);
+  }
   if (tx.cli && !operator) {
     return new Response('Not an operator', {
       status: 403,
@@ -260,10 +317,11 @@ export async function callback(request: Request, env: ControlEnv): Promise<Respo
 export async function logout(request: Request, env: ControlEnv): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST');
   if (!isSameOrigin(request)) return textResponse('Forbidden', 403);
+  const origin = publicOrigin(request, env);
+  if (origin === null) return textResponse('Sign-in is not configured', 503);
 
   const cfg = authConfig(env);
   const cookie = readCookie(request, SESSION_COOKIE);
-  const url = new URL(request.url);
   let idToken: string | null = null;
 
   if (cfg && cookie) {
@@ -289,7 +347,7 @@ export async function logout(request: Request, env: ControlEnv): Promise<Respons
       if (doc.end_session_endpoint) {
         const end = new URL(doc.end_session_endpoint);
         end.searchParams.set('id_token_hint', idToken);
-        end.searchParams.set('post_logout_redirect_uri', `${url.origin}${CONTROL_HOME}`);
+        end.searchParams.set('post_logout_redirect_uri', `${origin}${CONTROL_HOME}`);
         location = end.toString();
       }
     } catch {
@@ -343,9 +401,19 @@ export async function cliToken(request: Request, env: ControlEnv): Promise<Respo
     return jsonResponse({ error: 'code_verifier does not match' }, 400);
   }
 
+  // G4 (L12): the grant lives no longer than the issuing session and the
+  // operator's live row; the stored perms are the upper bound.
+  const session = await readSession(env, row.session_id_hash);
+  if (!session || session.sub !== row.sub || session.expiresAt <= now) {
+    return jsonResponse({ error: 'code is not valid' }, 400);
+  }
+  const operator = await operatorFor(row.sub, session.perms);
+  if (!operator) return jsonResponse({ error: 'code is not valid' }, 400);
+  const perms = cliCodePerms(row).filter((perm) => operator.perms.includes(perm));
+
   let accessToken: string;
   try {
-    accessToken = await mintCliBearer(env, { sub: row.sub, perms: cliCodePerms(row) });
+    accessToken = await mintCliBearer(env, { sub: row.sub, perms });
   } catch {
     return textResponse('Bearer keys are not configured', 503);
   }

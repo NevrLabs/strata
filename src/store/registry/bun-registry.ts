@@ -16,6 +16,9 @@ import {
 import { defaultRegistryMigrations } from '../bun-env';
 import { migrate } from '../bun-migrate';
 
+/** The handles this module opened, kept privately so shutdown can close them. */
+const openHandles = new Set<BunDb>();
+
 export function openBunRegistry(
   dataDir: string,
   migrationsDir = defaultRegistryMigrations(),
@@ -32,6 +35,13 @@ export function openBunRegistry(
     db.close();
     throw error;
   }
+  openHandles.add(db);
   const { prepare, batch } = db;
   return { prepare, batch };
+}
+
+/** G7: close every registry handle this process opened (shutdown's explicit close). */
+export function closeOpenRegistries(): void {
+  for (const handle of openHandles) handle.close();
+  openHandles.clear();
 }

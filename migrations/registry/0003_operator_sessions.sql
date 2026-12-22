@@ -37,3 +37,8 @@ CREATE TABLE cli_codes (
   perms_json TEXT NOT NULL,
   expires_at INTEGER NOT NULL
 );
+
+-- G3 (§3.2 step 4): one installed operator token per site; K15's lookup must
+-- never be ambiguous (findSiteByTokenHash takes .first()).
+CREATE UNIQUE INDEX sites_operator_token_sha256 ON sites (operator_token_sha256)
+  WHERE operator_token_sha256 IS NOT NULL;

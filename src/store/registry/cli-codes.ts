@@ -27,6 +27,7 @@ export interface CliCodeRow {
   sub: string;
   perms_json: string;
   expires_at: number;
+  session_id_hash: string;
 }
 
 /** Returns the code's plaintext; only its SHA-256 is stored. */
@@ -64,7 +65,7 @@ export async function spendCliCode(_operator: Operator, code: string): Promise<C
   const hash = await sha256Hex(code);
   const row = await registryDb()
     .prepare(
-      `DELETE FROM cli_codes WHERE code_hash = ? RETURNING challenge, sub, perms_json, expires_at`,
+      `DELETE FROM cli_codes WHERE code_hash = ? RETURNING challenge, sub, perms_json, expires_at, session_id_hash`,
     )
     .bind(hash)
     .first<CliCodeRow>();

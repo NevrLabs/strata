@@ -8,7 +8,7 @@
  * TLS), `PORT`.
  */
 import { closeBunEnv, initBunControlEnv } from '../bun/control-env';
-import { openBunRegistry } from '../store/registry/bun-registry';
+import { closeOpenRegistries, openBunRegistry } from '../store/registry/bun-registry';
 import { seedOperators } from '../store/registry/operators';
 import { systemActor } from '../store/registry/types';
 
@@ -43,6 +43,7 @@ const shutdown = async (signal: string): Promise<void> => {
   console.log(`strata-control: ${signal} received, stopping`);
   await server.stop(true);
   closeBunEnv();
+  closeOpenRegistries();
   console.log('strata-control: stopped');
 };
 process.on('SIGTERM', () => {

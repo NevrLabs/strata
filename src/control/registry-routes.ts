@@ -46,6 +46,10 @@ export function parseCreateSite(body: unknown): CreateSiteInput {
   if (typeof input.name !== 'string' || input.name.trim() === '') throw new RegistryError(400, 'name is required');
   const runtime = optionalEnum(input.runtime, 'runtime', RUNTIMES);
   if (runtime === undefined) throw new RegistryError(400, 'runtime must be cloudflare or bun');
+  const operatorTokenSha256 = optionalString(input.operator_token_sha256, 'operator_token_sha256');
+  if (typeof operatorTokenSha256 === 'string') {
+    throw new RegistryError(400, 'operator_token_sha256 is installed by provisioning, not accepted at registration');
+  }
   return {
     slug: input.slug,
     name: input.name,
@@ -61,7 +65,7 @@ export function parseCreateSite(body: unknown): CreateSiteInput {
     files_ref: optionalString(input.files_ref, 'files_ref'),
     oidc_issuer: optionalString(input.oidc_issuer, 'oidc_issuer'),
     oidc_client_ref: optionalString(input.oidc_client_ref, 'oidc_client_ref'),
-    operator_token_sha256: optionalString(input.operator_token_sha256, 'operator_token_sha256'),
+    operator_token_sha256: operatorTokenSha256,
   };
 }
 
@@ -95,6 +99,7 @@ export async function registryRoute(request: Request, env: ControlEnv, pathname:
     if (build) {
       if (request.method !== 'GET') return methodNotAllowed('GET');
       if (auth.kind !== 'cli') return jsonUnauthorized();
+      requirePerm(auth.operator, 'build:run');
       const id = parseId(build[1]);
       if (id === null) return jsonNotFound();
       const row = await getBuild(auth.operator, id);

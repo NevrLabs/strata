@@ -1,8 +1,10 @@
 /**
  * R2 — the CLI's bearer (design v0.8 §3.3 607, L12 188, K7; D3). The only
  * file that reads `STRATA_BEARER_KEYS`: `kid:key,kid:key`, base64 32-byte
- * keys — the first is current (it signs), both verify. Malformed or unset: the
- * mint refuses (its route answers 503) and every verify refuses.
+ * keys — the first is current (it signs), both verify. One entry is valid
+ * after the old key is dropped (design:608); two during the rotation window;
+ * an empty slot, more than two or a malformed entry is refused (null): the
+ * mint answers 503 and every verify refuses.
  *
  * A separate verifier from `verifyBearer` (src/auth/bearer.ts): an IdP agent
  * token is never a CLI bearer, and a CLI bearer is never an IdP token.
@@ -31,16 +33,14 @@ interface BearerKey {
 }
 
 /** `kid:key,kid:key`: the first entry is current, the second the previous one. */
-export function bearerKeys(env: CliBearerEnv): BearerKey[] | null {
+function bearerKeys(env: CliBearerEnv): BearerKey[] | null {
   const configured = env.STRATA_BEARER_KEYS?.trim();
   if (!configured) return null;
-  const entries = configured
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter((entry) => entry !== '');
+  const entries = configured.split(',').map((entry) => entry.trim());
   if (entries.length === 0 || entries.length > 2) return null;
   const keys: BearerKey[] = [];
   for (const entry of entries) {
+    if (entry === '') return null; // an empty slot is a misconfigured list, never a dropped key
     const colon = entry.indexOf(':');
     if (colon <= 0) return null;
     const kid = entry.slice(0, colon).trim();
@@ -95,10 +95,18 @@ export async function verifyCliBearer(request: Request, env: CliBearerEnv): Prom
     audience: CLI_BEARER_AUDIENCE,
     clockTolerance: 30,
   });
+  if (typeof payload.iat !== 'number' || typeof payload.exp !== 'number') {
+    throw new Error('cli-bearer: iat and exp are required');
+  }
+  if (payload.exp <= payload.iat || payload.exp - payload.iat > CLI_BEARER_TTL_SECONDS) {
+    throw new Error('cli-bearer: lifetime is outside one hour');
+  }
+  if (payload.aud !== CLI_BEARER_AUDIENCE) throw new Error('cli-bearer: audience must be strata-cli');
   const sub = payload.sub;
   if (typeof sub !== 'string' || sub === '') throw new Error('cli-bearer: no sub');
-  const perms = Array.isArray(payload.perms)
-    ? payload.perms.filter((value): value is string => typeof value === 'string')
-    : [];
-  return { sub, perms };
+  const perms = payload.perms;
+  if (!Array.isArray(perms) || !perms.every((value) => typeof value === 'string')) {
+    throw new Error('cli-bearer: perms must be a string array');
+  }
+  return { sub, perms: perms as string[] };
 }

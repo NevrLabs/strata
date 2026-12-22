@@ -34,6 +34,7 @@ export interface CreateSiteInput {
   files_ref?: string | null;
   oidc_issuer?: string | null;
   oidc_client_ref?: string | null;
+  /** Provisioning/adoption (R3/R4) installs the hash; the HTTP registration route refuses it (G3). */
   operator_token_sha256?: string | null;
   provisioned_at?: string | null;
 }

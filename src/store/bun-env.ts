@@ -127,6 +127,7 @@ export interface ControlBunEnv {
   STRATA_REGISTRY_KEY?: string;
   STRATA_BEARER_KEYS?: string;
   STRATA_OPERATORS?: string;
+  STRATA_PUBLIC_ORIGIN?: string;
 }
 
 let current: BunEnv | ControlBunEnv | null = null;
@@ -221,6 +222,7 @@ export function initBunControlEnv(registry: BunD1Database): ControlBunEnv {
     STRATA_REGISTRY_KEY: read('STRATA_REGISTRY_KEY'),
     STRATA_BEARER_KEYS: read('STRATA_BEARER_KEYS'),
     STRATA_OPERATORS: read('STRATA_OPERATORS'),
+    STRATA_PUBLIC_ORIGIN: read('STRATA_PUBLIC_ORIGIN'),
   };
   return current;
 }

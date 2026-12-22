@@ -14,4 +14,6 @@ import type { AuthEnv } from '../auth/config';
 export interface ControlEnv extends AuthEnv, CliBearerEnv {
   REGISTRY: D1Database;
   STRATA_OPERATORS?: string;
+  /** G6: the deployment-set public origin for IdP-facing URLs; unset → the request's. */
+  STRATA_PUBLIC_ORIGIN?: string;
 }
