@@ -27,10 +27,10 @@ export function controlEnv(overrides: Partial<ControlEnv> = {}): ControlEnv {
   };
 }
 
-const COUNTED = ['registry_audit', 'operators', 'sites', 'builds', 'sessions', 'cli_codes'] as const;
-
 /** A row count for the K15 "nothing written" and D6 assertions. */
-export async function countRows(table: (typeof COUNTED)[number]): Promise<number> {
+export async function countRows(
+  table: 'registry_audit' | 'operators' | 'sites' | 'builds' | 'sessions' | 'cli_codes',
+): Promise<number> {
   const registry = env.REGISTRY;
   if (!registry) throw new Error('test/control/env: the REGISTRY binding is missing');
   const row = await registry.prepare(`SELECT count(*) AS n FROM ${table}`).first<{ n: number }>();

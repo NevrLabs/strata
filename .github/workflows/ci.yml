@@ -1081,11 +1081,12 @@ jobs:
           stopped=$(grep -c 'strata-control: stopped' /tmp/control.log)
           echo "R2_RESULT label=control-shutdown rc=$([ "$rc" = 0 ] && [ "$stopped" = 1 ] && [ "$exited" = yes ] && echo 0 || echo 1) exit=$rc closed_within_5s=$exited stopped_line=$stopped" | tee -a /tmp/r2-results.txt
 
+          cat /tmp/r2-results.txt /tmp/control-probes.log > /tmp/r2-all.txt 2>/dev/null || true
           . "$RUNNER_TEMP/strict-labels.sh" || exit 1
           labels="control-build control-boot control-probes-suite control-shutdown d6-operators-seeded-at-boot k15-no-authorization-401 k7-cookie-401 k7-cookie-beside-bearer-401 k7-cli-bearer-builds-200 k7-cli-bearer-unknown-build-404 k7-site-token-on-cli-route-401 k7-cli-bearer-on-sites-self-401 k15-site-self-200 k15-unknown-site-token-404 k7-wrong-verifier-spent-400 k7-good-code-mints-replay-400 k7-mcp-401 k7-sites-create-201-403 one-404-unknown-path"
           missing=0
-          strict_labels /tmp/r2-results.txt R2_RESULT $labels || missing=1
-          if grep -E '^R2_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/r2-results.txt; then
+          strict_labels /tmp/r2-all.txt R2_RESULT $labels || missing=1
+          if grep -E '^R2_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/r2-all.txt; then
             echo "::error::a control probe reported a non-zero rc"
             missing=1
           fi

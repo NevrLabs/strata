@@ -155,9 +155,9 @@ grep -q 'operator_token_sha256' /tmp/r2-self.json && hashless=no
 leaked=no
 grep -q "$SITE_TOKEN" /tmp/r2-self.json && leaked=yes
 if [ "$code" = 200 ] && [ "$self_id" = "$SITE_ID" ] && [ "$hashless" = yes ] && [ "$leaked" = no ]; then
-  result k15-site-self-200 0 "status=$code site_id=$self_id hash_absent=$hashless token_absent=$leaked"
+  result k15-site-self-200 0 "status=$code site_id=$self_id hash_absent=$hashless token_leaked=$leaked"
 else
-  result k15-site-self-200 1 "status=$code site_id=${self_id:-none} hash_absent=$hashless token_absent=$leaked"
+  result k15-site-self-200 1 "status=$code site_id=${self_id:-none} hash_absent=$hashless token_leaked=$leaked"
 fi
 
 # --- K15: an unknown site token is the one 404 --------------------------------

@@ -72,7 +72,7 @@ export async function authenticateRegistryRequest(
 ): Promise<RegistryAuth | null> {
   const header = request.headers.get('authorization');
   if (!header) return null;
-  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  const match = header.trim().match(/^Bearer\s+(\S+)$/i);
   if (!match) return null;
   const token = match[1];
 

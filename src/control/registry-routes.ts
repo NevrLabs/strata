@@ -91,7 +91,7 @@ export async function registryRoute(request: Request, env: ControlEnv, pathname:
       return jsonResponse(site, 201);
     }
 
-    const build = /^\/_strata\/c\/registry\/builds\/([^/]+)$/.exec(pathname);
+    const build = pathname.match(/^\/_strata\/c\/registry\/builds\/([^/]+)$/);
     if (build) {
       if (request.method !== 'GET') return methodNotAllowed('GET');
       if (auth.kind !== 'cli') return jsonUnauthorized();

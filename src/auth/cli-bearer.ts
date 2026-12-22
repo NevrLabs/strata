@@ -81,7 +81,7 @@ export async function mintCliBearer(
 /** D3: the key named by `kid` among the two, HS256, issuer, audience `strata-cli`. */
 export async function verifyCliBearer(request: Request, env: CliBearerEnv): Promise<CliBearerIdentity> {
   const header = request.headers.get('authorization');
-  const match = header ? /^Bearer\s+(\S+)$/i.exec(header.trim()) : null;
+  const match = header ? header.trim().match(/^Bearer\s+(\S+)$/i) : null;
   if (!match) throw new Error('cli-bearer: no bearer token');
   const token = match[1];
   const keys = bearerKeys(env);
