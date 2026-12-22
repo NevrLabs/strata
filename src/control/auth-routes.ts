@@ -170,7 +170,6 @@ export async function login(request: Request, env: ControlEnv): Promise<Response
   // L12 / D4: a live operator session answers the CLI's /login without the IdP:
   // the browser is sent straight to the loopback with a fresh code.
   if (cli) {
-    await ensureOperators(env);
     const operator = await operatorFromCookie(request, env);
     const sessionId = readCookie(request, SESSION_COOKIE);
     if (operator?.sub && sessionId) {
@@ -267,7 +266,6 @@ export async function callback(request: Request, env: ControlEnv): Promise<Respo
   // D5: a CLI login mints for an operator only — a role without a row is not one.
   let operator: Operator | null = null;
   if (tx.cli) {
-    await ensureOperators(env);
     operator = await operatorFor(identity.sub, identity.perms);
   }
   if (tx.cli && !operator) {
