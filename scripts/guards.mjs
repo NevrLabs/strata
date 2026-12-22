@@ -253,7 +253,7 @@ const TEST_KEY_READ = new RegExp(
   [
     `(?:\\?\\.|\\.)\\s*${TEST_KEY_NAME}\\b`,
     `\\[\\s*['"\`]${TEST_KEY_NAME}['"\`]\\s*\\]`,
-    `(?:\\b(?:const|let|var)\\s+|[=(,;]\\s*)\\s*\\{[^{}]*\\b${TEST_KEY_NAME}\\b[^{}]*\\}\\s*\\)?\\s*=`,
+    `(?:\\b(?:const|let|var)\\s+|[=(,;]\\s*)\\s*\\{[^{}]*\\b${TEST_KEY_NAME}\\b[^{}]*\\}\\s*(?::\\s*[^=;]+?)?\\s*\\)?\\s*=`,
   ].join('|'),
   'g',
 );
