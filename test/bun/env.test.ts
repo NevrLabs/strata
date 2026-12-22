@@ -259,20 +259,22 @@ describe('Bun env activation boundaries (#66)', () => {
     const dir = temp();
     try {
       const registry = openBunRegistry(dir);
-      const row = await registry.prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
+      const { prepare } = registry;
+      const row = await prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
       expect(row?.n).toBe(3);
       closeOpenRegistries!();
       // The raw handle is closed: a statement on the old facade now fails.
       let closed = false;
       try {
-        await registry.prepare('SELECT 1 AS n').first();
+        await prepare('SELECT 1 AS n').first();
       } catch {
         closed = true;
       }
       expect(closed).toBe(true);
       // And the file can be opened again with its migrated state intact.
       const reopened = openBunRegistry(dir);
-      const again = await reopened.prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
+      const { prepare: prepareAgain } = reopened;
+      const again = await prepareAgain('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
       expect(again?.n).toBe(3);
       closeOpenRegistries!();
     } finally {
