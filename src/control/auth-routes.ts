@@ -321,7 +321,7 @@ export async function logout(request: Request, env: ControlEnv): Promise<Respons
   // the 503 the other routes answer.
   const origin = publicOrigin(request, env);
   if (origin === null) return textResponse('Sign-in is not configured', 503);
-  if (!isSameOrigin(request, origin)) return textResponse('Forbidden', 403);
+  if (!isSameOrigin(request)) return textResponse('Forbidden', 403);
 
   const cfg = authConfig(env);
   const cookie = readCookie(request, SESSION_COOKIE);
