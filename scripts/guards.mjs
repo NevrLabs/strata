@@ -10,11 +10,17 @@
  */
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, posix, relative } from 'node:path';
 
 import ts from 'typescript';
 
-import { BUN_SQLITE_ALLOWED } from '../eslint.k1.mjs';
+import {
+  BUN_SQLITE_ALLOWED,
+  REGISTRY_ALLOWED,
+  REGISTRY_BUN_TEST_ALLOWED,
+  REGISTRY_CONTROL_ALLOWED,
+  REGISTRY_DB_ALLOWED,
+} from '../eslint.k1.mjs';
 import { declarationDrift, generateDeclaration } from './declaration.mjs';
 
 const failures = [];
@@ -31,6 +37,16 @@ const sources = [...walk('src'), 'scripts/guards.mjs', 'astro.config.mjs', 'vite
 /* 1. K1 in .astro scripts. */
 const K1 = /env\s*(\.\s*DB\b|\[\s*['"]DB['"]\s*\])|(\.\s*|\[\s*['"])(prepare|batch|exec|withSession)(['"]\s*\])?\s*\(/;
 
+/** K1 (design v0.8 L14, R1): the registry's binding belongs in `src/store/registry/`.
+ * Matched over comment-blanked whole text (`registryFindings`), so a destructuring
+ * may run over several lines and may carry a nested pattern; a quoted key
+ * (`{ 'REGISTRY': db }`) is a word too, and G3 covers the assignment form
+ * `({ REGISTRY: db } = env)`. The match is reported on the line of the key, not
+ * of its opening brace: without a `const` anchor a match may start at an earlier
+ * brace (a function body's), and the key's line is the one a reader must change. */
+const K1_REGISTRY =
+  /env\s*(?:\.\s*REGISTRY\b|\[\s*['"`]REGISTRY['"`]\s*\])|\{(?:[^{}]|\{[^{}]*\})*\bREGISTRY\b(?:[^{}]|\{[^{}]*\})*\}\s*\)?\s*=\s*env\b/;
+
 /** K1's Workers exceptions (design §7): the store, and the pre-Reader session lookup. */
 const EXCEPT = /^src\/(store\/|auth\/sessions\.ts$)/;
 
@@ -40,6 +56,19 @@ const BUN_ALLOWED = BUN_SQLITE_ALLOWED.map(
   (glob) => new RegExp(`^${glob.split('**').map((part) => escapeGlob(part).replace(/\*/g, '[^/]*')).join('.*')}$`),
 );
 const bunAllowed = (file) => BUN_ALLOWED.some((pattern) => pattern.test(file));
+/** The registry allowlist, read from the same list `eslint.k1.mjs` exports (R1). */
+const globToRegExp = (glob) =>
+  new RegExp(
+    `^${glob
+      .split('**')
+      .map((part) => escapeGlob(part).replace(/\*/g, '[^/]*'))
+      .join('.*')}$`,
+  );
+const globsToRegExp = (globs) => new RegExp(`^(?:${globs.map((glob) => globToRegExp(glob).source.slice(1, -1)).join('|')})$`);
+const REGISTRY_EXCEPT = globsToRegExp(REGISTRY_ALLOWED);
+/** G3: the owners of the raw database/audit builders and of the Bun opener, from the same lists as ESLint. */
+const REGISTRY_DB_EXCEPT = globsToRegExp(REGISTRY_DB_ALLOWED);
+const REGISTRY_OPENER_EXCEPT = globsToRegExp([...REGISTRY_CONTROL_ALLOWED, ...REGISTRY_BUN_TEST_ALLOWED]);
 
 // A BOM may precede the fence and the fence may carry trailing whitespace, as in Astro's compiler.
 const ASTRO_FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -113,6 +142,19 @@ function astroCode(text) {
     .replace(/<!--[\s\S]*?-->/g, (comment) => comment.replace(/[^\r\n]/g, ' '));
 }
 
+/** K1 (design v0.8 L14, F8): lines of `file` that read `env.REGISTRY`, over comment-blanked whole text. */
+function registryFindings(source, text) {
+  if (REGISTRY_EXCEPT.test(source)) return [];
+  const scanned = source.endsWith('.astro') ? astroCode(text) : blankJsComments(text);
+  const lineOf = (offset) => text.slice(0, offset).split('\n').length;
+  const lines = new Set();
+  for (const match of scanned.matchAll(new RegExp(K1_REGISTRY.source, 'g'))) {
+    // The key's line, not the match's first brace (see K1_REGISTRY).
+    lines.add(lineOf(match.index + match[0].search(/\bREGISTRY\b/)));
+  }
+  return [...lines].sort((left, right) => left - right);
+}
+
 /** K1 (design v0.8 L14): lines of `file` that import or re-export `bun:sqlite`. */
 function bunFindings(file, text) {
   if (bunAllowed(file)) return [];
@@ -131,25 +173,100 @@ function bunFindings(file, text) {
   return [...lines].sort((left, right) => left - right);
 }
 
+/** K1 (F14, G3): lines of `file` that import the registry's raw database, audit builder or Bun opener outside their owners. */
+const REGISTRY_DB_TAIL = /(^|\/)registry\/(db|audit)(\.[cm]?[jt]sx?)?$/;
+const REGISTRY_OPENER_TAIL = /(^|\/)registry\/bun-registry(\.[cm]?[jt]sx?)?$/;
+/** The internals as resolved paths: a dynamic import of one is refused even in the store (RV3). */
+const REGISTRY_INTERNAL = /^src\/store\/registry\/(db|audit|bun-registry)(\.[cm]?[jt]sx?)?$/;
+/** A dynamic import with a literal specifier, one wrapping parenthesis allowed; a template without substitution is a literal too. */
+const DYNAMIC_IMPORT = new RegExp(`\\bimport${GAP}\\(${GAP}\\(?${GAP}(['"\`])([^'"\`]+)\\1`, 'g');
+/** A relative specifier resolved against `file`'s directory, so `./db` inside the store names its real module. */
+const resolveSpecifier = (file, specifier) =>
+  specifier.startsWith('.') ? posix.normalize(posix.join(posix.dirname(file), specifier)) : specifier;
+function registryImportFindings(file, text) {
+  if (!file.endsWith('.astro') && !SCRIPT_EXT.test(file)) return [];
+  const dbAllowed = REGISTRY_DB_EXCEPT.test(file);
+  const openerAllowed = REGISTRY_OPENER_EXCEPT.test(file);
+  const lineOf = (offset) => text.slice(0, offset).split('\n').length;
+  const lines = new Set();
+  for (const { code, offset } of scriptsOf(file, text)) {
+    for (const imported of ts.preProcessFile(code, true, true).importedFiles) {
+      const specifier = imported.fileName;
+      const dbHit = !dbAllowed && REGISTRY_DB_TAIL.test(specifier);
+      const openerHit = !openerAllowed && REGISTRY_OPENER_TAIL.test(specifier);
+      if (dbHit || openerHit) lines.add(lineOf(offset + imported.pos));
+    }
+  }
+  // A dynamic import's literal specifier, over comment-blanked whole text: an
+  // Astro template expression is neither frontmatter nor script, and from
+  // inside the store the internals are `./db` and `./audit`. The reported line
+  // is the specifier's.
+  const scanned = file.endsWith('.astro') ? astroCode(text) : blankJsComments(text);
+  for (const match of scanned.matchAll(DYNAMIC_IMPORT)) {
+    const specifier = resolveSpecifier(file, match[2]);
+    const dbHit = REGISTRY_DB_TAIL.test(specifier) && !dbAllowed;
+    const openerHit = REGISTRY_OPENER_TAIL.test(specifier) && !openerAllowed;
+    if (dbHit || openerHit || REGISTRY_INTERNAL.test(specifier)) {
+      lines.add(lineOf(match.index + match[0].indexOf(match[1])));
+    }
+  }
+  return [...lines].sort((left, right) => left - right);
+}
+
 for (const file of sources.filter((path) => path.endsWith('.astro'))) {
   const text = readFileSync(file, 'utf8');
   text.split('\n').forEach((line, index) => {
     if (line.trimStart().startsWith('//')) return;
-    if (K1.test(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
+    if (K1.test(line)) {
+      fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
+    }
   });
+  for (const line of registryFindings(file, text)) {
+    fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
+  }
   for (const line of bunFindings(file, text)) {
     fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
   }
 }
 
-/* 2. K12: audit is append-only in code, not only in the schema. */
-const AUDIT_WRITE = /\b(UPDATE\s+audit|DELETE\s+FROM\s+audit|INSERT\s+INTO\s+audit\s+.*\bON\s+CONFLICT)\b/i;
+/* 1b. K1 (F14, G3): registry internals are imported only by their owners; Astro
+ * frontmatter and script blocks have no ESLint, so this closes the gap. */
+for (const file of sources) {
+  const text = readFileSync(file, 'utf8');
+  for (const line of registryImportFindings(file, text)) {
+    fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
+  }
+}
+
+/* 2. K12: audit is append-only in code, not only in the schema. The `ON CONFLICT`
+ * form is scanned inside each string literal separately (G5), so an audit append
+ * followed by another table's upsert in the next string of one array is not an
+ * audit rewrite; the statement still ends at `;` inside a literal. The UPDATE,
+ * DELETE, REPLACE and INSERT OR REPLACE forms cannot span and scan the whole text. */
+const AUDIT_WRITE =
+  /\b(?:UPDATE\s+(?:audit|registry_audit)|DELETE\s+FROM\s+(?:audit|registry_audit)|INSERT\s+OR\s+REPLACE\s+INTO\s+(?:audit|registry_audit)|REPLACE\s+INTO\s+(?:audit|registry_audit))\b/i;
+const AUDIT_UPSERT = /\bINSERT\s+INTO\s+(?:audit|registry_audit)\s+[^;]*?\bON\s+CONFLICT\b/i;
+const STRING_LITERAL = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g;
+/** F17/G5: K12 matches over comment-blanked whole text and returns the line the match starts on. */
+function auditFindings(text, astro) {
+  const scanned = astro ? astroCode(text) : blankJsComments(text);
+  const lineOf = (offset) => text.slice(0, offset).split('\n').length;
+  const lines = new Set();
+  for (const match of scanned.matchAll(new RegExp(AUDIT_WRITE.source, 'gi'))) {
+    lines.add(lineOf(match.index));
+  }
+  for (const literal of scanned.matchAll(STRING_LITERAL)) {
+    for (const match of literal[0].matchAll(new RegExp(AUDIT_UPSERT.source, 'gi'))) {
+      lines.add(lineOf(literal.index + match.index));
+    }
+  }
+  return [...lines].sort((left, right) => left - right);
+}
 for (const file of sources.filter((path) => /\.(ts|mjs|astro|js)$/.test(path))) {
-  readFileSync(file, 'utf8')
-    .split('\n')
-    .forEach((line, index) => {
-      if (AUDIT_WRITE.test(line)) fail(`K12: ${file}:${index + 1}: ${line.trim()}`);
-    });
+  const text = readFileSync(file, 'utf8');
+  for (const line of auditFindings(text, file.endsWith('.astro'))) {
+    fail(`K12: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
+  }
 }
 
 /* 3. K1's proof: every `// expect: <rule>` line in the fixtures is reported with that rule
@@ -158,6 +275,7 @@ for (const file of sources.filter((path) => /\.(ts|mjs|astro|js)$/.test(path))) 
 const fixtures = [
   'test/fixtures/k1-violation.ts',
   'test/fixtures/k1-violation.mjs',
+  'test/fixtures/k12-registry-violation.ts',
   'test/fixtures/src/plugin/k1-bun-violation.mjs',
   'test/fixtures/src/plugin/k1-bun-double.js',
   'test/fixtures/src/plugin/k1-astro-violation.astro',
@@ -166,8 +284,37 @@ const fixtures = [
   'test/fixtures/src/plugin/k1-astro-allowed.astro',
   'test/fixtures/src/plugin/k1-astro-bom.astro',
   'test/fixtures/src/plugin/k1-comment-example.ts',
+  'test/fixtures/src/plugin/k1-registry-route.ts',
+  'test/fixtures/src/plugin/k1-registry-destructure.ts',
+  'test/fixtures/src/plugin/k1-registry-template.ts',
+  'test/fixtures/src/plugin/k1-registry-split.astro',
+  'test/fixtures/src/plugin/k1-registry-import-route.ts',
+  'test/fixtures/src/plugin/k1-registry-audit-import.ts',
+  'test/fixtures/src/plugin/k1-bun-registry-import.ts',
+  'test/fixtures/src/plugin/k1-registry-dynamic-db.ts',
+  'test/fixtures/src/plugin/k1-registry-dynamic-audit.ts',
+  'test/fixtures/src/plugin/k1-registry-dynamic-opener.ts',
+  'test/fixtures/src/plugin/k1-registry-relative-db.ts',
+  'test/fixtures/src/plugin/k1-registry-relative-audit.ts',
+  'test/fixtures/src/plugin/k1-registry-relative-opener.ts',
+  'test/fixtures/src/plugin/k1-registry-quoted-key.ts',
+  'test/fixtures/src/plugin/k1-registry-multiline.astro',
   'test/fixtures/src/store/bun-adapter.ts',
+  'test/fixtures/src/store/k1-registry-in-store.ts',
+  'test/fixtures/src/store/registry/allowed.ts',
+  'test/fixtures/src/store/registry/bun-registry.ts',
+  'test/fixtures/src/control/k1-prepare.ts',
   'test/fixtures/src/bun/types.d.ts',
+  'test/fixtures/k12-registry-replace.ts',
+  'test/fixtures/k12-audit-then-upsert.ts',
+  'test/fixtures/k12-adjacent-strings.ts',
+  'test/fixtures/k12-audit-on-conflict.ts',
+  'test/fixtures/src/plugin/k1-registry-template-import.ts',
+  'test/fixtures/src/plugin/k1-registry-assign-destructure.ts',
+  'test/fixtures/src/plugin/k1-registry-astro-import.astro',
+  'test/fixtures/src/plugin/k1-registry-nested-destructure.astro',
+  'test/fixtures/src/plugin/k1-registry-astro-expression.astro',
+  'test/fixtures/src/store/registry/k1-registry-dynamic-in-store.ts',
 ];
 for (const fixture of fixtures) {
   const text = readFileSync(fixture, 'utf8');
@@ -187,6 +334,9 @@ for (const fixture of fixtures) {
   }
   const source = fixture.replace(/^test\/fixtures\//, '');
   const guardLines = new Set(bunFindings(source, text));
+  const registryLines = new Set(registryFindings(source, text));
+  const registryImportLines = new Set(registryImportFindings(source, text));
+  const k12Lines = new Set(auditFindings(text, fixture.endsWith('.astro')));
   text.split('\n').forEach((line, index) => {
     const tag = line.match(/(?:\/\/|<!--)\s*expect:\s*(.+?)(?:\s*-->\s*)?$/)?.[1]?.trim();
     if (!tag) return;
@@ -197,14 +347,28 @@ for (const fixture of fixtures) {
           message.line === lineNo &&
           (message.ruleId === 'no-restricted-imports' || message.ruleId === 'no-restricted-syntax'),
       );
-      if (lint || guardLines.has(lineNo)) {
-        fail(`K1: ${fixture}:${lineNo} is reported where the fixture requires none: ${line.trim()}`);
+      if (
+        lint ||
+        guardLines.has(lineNo) ||
+        registryLines.has(lineNo) ||
+        registryImportLines.has(lineNo) ||
+        k12Lines.has(lineNo)
+      ) {
+        fail(`K1/K12: ${fixture}:${lineNo} is reported where the fixture requires none: ${line.trim()}`);
       }
       return;
     }
     for (const want of tag.split(/[\s,]+/).filter(Boolean)) {
-      if (want === 'K1') {
-        const guardHit = guardLines.has(lineNo) || (!EXCEPT.test(source) && K1.test(line));
+      if (want === 'K12') {
+        if (!k12Lines.has(lineNo)) {
+          fail(`K12: ${fixture}:${lineNo} is no longer reported as K12: ${line.trim()}`);
+        }
+      } else if (want === 'K1') {
+        const guardHit =
+          guardLines.has(lineNo) ||
+          registryLines.has(lineNo) ||
+          registryImportLines.has(lineNo) ||
+          (!EXCEPT.test(source) && K1.test(line));
         if (!guardHit) fail(`K1: ${fixture}:${lineNo} is no longer reported by the guard's rule 4: ${line.trim()}`);
       } else {
         const hit = reported.some((message) => message.line === lineNo && message.ruleId === want);
@@ -231,12 +395,14 @@ for (const file of scriptFiles.filter(bunScope)) {
   }
 }
 for (const file of sources.filter((path) => path.startsWith('src/') && !path.endsWith('.astro'))) {
-  if (EXCEPT.test(file)) continue;
   const text = readFileSync(file, 'utf8');
   text.split('\n').forEach((line, index) => {
     if (line.trimStart().startsWith('//') || line.trimStart().startsWith('*')) return;
-    if (K1.test(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
+    if (!EXCEPT.test(file) && K1.test(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
   });
+  for (const line of registryFindings(file, text)) {
+    fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
+  }
 }
 
 /* 5. Deploy secrets: GitHub refuses secret names that start with `GITHUB_`, so
@@ -294,6 +460,15 @@ for (const [file, code] of [
 ]) {
   if (!bunScope(file) || bunFindings(file, code).length !== 0) {
     fail(`K1: the allowlisted ${file} must stay clean (selected=${bunScope(file)})`);
+  }
+}
+for (const [file, code, expected] of [
+  ['src/store/registry/nested/sites.ts', 'const r = env.REGISTRY;', 0],
+  ['src/store/sites.ts', 'const r = env.REGISTRY;', 1],
+]) {
+  const found = !REGISTRY_EXCEPT.test(file) && K1_REGISTRY.test(code) ? 1 : 0;
+  if (found !== expected) {
+    fail(`K1: ${file} expected ${expected} registry finding(s), got ${found}: ${code}`);
   }
 }
 

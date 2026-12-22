@@ -1,0 +1,16 @@
+---
+// @ts-nocheck
+// K1 negative fixture (RV3 b/g): an Astro template expression is neither
+// frontmatter nor script, so no extraction reaches it; the guard's whole-text
+// scan of the literal specifier is the only check. `env` stands for the
+// runtime binding. Lines 11–13 and 15 are the designed reds (15 is the
+// parenthesized form, RV4); lines 14 and 16 are covered on arrival — 16 is the
+// public barrel, which the scan must leave alone.
+const env: Record<string, unknown> = {};
+---
+<p>{typeof (await import("../store/registry/db")).registryDb}</p> <!-- expect: K1 -->
+<p>{typeof (await import(/* @vite-ignore */ "../store/registry/audit")).registryAudit}</p> <!-- expect: K1 -->
+<p>{typeof (await import /* before the paren */ (`../store/registry/bun-registry`)).openBunRegistry}</p> <!-- expect: K1 -->
+<p>{typeof env.REGISTRY}</p> <!-- expect: K1 -->
+<p>{typeof (await import(("../store/registry/db"))).registryDb}</p> <!-- expect: K1 -->
+<p>{typeof (await import("../store/registry")).getSite}</p> <!-- expect: none -->

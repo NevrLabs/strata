@@ -18,5 +18,9 @@ declare namespace Cloudflare {
   interface Env {
     /** K15: set as a Worker secret; unset means the operator route 404s. */
     OPERATOR_TOKEN?: string;
+    /** R1 (design v0.8 §4.1, L14): the registry database; read only by `src/store/registry/`. */
+    REGISTRY?: D1Database;
+    /** R1 (L4): the registry's sealing key, 32 bytes base64; optional for the site Worker. */
+    STRATA_REGISTRY_KEY?: string;
   }
 }

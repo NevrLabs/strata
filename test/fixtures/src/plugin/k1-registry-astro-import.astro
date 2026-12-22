@@ -1,0 +1,8 @@
+---
+// @ts-nocheck
+// K1 negative fixture (G3): Astro frontmatter has no ESLint; the guard's own
+// registry-internals scan reports an import of the raw database accessor.
+import { registryDb } from '../../store/registry/db'; // expect: K1
+---
+
+<p>{typeof registryDb}</p>

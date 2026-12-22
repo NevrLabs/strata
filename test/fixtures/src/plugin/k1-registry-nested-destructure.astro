@@ -1,0 +1,12 @@
+---
+// @ts-nocheck
+// K1 negative fixture (G3 follow-up): a nested destructuring of env that still
+// names REGISTRY. ESLint does not read an .astro frontmatter, so this is the
+// guard's whole-text match alone; the key may sit after a nested pattern.
+export function violation(env: object) {
+  const { a: { b }, REGISTRY } = env; // expect: K1
+  return [b, REGISTRY];
+}
+---
+
+<p>{typeof violation}</p>

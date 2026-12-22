@@ -23,6 +23,7 @@ import { join } from 'node:path';
 
 import { openBunDb, type BunPreparedStatement } from '../../src/store/bun-db';
 import { closeBunEnv, defaultMigrations, env, initBunEnv } from '../../src/store/bun-env';
+import { openBunRegistry } from '../../src/store/registry/bun-registry';
 import { loadWitness } from '../../src/bun/witness';
 
 const temp = (): string => mkdtempSync(join(tmpdir(), 'strata-b2-env-'));
@@ -194,7 +195,63 @@ describe('Bun env activation boundaries (#66)', () => {
     }
   });
 
-  it('refuses a tree owned by another uid when the runner allows one', () => {
+  it('R1: opens a private registry.db 0600 with the registry tables and exposes only prepare and batch', async () => {
+    const dir = temp();
+    try {
+      const registry = openBunRegistry(dir);
+      expect('raw' in registry).toBe(false);
+      expect('close' in registry).toBe(false);
+      const { prepare, batch } = registry;
+      expect(typeof prepare).toBe('function');
+      expect(typeof batch).toBe('function');
+      const row = await prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
+      expect(row?.n).toBe(1);
+      const table = await prepare(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'registry_audit'`,
+      ).first<{ name: string }>();
+      expect(table?.name).toBe('registry_audit');
+      expect(lstatSync(join(dir, 'registry.db')).mode & 0o777).toBe(0o600);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    const linked = temp();
+    try {
+      const target = join(linked, 'target.sqlite');
+      writeFileSync(target, '', { mode: 0o600 });
+      symlinkSync(target, join(linked, 'registry.db'));
+      let message = '';
+      try {
+        openBunRegistry(linked);
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toContain(join(linked, 'registry.db'));
+      expect(message).toContain('symlink');
+      expect(readFileSync(target, 'utf8')).toBe('');
+    } finally {
+      rmSync(linked, { recursive: true, force: true });
+    }
+
+    const readable = temp();
+    try {
+      const file = join(readable, 'registry.db');
+      writeFileSync(file, '', { mode: 0o644 });
+      chmodSync(file, 0o644);
+      let message = '';
+      try {
+        openBunRegistry(readable);
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toContain(file);
+      expect(message).toContain('group/other permissions');
+    } finally {
+      rmSync(readable, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a tree owned by another uid when the runner allows one', async () => {
     if (currentUid() !== 0) return;
     const otherUid = 65534;
     const dir = temp();

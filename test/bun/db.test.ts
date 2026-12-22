@@ -7,7 +7,7 @@
  * Also usable as a preload for the unchanged existing D1 test files:
  *   STRATA_PRELOAD=1 bun test --preload ./test/bun/db.test.ts test/store/pages.test.ts
  */
-import { describe, expect, it, mock } from 'bun:test';
+import { afterEach, describe, expect, it, mock } from 'bun:test';
 
 import { openBunDb, type BunDb } from '../../src/store/bun-db';
 import { applyMigrations, loadMigrations, migrate } from '../../src/store/bun-migrate';
@@ -23,18 +23,27 @@ const FILES = {
   },
 };
 
+// Throwaway test key (32 bytes, base64) — not a real secret (R1, L4).
+const TEST_REGISTRY_KEY = 'QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=';
+const registry = openBunDb(':memory:');
+applyMigrations(registry.raw, loadMigrations('migrations/registry'));
+
 const runtime: {
   DB: unknown;
   FILES: unknown;
   OPERATOR_TOKEN: string;
   MIGRATION_DB: unknown;
   TEST_MIGRATIONS: { name: string; queries: string[] }[];
+  REGISTRY: unknown;
+  STRATA_REGISTRY_KEY: string;
 } = {
   DB: null,
   FILES,
   OPERATOR_TOKEN: 'test-operator-token',
   MIGRATION_DB: openBunDb(':memory:'),
   TEST_MIGRATIONS: [],
+  REGISTRY: registry,
+  STRATA_REGISTRY_KEY: TEST_REGISTRY_KEY,
 };
 (globalThis as unknown as { __STRATA_ENV__: typeof runtime }).__STRATA_ENV__ = runtime;
 
@@ -74,8 +83,9 @@ async function rejection(run: Promise<unknown>): Promise<Error> {
 }
 
 if (process.env.STRATA_PRELOAD === '1') {
-  // Unchanged existing D1 test files import `vitest`; map it to Bun's runner.
-  mock.module('vitest', () => ({ describe, expect, it }));
+  // Unchanged existing D1 test files import `vitest`; map it to Bun's runner,
+  // hooks included (`test/registry/sites.test.ts` cleans up in `afterEach`).
+  mock.module('vitest', () => ({ afterEach, describe, expect, it }));
   const db = openBunDb(':memory:');
   applyMigrations(db.raw, allMigrations);
   runtime.DB = db;
