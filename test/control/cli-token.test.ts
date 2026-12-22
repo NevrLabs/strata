@@ -193,3 +193,42 @@ describe('the operator permissions (D5, L5)', () => {
     expect(await countRows('cli_codes')).toBe(codes);
   });
 });
+
+describe('L12: the exchange spends the code on every outcome (fix round 1)', () => {
+  async function exchange(body: unknown): Promise<Response> {
+    return worker.fetch(
+      new Request(`${ORIGIN}/_strata/c/cli/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+      controlEnv(),
+    );
+  }
+
+  async function issue(): Promise<string> {
+    return issueCliCode(systemActor, {
+      challenge: b64u(await sha256(VERIFIER)),
+      sessionIdHash: 'session-hash-malformed-verifier',
+      sub: 'op-1',
+      perms: ['build:run'],
+      expiresAt: now() + 300,
+    });
+  }
+
+  it('an empty code_verifier is 400 and the code is spent: the right verifier afterwards is 400', async () => {
+    const code = await issue();
+    const empty = await exchange({ code, code_verifier: '' });
+    expect(empty.status).toBe(400);
+    const right = await exchange({ code, code_verifier: VERIFIER });
+    expect(right.status).toBe(400);
+  });
+
+  it('a missing code_verifier is 400 and the code is spent', async () => {
+    const code = await issue();
+    const missing = await exchange({ code });
+    expect(missing.status).toBe(400);
+    const right = await exchange({ code, code_verifier: VERIFIER });
+    expect(right.status).toBe(400);
+  });
+});
