@@ -239,8 +239,23 @@ function keyReadings(file, text, name) {
  * R2 fix round 1 (D9, G6): in `test/**` only a read of the key from the
  * environment is reported (fixture setup that sets a literal key or names the
  * binding is not), and the two fixture-setup files are exempt by exact path.
+ * Fix round 2 (H2): dot or optional-chain access with optional whitespace
+ * (`env . KEY`, `env?.KEY`, `controlEnv().KEY`, an alias), bracket access with
+ * a quoted key (`env['KEY']`) and destructuring (`{ KEY } = env`,
+ * `{ KEY: alias } = process.env`) are reads on any expression; a literal key in
+ * an object (`{ KEY: 'x' }`) or a string (`'KEY'`) stays fixture setup. An
+ * alias of the key's value through a computed string is out of a regex scan's
+ * reach.
  */
-const TEST_KEY_READ = /(?:env|process\.env)\.STRATA_(?:REGISTRY_KEY|BEARER_KEYS)\b/g;
+const TEST_KEY_NAME = '(?:STRATA_REGISTRY_KEY|STRATA_BEARER_KEYS)';
+const TEST_KEY_READ = new RegExp(
+  [
+    `(?:\\?\\.|\\.)\\s*${TEST_KEY_NAME}\\b`,
+    `\\[\\s*['"\`]${TEST_KEY_NAME}['"\`]\\s*\\]`,
+    `(?:\\b(?:const|let|var)\\s+|[=(,;]\\s*)\\s*\\{[^{}]*\\b${TEST_KEY_NAME}\\b[^{}]*\\}\\s*\\)?\\s*=`,
+  ].join('|'),
+  'g',
+);
 const TEST_KEY_EXCEPTIONS = new Set(['test/control/env.ts', 'test/setup.ts']);
 function testKeyReadings(file, text) {
   if (TEST_KEY_EXCEPTIONS.has(file)) return [];
@@ -498,6 +513,7 @@ for (const file of sources.filter((path) => path.startsWith('src/') && !path.end
 const KEY_ROOTS = [
   ...walk('src'),
   ...walk('scripts'),
+  ...walk('cli'),
   ...walk('test').filter((path) => !path.startsWith('test/fixtures/')),
   'astro.config.mjs',
   'vitest.config.ts',
