@@ -67,10 +67,7 @@ export default {
   async fetch(request: Request, env: ControlEnv): Promise<Response> {
     const { pathname } = new URL(request.url);
     try {
-      const response = await route(request, env, pathname);
-      // MUTATION PROBE M-2 (not for merge): the §8 header block is skipped for the registry API.
-      if (pathname.startsWith('/_strata/c/registry/')) return response;
-      return withSecurityHeaders(response);
+      return withSecurityHeaders(await route(request, env, pathname));
     } catch (error) {
       console.error(`strata-control: ${request.method} ${pathname} failed`, error);
       return withSecurityHeaders(new Response('Internal Server Error', { status: 500 }));
