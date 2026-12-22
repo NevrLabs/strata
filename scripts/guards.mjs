@@ -241,9 +241,9 @@ function keyReadings(file, text, name) {
  * binding is not), and the two fixture-setup files are exempt by exact path.
  */
 const TEST_KEY_READ = /(?:env|process\.env)\.STRATA_(?:REGISTRY_KEY|BEARER_KEYS)\b/g;
-const TEST_KEY_EXCEPTIONS = new Set(['test/setup.ts']);
+const TEST_KEY_EXCEPTIONS = new Set(['test/control/env.ts', 'test/setup.ts']);
 function testKeyReadings(file, text) {
-  if (TEST_KEY_EXCEPTIONS.has(file) || file.startsWith('test/control/')) return [];
+  if (TEST_KEY_EXCEPTIONS.has(file)) return [];
   const scanned = blankJsComments(text);
   const lineOf = (offset) => text.slice(0, offset).split('\n').length;
   const lines = new Set();
