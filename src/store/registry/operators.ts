@@ -106,9 +106,10 @@ export async function seedOperators(operator: Operator, subs: readonly string[])
     db
       .prepare(
         `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json)
-         SELECT ?, NULL, 'operator_create', 'ok', ?`,
+         SELECT ?, NULL, 'operator_create', 'ok', ?
+         WHERE NOT EXISTS (SELECT 1 FROM operators WHERE sub = ?)`,
       )
-      .bind(operator.sub, JSON.stringify({ sub, perms: PERMS })),
+      .bind(operator.sub, JSON.stringify({ sub, perms: PERMS }), sub),
     db
       .prepare(`INSERT INTO operators (sub, name, perms_json) VALUES (?, ?, ?) ON CONFLICT(sub) DO NOTHING`)
       .bind(sub, sub, permsJson),
