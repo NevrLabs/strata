@@ -213,6 +213,50 @@ function registryImportFindings(file, text) {
   return [...lines].sort((left, right) => left - right);
 }
 
+/* 9. R2 (D9, K16's half): the registry's sealing key is read only by
+ * `src/store/registry/secrets.ts` and the bearer keys only by
+ * `src/auth/cli-bearer.ts`; declarations and binding lists are excluded by
+ * path. A file under `src/control/**` imports only the registry store (and
+ * `src/store/sessions.ts`) from `src/store/` — the control plane holds the
+ * registry database and nothing of a site's. */
+const KEY_DECLARATIONS =
+  /^(?:src\/env\.d\.ts|src\/store\/bun-env\.ts|vitest\.config\.ts|test\/setup\.ts|test\/fixtures\/|\.github\/workflows\/)/;
+const KEY_OWNERS = {
+  STRATA_REGISTRY_KEY: 'src/store/registry/secrets.ts',
+  STRATA_BEARER_KEYS: 'src/auth/cli-bearer.ts',
+};
+/** The line numbers of `name` in comment-blanked `text`, unless `file` owns it or declares it. */
+function keyReadings(file, text, name) {
+  if (KEY_DECLARATIONS.test(file) || file === KEY_OWNERS[name]) return [];
+  const scanned = blankJsComments(text);
+  const lineOf = (offset) => text.slice(0, offset).split('\n').length;
+  const lines = new Set();
+  for (const match of scanned.matchAll(new RegExp(`\\b${name}\\b`, 'g'))) lines.add(lineOf(match.index));
+  return [...lines].sort((left, right) => left - right);
+}
+/** A `src/store/` import that is neither the registry store nor `sessions`. */
+const CONTROL_STORE_IMPORT = /^src\/store\/(?!registry\/)(?!sessions(\.|\/|$))/;
+function controlImportFindings(file, text) {
+  if (!file.startsWith('src/control/')) return [];
+  if (!file.endsWith('.astro') && !SCRIPT_EXT.test(file)) return [];
+  const lineOf = (offset) => text.slice(0, offset).split('\n').length;
+  const lines = new Set();
+  for (const { code, offset } of scriptsOf(file, text)) {
+    for (const imported of ts.preProcessFile(code, true, true).importedFiles) {
+      if (CONTROL_STORE_IMPORT.test(resolveSpecifier(file, imported.fileName))) {
+        lines.add(lineOf(offset + imported.pos));
+      }
+    }
+  }
+  const scanned = file.endsWith('.astro') ? astroCode(text) : blankJsComments(text);
+  for (const match of scanned.matchAll(DYNAMIC_IMPORT)) {
+    if (CONTROL_STORE_IMPORT.test(resolveSpecifier(file, match[2]))) {
+      lines.add(lineOf(match.index + match[0].indexOf(match[1])));
+    }
+  }
+  return [...lines].sort((left, right) => left - right);
+}
+
 for (const file of sources.filter((path) => path.endsWith('.astro'))) {
   const text = readFileSync(file, 'utf8');
   text.split('\n').forEach((line, index) => {
@@ -341,6 +385,11 @@ for (const fixture of fixtures) {
   const registryLines = new Set(registryFindings(source, text));
   const registryImportLines = new Set(registryImportFindings(source, text));
   const k12Lines = new Set(auditFindings(text, fixture.endsWith('.astro')));
+  const k16Lines = new Set([
+    ...keyReadings(source, text, 'STRATA_REGISTRY_KEY'),
+    ...keyReadings(source, text, 'STRATA_BEARER_KEYS'),
+  ]);
+  const controlImportLines = new Set(controlImportFindings(source, text));
   text.split('\n').forEach((line, index) => {
     const tag = line.match(/(?:\/\/|<!--)\s*expect:\s*(.+?)(?:\s*-->\s*)?$/)?.[1]?.trim();
     if (!tag) return;
@@ -356,7 +405,9 @@ for (const fixture of fixtures) {
         guardLines.has(lineNo) ||
         registryLines.has(lineNo) ||
         registryImportLines.has(lineNo) ||
-        k12Lines.has(lineNo)
+        k12Lines.has(lineNo) ||
+        k16Lines.has(lineNo) ||
+        controlImportLines.has(lineNo)
       ) {
         fail(`K1/K12: ${fixture}:${lineNo} is reported where the fixture requires none: ${line.trim()}`);
       }
@@ -367,11 +418,16 @@ for (const fixture of fixtures) {
         if (!k12Lines.has(lineNo)) {
           fail(`K12: ${fixture}:${lineNo} is no longer reported as K12: ${line.trim()}`);
         }
+      } else if (want === 'K16') {
+        if (!k16Lines.has(lineNo)) {
+          fail(`K16: ${fixture}:${lineNo} is no longer reported as K16: ${line.trim()}`);
+        }
       } else if (want === 'K1') {
         const guardHit =
           guardLines.has(lineNo) ||
           registryLines.has(lineNo) ||
           registryImportLines.has(lineNo) ||
+          controlImportLines.has(lineNo) ||
           (!EXCEPT.test(source) && K1.test(line));
         if (!guardHit) fail(`K1: ${fixture}:${lineNo} is no longer reported by the guard's rule 4: ${line.trim()}`);
       } else {
@@ -405,6 +461,20 @@ for (const file of sources.filter((path) => path.startsWith('src/') && !path.end
     if (!EXCEPT.test(file) && K1.test(line)) fail(`K1: ${file}:${index + 1}: ${line.trim()}`);
   });
   for (const line of registryFindings(file, text)) {
+    fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
+  }
+}
+
+/* 4b. R2 (D9, K16's half): the two runtime keys are read only by their
+ * owners, and the control plane imports only the registry store. */
+for (const file of sources.filter((path) => path.startsWith('src/'))) {
+  const text = readFileSync(file, 'utf8');
+  for (const name of ['STRATA_REGISTRY_KEY', 'STRATA_BEARER_KEYS']) {
+    for (const line of keyReadings(file, text, name)) {
+      fail(`K16: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
+    }
+  }
+  for (const line of controlImportFindings(file, text)) {
     fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
   }
 }
