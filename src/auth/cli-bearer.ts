@@ -94,6 +94,10 @@ export async function verifyCliBearer(request: Request, env: CliBearerEnv): Prom
     issuer: CLI_BEARER_ISSUER,
     audience: CLI_BEARER_AUDIENCE,
     clockTolerance: 30,
+    // jose refuses an iat beyond the skew in the future and one older than
+    // this age (plus the same skew), so a future-dated bearer cannot outlive
+    // its one-hour contract.
+    maxTokenAge: CLI_BEARER_TTL_SECONDS,
   });
   if (typeof payload.iat !== 'number' || typeof payload.exp !== 'number') {
     throw new Error('cli-bearer: iat and exp are required');

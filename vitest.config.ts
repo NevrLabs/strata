@@ -1,7 +1,7 @@
 import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
 import { configDefaults, defineConfig } from 'vitest/config';
 
-import { configPlugin } from './src/plugin/config';
+import { configPlugin } from './src/plugin/config.ts';
 
 /** The ladder the test install runs with; the fixtures' `TOP` comes from it. */
 const LEVELS = ['Public', 'Internal', 'Confidential', 'Restricted'];
