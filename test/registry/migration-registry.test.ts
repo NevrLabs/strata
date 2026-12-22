@@ -29,12 +29,14 @@ describe('registry migration 0001', () => {
     ).map((row) => row.name);
     expect(tables).toEqual([
       'builds',
+      'cli_codes',
       'deploys',
       'maintenance',
       'operators',
       'projects',
       'registry_audit',
       'secrets',
+      'sessions',
       'site_lease',
       'sites',
       'sources',
@@ -53,6 +55,7 @@ describe('registry migration 0001', () => {
       'registry_audit_at',
       'secrets_one_per_site',
       'secrets_one_pull_per_project',
+      'sessions_expiry',
     ]) {
       expect(indexes).toContain(name);
     }
@@ -233,5 +236,62 @@ describe('registry migration 0001', () => {
       execute(`INSERT INTO registry_audit (id, action, status) VALUES (424242, 'dup_probe', 'ok')`),
     );
     expect(duplicate.message).toContain('registry_audit is append-only');
+  });
+});
+
+describe('registry migration 0003 — operator sessions and CLI codes (R2, D2, D4)', () => {
+  it('creates sessions with the site table columns (0001_init.sql + 0007_session_name.sql) and cli_codes; foreign_key_check is empty', async () => {
+    const columns = (await rows<{ name: string }>(`PRAGMA table_info('sessions')`)).map((row) => row.name);
+    expect(columns).toEqual([
+      'id_hash',
+      'sub',
+      'clearance',
+      'perms_json',
+      'refresh_enc',
+      'id_token_enc',
+      'access_exp',
+      'refresh_lock_until',
+      'expires_at',
+      'name',
+    ]);
+    const codeColumns = await rows<{ name: string; pk: number; notnull: number }>(`PRAGMA table_info('cli_codes')`);
+    expect(codeColumns.map((row) => row.name)).toEqual([
+      'code_hash',
+      'challenge',
+      'session_id_hash',
+      'sub',
+      'perms_json',
+      'expires_at',
+    ]);
+    expect(codeColumns.find((row) => row.name === 'code_hash')?.pk).toBe(1);
+    expect(await rows(`PRAGMA foreign_key_check`)).toEqual([]);
+  });
+
+  it('sessions takes a row in the site store's column list and refuses a duplicate id_hash', async () => {
+    await execute(
+      `INSERT INTO sessions (id_hash, sub, clearance, perms_json, refresh_enc, id_token_enc, access_exp, refresh_lock_until, expires_at, name)
+       VALUES ('m3-hash-1', 'op-1', 1, '[]', NULL, NULL, 100, NULL, 200, 'Op One')`,
+    );
+    const duplicate = await failure(
+      execute(
+        `INSERT INTO sessions (id_hash, sub, clearance, perms_json, refresh_enc, id_token_enc, access_exp, expires_at, name)
+         VALUES ('m3-hash-1', 'op-2', 1, '[]', NULL, NULL, 100, 200, NULL)`,
+      ),
+    );
+    expect(duplicate.message).toMatch(/UNIQUE constraint failed/i);
+  });
+
+  it('cli_codes is keyed by code_hash: one row per issued code', async () => {
+    await execute(
+      `INSERT INTO cli_codes (code_hash, challenge, session_id_hash, sub, perms_json, expires_at)
+       VALUES ('m3-code-1', 'challenge-1', 'session-1', 'op-1', '["site:create"]', 100)`,
+    );
+    const duplicate = await failure(
+      execute(
+        `INSERT INTO cli_codes (code_hash, challenge, session_id_hash, sub, perms_json, expires_at)
+         VALUES ('m3-code-1', 'challenge-2', 'session-2', 'op-2', '[]', 200)`,
+      ),
+    );
+    expect(duplicate.message).toMatch(/UNIQUE constraint failed/i);
   });
 });

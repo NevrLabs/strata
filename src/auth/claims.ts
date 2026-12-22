@@ -80,6 +80,11 @@ export function zitadel({ projectId }: { projectId: string }): IdpPreset {
       'strata:page:write': ['page:write'],
       'strata:page:classify': ['page:classify'],
       'strata:space:manage': ['space:manage'],
+      // L5: the control plane's operator roles (their powers are cut to the
+      // operator row's by D5: a role without a row is not an operator).
+      'strata:site:create': ['site:create'],
+      'strata:site:admin': ['site:admin'],
+      'strata:build:run': ['build:run'],
     },
     scopes: [
       'openid',

@@ -5,6 +5,7 @@
  * (F14: the barrel exports neither).
  */
 export * from './builds';
+export * from './cli-codes';
 export * from './deploys';
 export * from './operators';
 export * from './projects';

@@ -105,6 +105,23 @@ export async function listSites(_operator: Operator): Promise<Site[]> {
   return results;
 }
 
+/**
+ * K15 (D7): the site behind a presented operator token — `sha256(token)`
+ * looked up by hash; the caller compares the stored value with the computed
+ * one in constant time. Unknown or null: null (the one 404 at the route).
+ */
+export async function findSiteByTokenHash(
+  _operator: Operator,
+  hash: string,
+): Promise<{ id: number; operator_token_sha256: string } | null> {
+  const row = await registryDb()
+    .prepare(`SELECT id, operator_token_sha256 FROM sites WHERE operator_token_sha256 = ?`)
+    .bind(hash)
+    .first<{ id: number; operator_token_sha256: string | null }>();
+  if (!row || !row.operator_token_sha256) return null;
+  return { id: row.id, operator_token_sha256: row.operator_token_sha256 };
+}
+
 /** K16: the one reader of the site's operator-token hash. */
 export async function siteTokenHash(operator: Operator, id: number): Promise<string | null> {
   const row = await registryDb()
