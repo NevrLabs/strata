@@ -25,6 +25,7 @@ import { isSameOrigin } from '../auth/http';
 import { discovery, exchangeCode, revoke, verifyIdToken } from '../auth/oidc';
 import { SESSION_IDLE_SECONDS, SESSION_MAX_SECONDS, createSession, deleteSession, readSession } from '../auth/sessions';
 import { CLI_CODE_TTL_SECONDS, cliCodePerms, issueCliCode, spendCliCode } from '../store/registry/cli-codes';
+import { seedOperators } from '../store/registry/operators';
 import { systemActor, type Operator } from '../store/registry/types';
 
 import { constantTimeEqual, isRegistryPerm, operatorFor, operatorFromCookie } from './auth';
@@ -41,6 +42,27 @@ export function operatorSubs(configured: string | undefined): string[] {
     .split(',')
     .map((sub) => sub.trim())
     .filter((sub) => sub !== '');
+}
+
+/**
+ * D6 (G1): the Worker seeds once per isolate, lazily, at the operator lookup
+ * point — the sign-in paths that need an operator, never before a refused
+ * request (K15: nothing written on refusal). A failed seed clears the promise
+ * so a later request can try again.
+ */
+let seeded: Promise<unknown> | null = null;
+function ensureOperators(env: ControlEnv): Promise<unknown> {
+  if (!seeded) {
+    const subs = operatorSubs(env.STRATA_OPERATORS);
+    seeded =
+      subs.length === 0
+        ? Promise.resolve()
+        : seedOperators(systemActor, subs).catch((error: unknown) => {
+            seeded = null;
+            throw error;
+          });
+  }
+  return seeded;
 }
 
 /** G6: the trusted public origin for IdP-facing URLs, else the request's; malformed → null (503). */
@@ -148,6 +170,7 @@ export async function login(request: Request, env: ControlEnv): Promise<Response
   // L12 / D4: a live operator session answers the CLI's /login without the IdP:
   // the browser is sent straight to the loopback with a fresh code.
   if (cli) {
+    await ensureOperators(env);
     const operator = await operatorFromCookie(request, env);
     const sessionId = readCookie(request, SESSION_COOKIE);
     if (operator?.sub && sessionId) {
@@ -244,6 +267,7 @@ export async function callback(request: Request, env: ControlEnv): Promise<Respo
   // D5: a CLI login mints for an operator only — a role without a row is not one.
   let operator: Operator | null = null;
   if (tx.cli) {
+    await ensureOperators(env);
     operator = await operatorFor(identity.sub, identity.perms);
   }
   if (tx.cli && !operator) {

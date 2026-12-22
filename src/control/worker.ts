@@ -7,9 +7,6 @@
  * and `/_strata/mcp` (401 for every method until C3). Everything else is the
  * one 404. Every answer carries the §8 header set, set once here.
  */
-import { seedOperators } from '../store/registry/operators';
-import { systemActor } from '../store/registry/types';
-
 import { callback, cliToken, login, logout, operatorSubs } from './auth-routes';
 import { registryApi } from './auth';
 import type { ControlEnv } from './env';
@@ -30,13 +27,7 @@ async function route(request: Request, env: ControlEnv, pathname: string): Promi
   if (!pathname.startsWith('/_strata/c/')) return jsonNotFound();
 
   const handler = AUTH_ROUTES[pathname];
-  if (handler) {
-    if (pathname === '/_strata/c/login' || pathname === '/_strata/c/callback') {
-      const subs = operatorSubs(env.STRATA_OPERATORS);
-      if (subs.length > 0) await seedOperators(systemActor, subs);
-    }
-    return handler(request, env);
-  }
+  if (handler) return handler(request, env);
   if (registryApi(pathname)) return registryRoute(request, env, pathname);
   return jsonNotFound();
 }
