@@ -98,9 +98,20 @@ describe('the CLI bearer (D3, L12)', () => {
       await expect(verifyCliBearer(bearerRequest(token), env)).rejects.toThrow();
     }
 
+    const env = controlEnv();
+    const sessionId = await createSession(env, {
+      sub: 'op-1',
+      name: 'Op One',
+      clearance: 1,
+      perms: ['build:run'],
+      refreshEnc: null,
+      idTokenEnc: null,
+      accessExp: now() + 300,
+      expiresAt: now() + 3600,
+    });
     const code = await issueCliCode(systemActor, {
       challenge: b64u(await sha256(VERIFIER)),
-      sessionIdHash: 'session-hash-bad-keys',
+      sessionIdHash: await sha256Hex(sessionId),
       sub: 'op-1',
       perms: ['build:run'],
       expiresAt: now() + 300,
