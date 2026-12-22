@@ -140,6 +140,7 @@ describe('site_lease compare-and-set and fencing epoch (K20)', () => {
 
   it('finishDeploy with a stale epoch is refused and leaves the row unchanged', async () => {
     await resetLease();
+    await execute(`DELETE FROM deploys`);
     const siteId = await leaseSite();
     const lease = await takeLease(admin, siteId, 'holder-a', 900);
     const deployInput = {
@@ -173,6 +174,7 @@ describe('site_lease compare-and-set and fencing epoch (K20)', () => {
 
   it('F3: a stale or released holder cannot record or finish a deploy', async () => {
     await resetLease();
+    await execute(`DELETE FROM deploys`);
     const siteId = await leaseSite();
     const a = await takeLease(admin, siteId, 'holder-a', 900);
     expect(a.epoch).toBe(1);
