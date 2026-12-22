@@ -227,12 +227,38 @@ const KEY_OWNERS = {
 };
 /** The line numbers of `name` in comment-blanked `text`, unless `file` owns it or declares it. */
 function keyReadings(file, text, name) {
-  if (KEY_DECLARATIONS.test(file) || file === KEY_OWNERS[name]) return [];
+  // scripts/guards.mjs is the owner table itself: the two names are declarations there.
+  if (file === 'scripts/guards.mjs' || KEY_DECLARATIONS.test(file) || file === KEY_OWNERS[name]) return [];
   const scanned = blankJsComments(text);
   const lineOf = (offset) => text.slice(0, offset).split('\n').length;
   const lines = new Set();
   for (const match of scanned.matchAll(new RegExp(`\\b${name}\\b`, 'g'))) lines.add(lineOf(match.index));
   return [...lines].sort((left, right) => left - right);
+}
+/**
+ * R2 fix round 1 (D9, G6): in `test/**` only a read of the key from the
+ * environment is reported (fixture setup that sets a literal key or names the
+ * binding is not), and the two fixture-setup files are exempt by exact path.
+ */
+const TEST_KEY_READ = /(?:env|process\.env)\.STRATA_(?:REGISTRY_KEY|BEARER_KEYS)\b/g;
+const TEST_KEY_EXCEPTIONS = new Set(['test/control/env.ts', 'test/setup.ts']);
+function testKeyReadings(file, text) {
+  if (TEST_KEY_EXCEPTIONS.has(file)) return [];
+  const scanned = blankJsComments(text);
+  const lineOf = (offset) => text.slice(0, offset).split('\n').length;
+  const lines = new Set();
+  for (const match of scanned.matchAll(TEST_KEY_READ)) lines.add(lineOf(match.index));
+  return [...lines].sort((left, right) => left - right);
+}
+/** The K16 findings for one path: test/** reads the environment; the other roots report the names. */
+function keyViolationLines(file, text) {
+  if (file.startsWith('test/')) return testKeyReadings(file, text);
+  return [
+    ...new Set([
+      ...keyReadings(file, text, 'STRATA_REGISTRY_KEY'),
+      ...keyReadings(file, text, 'STRATA_BEARER_KEYS'),
+    ]),
+  ].sort((left, right) => left - right);
 }
 /** A `src/store/` import that is neither the registry store nor `sessions`. */
 const CONTROL_STORE_IMPORT = /^src\/store\/(?!registry\/)(?!sessions(\.|\/|$))/;
@@ -389,10 +415,7 @@ for (const fixture of fixtures) {
   const registryLines = new Set(registryFindings(source, text));
   const registryImportLines = new Set(registryImportFindings(source, text));
   const k12Lines = new Set(auditFindings(text, fixture.endsWith('.astro')));
-  const k16Lines = new Set([
-    ...keyReadings(source, text, 'STRATA_REGISTRY_KEY'),
-    ...keyReadings(source, text, 'STRATA_BEARER_KEYS'),
-  ]);
+  const k16Lines = new Set(keyViolationLines(source, text));
   const controlImportLines = new Set(controlImportFindings(source, text));
   text.split('\n').forEach((line, index) => {
     const tag = line.match(/(?:\/\/|<!--)\s*expect:\s*(.+?)(?:\s*-->\s*)?$/)?.[1]?.trim();
@@ -469,14 +492,22 @@ for (const file of sources.filter((path) => path.startsWith('src/') && !path.end
   }
 }
 
-/* 4b. R2 (D9, K16's half): the two runtime keys are read only by their
- * owners, and the control plane imports only the registry store. */
-for (const file of sources.filter((path) => path.startsWith('src/'))) {
+/* 4b. R2 (D9, K16's half; G6): the two runtime keys are read only by their
+ * owners, and the control plane imports only the registry store. The scan is
+ * the executable roots: src/**, scripts/**, the root configs and test/** (not
+ * the fixtures), where test/** reports an environment read only. */
+const KEY_ROOTS = [
+  ...walk('src'),
+  ...walk('scripts'),
+  ...walk('test').filter((path) => !path.startsWith('test/fixtures/')),
+  'astro.config.mjs',
+  'vitest.config.ts',
+];
+for (const file of new Set(KEY_ROOTS)) {
+  if (!SCRIPT_EXT.test(file) && !file.endsWith('.astro')) continue;
   const text = readFileSync(file, 'utf8');
-  for (const name of ['STRATA_REGISTRY_KEY', 'STRATA_BEARER_KEYS']) {
-    for (const line of keyReadings(file, text, name)) {
-      fail(`K16: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
-    }
+  for (const line of keyViolationLines(file, text)) {
+    fail(`K16: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
   }
   for (const line of controlImportFindings(file, text)) {
     fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
