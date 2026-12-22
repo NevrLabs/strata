@@ -20,7 +20,6 @@ export function controlEnv(overrides: Partial<ControlEnv> = {}): ControlEnv {
     OIDC_CLIENT_SECRET: 'control-client-secret',
     OIDC_PROJECT_ID: 'control-project',
     SESSION_SECRET: 'control-test-session-secret-0123456789',
-    STRATA_REGISTRY_KEY: env.STRATA_REGISTRY_KEY,
     STRATA_BEARER_KEYS: env.STRATA_BEARER_KEYS,
     STRATA_OPERATORS: env.STRATA_OPERATORS,
     ...overrides,

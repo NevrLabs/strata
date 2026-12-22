@@ -7,7 +7,7 @@
  * listener is cleartext, so expose it only behind the proxy that terminates
  * TLS), `PORT`.
  */
-import { closeBunEnv, initBunControlEnv } from '../store/bun-env';
+import { closeBunEnv, initBunControlEnv } from '../bun/control-env';
 import { openBunRegistry } from '../store/registry/bun-registry';
 import { seedOperators } from '../store/registry/operators';
 
