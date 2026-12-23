@@ -50,8 +50,8 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
     expect(rule9({ ...files, smoke: broken }).length).toBeGreaterThan(0);
   });
 
-  it('fails a step whose bindings writer is commented out', () => {
-    const broken = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
+  it('fails a step whose bindings writers are all commented out', () => {
+    const broken = ci.replace(/^(\s*)(.*printf '# a rebuild emitted new bindings)/gm, '$1# $2');
     expect(broken).not.toBe(ci);
     expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
   });
