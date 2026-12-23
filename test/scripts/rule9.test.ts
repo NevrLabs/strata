@@ -237,6 +237,12 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
     expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
   });
 
+  it('fails a writer hidden behind a `)#` — a closing parenthesis ends a word too', () => {
+    const broken = onChecksum(`(true)# ${issuerWriter} > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"`);
+    expect(broken).not.toBe(withoutWriter);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
   it('accepts the writer with an explicit stdout descriptor — `1>` is a write as `>` is', () => {
     const explicit = ci.replace(/^(\s*printf '# a rebuild emitted new bindings[^\n]*)' > ("\$GITHUB_WORKSPACE\/dist\/server\/\.dev\.vars\.next")/m, `$1' 1> $2`);
     expect(explicit).not.toBe(ci);
