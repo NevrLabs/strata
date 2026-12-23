@@ -325,6 +325,52 @@ describe('Bun env activation boundaries (#66)', () => {
     }
   });
 
+  it('#66: the database facade itself carries neither raw nor close', async () => {
+    const db = openBunDb(':memory:');
+    expect('raw' in db).toBe(false);
+    expect('close' in db).toBe(false);
+    const { prepare, batch } = db;
+    expect(typeof prepare).toBe('function');
+    expect(typeof batch).toBe('function');
+    const row = await prepare('SELECT 1 AS n').first<{ n: number }>();
+    expect(row?.n).toBe(1);
+  });
+
+  it('#66: refuses a root under a shared-writable or symlinked parent', () => {
+    const shared = temp();
+    try {
+      chmodSync(shared, 0o777);
+      const root = join(shared, 'site');
+      mkdirSync(root, { mode: 0o700 });
+      const message = refusal(root);
+      expect(message).toContain(shared);
+      expect(message).toMatch(/group\/other|write/i);
+      expect(existsSync(join(root, 'db.sqlite'))).toBe(false);
+      expect(existsSync(join(root, 'files'))).toBe(false);
+    } finally {
+      closeBunEnv();
+      rmSync(shared, { recursive: true, force: true });
+    }
+
+    const base = temp();
+    try {
+      const real = join(base, 'real');
+      mkdirSync(real, { mode: 0o700 });
+      const link = join(base, 'link');
+      symlinkSync(real, link);
+      const root = join(link, 'site');
+      mkdirSync(root, { mode: 0o700 });
+      const message = refusal(root);
+      expect(message).toContain(link);
+      expect(message).toMatch(/symlink/i);
+      expect(existsSync(join(real, 'site', 'db.sqlite'))).toBe(false);
+      expect(existsSync(join(real, 'site', 'files'))).toBe(false);
+    } finally {
+      closeBunEnv();
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it('batch never hands the owner connection to a caller-supplied statement (#66)', async () => {
     const db = openBunDb(':memory:');
     const { prepare, batch } = db;
