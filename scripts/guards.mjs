@@ -9,7 +9,7 @@
  *    second line of defence).
  */
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, posix, relative } from 'node:path';
 
 import ts from 'typescript';
@@ -656,6 +656,30 @@ try {
   }
 } catch (error) {
   fail(`types: the Bun declaration programs cannot be read: ${error.message}`);
+}
+
+/* 9. The smoke's issuer is local (#79): the smoke never reads the live issuer from
+ * wrangler.jsonc, every bindings file the smoke or the step's proofs write names a
+ * loopback issuer beside the session secret, and the smoke step starts the fake IdP
+ * beside the preview. A smoke that can go red for a reason outside the repository is
+ * not a gate on the code. */
+const smoke = readFileSync('scripts/smoke.sh', 'utf8');
+if (/OIDC_ISSUER[^\n]*wrangler\.jsonc|wrangler\.jsonc[^\n]*OIDC_ISSUER/.test(smoke)) {
+  fail('smoke: scripts/smoke.sh reads OIDC_ISSUER from wrangler.jsonc — the live issuer; it must name the loopback fake');
+}
+if (!/OIDC_ISSUER="http:\/\/127\.0\.0\.1:\d+"/.test(smoke)) {
+  fail('smoke: scripts/smoke.sh writes no loopback OIDC_ISSUER into its throwaway bindings');
+}
+const ciText = readFileSync('.github/workflows/ci.yml', 'utf8');
+const bindingsWritten = ciText.split('SESSION_SECRET=smoke-session-secret-0123456789abcdef\\n').slice(1);
+if (bindingsWritten.length === 0 || bindingsWritten.some((after) => !/^OIDC_ISSUER="http:\/\/127\.0\.0\.1:\d+\\n/.test(after))) {
+  fail('smoke: a bindings file the smoke step writes names no loopback OIDC_ISSUER beside the session secret');
+}
+if (!ciText.includes('scripts/smoke-idp.mjs')) {
+  fail('smoke: the smoke step does not start scripts/smoke-idp.mjs, the fake IdP the smoke logs in against');
+}
+if (!existsSync('scripts/smoke-idp.mjs')) {
+  fail('smoke: scripts/smoke-idp.mjs is missing');
 }
 
 /* Report: a guard that cannot fail proves nothing. */

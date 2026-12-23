@@ -167,11 +167,12 @@ if [ -e "$THROWAWAY" ] || [ -L "$THROWAWAY" ]; then
   echo "the copy already holds something at $THROWAWAY; refusing to replace it" >&2
   exit 1
 fi
-if ! (set -o noclobber; printf '# scripts/smoke.sh only: a throwaway constant, not a credential\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\n' > "$THROWAWAY"); then
+if ! (set -o noclobber; printf '# scripts/smoke.sh only: a throwaway constant, not a credential\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\nOIDC_ISSUER="http://127.0.0.1:4603"\n' > "$THROWAWAY"); then
   echo "the throwaway bindings could not be created at $THROWAWAY" >&2
   exit 1
 fi
-grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$THROWAWAY" || {
+grep -q '^OIDC_ISSUER="http://127.0.0.1:4603"$' "$THROWAWAY" &&
+  grep -q '^SESSION_SECRET=smoke-session-secret-0123456789abcdef$' "$THROWAWAY" || {
   echo "the throwaway bindings were not written to $THROWAWAY" >&2
   exit 1
 }
@@ -586,9 +587,19 @@ fi
 
 # --- P2 wiring: sign-in routes exist and reach the issuer (never 404) ----------
 # The preview reads wrangler.jsonc's vars and `.dev.vars`; with SESSION_SECRET
-# set, authConfig() is non-null and the login route starts PKCE discovery.
-issuer=$(grep -o '"OIDC_ISSUER"[[:space:]]*:[[:space:]]*"[^"]*"' "$PROJECT/wrangler.jsonc" | sed 's/.*"\([^"]*\)"$/\1/')
-login_code=$(curl -s -o /dev/null -D login.hdr -w '%{http_code}' "$BASE/_strata/login")
+# set, authConfig() is non-null and the login route starts PKCE discovery. The
+# issuer is the smoke's own loopback fake (scripts/smoke-idp.mjs, started by the
+# step beside the preview — #79): the live IdP is never contacted. wrangler dev
+# reloads the Worker when the bindings file changes under the smoke (the step's
+# mid-run proofs) and answers 503 while it does, so the probe waits for the
+# reload — bounded — before it judges the route (#75).
+issuer=$(grep -oE '^OIDC_ISSUER="?[^"]+"?$' "$THROWAWAY" | sed -E 's/^OIDC_ISSUER="?([^"]*)"?"?$/\1/')
+login_code=
+for _ in $(seq 1 60); do
+  login_code=$(curl -s -o /dev/null -D login.hdr -w '%{http_code}' "$BASE/_strata/login")
+  [ "$login_code" = 302 ] && break
+  sleep 0.5
+done
 login_location=$(tr -d '\r' < login.hdr | grep -i '^location:' | sed 's/^[^:]*: *//')
 case "$login_location" in
   "$issuer"/*) login_issuer=yes ;;
