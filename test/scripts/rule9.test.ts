@@ -62,6 +62,21 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
     expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
   });
 
+  it('fails a new bindings writer without the issuer whose path is unquoted', () => {
+    const broken = `${ci}\n      printf '%s\\\\n' 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nNEW=from-the-build\\n' > dist/server/.dev.vars.next\n`;
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('fails a new bindings writer without the issuer that writes through tee', () => {
+    const broken = `${ci}\n      printf '%s\\\\n' 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nNEW=from-the-build\\n' | tee "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"\n`;
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('fails the live issuer written in upper case', () => {
+    const broken = `${ci}\n      echo 'OIDC_ISSUER="${live.toUpperCase()}"'\n`;
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
   it('fails a new writer that carries the live issuer beside another secret', () => {
     const broken = `${ci}\n      printf '%s\\n' 'SESSION_SECRET=another-secret\\nOIDC_ISSUER="${live}"' > "$THROWAWAY"\n`;
     expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
