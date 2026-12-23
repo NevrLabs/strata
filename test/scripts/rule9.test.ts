@@ -3,7 +3,7 @@
  *
  * The rule is a pure function over the files as text (scripts/guards/rule9.mjs);
  * the guard script reports what it returns. The repository as it is must pass,
- * and each broken copy below — the four the review of #83 tried — must fail it:
+ * and each broken copy below — the ones the reviews of #83 tried — must fail it:
  * a later `grep` line is not a write, a commented-out start is not a start, and
  * the live issuer is refused wherever it appears, not only where it is read.
  * The test pool bundles the tests and runs them from `/bundle`, so the files are
@@ -17,7 +17,7 @@ import smoke from '../../scripts/smoke.sh?raw';
 import wrangler from '../../wrangler.jsonc?raw';
 
 const files = { smoke, ci, wrangler, idpExists: true };
-const live = wrangler.match(/"OIDC_ISSUER":\s*"([^"]+)"/)?.[1] ?? '';
+const live = wrangler.match(/"OIDC_ISSUER"\s*:\s*"([^"]+)"/)?.[1] ?? '';
 
 /** The smoke's one bindings write, as the shell source spells it. */
 const write = String.raw`\nOIDC_ISSUER="http://127.0.0.1:4603"\n' > "$THROWAWAY"`;

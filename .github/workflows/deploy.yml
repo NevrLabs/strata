@@ -50,9 +50,13 @@ jobs:
       # delete-and-recreate), a base that is not an ancestor of HEAD (a forced
       # push, where a dropped or renamed migration would otherwise pass), and no
       # base at all (`HEAD~1` sees one commit and nothing on a root-only branch).
-      # The check refuses an edited, renamed or removed migration file before a
-      # bookmark is taken.
-      - name: The migration history is immutable on what deploys
+      # The check covers the range base..HEAD and nothing before the base: a refused
+      # commit that stays on main becomes a later base, and its edit is then outside
+      # the range (#86: the base must be the last successfully deployed SHA, recorded
+      # by the deploy itself; a dispatch that passes a refused SHA as `baseline` has
+      # the same limit). Within the range it refuses an edited, renamed or removed
+      # migration file before a bookmark is taken.
+      - name: The migration history is immutable since the base
         env:
           BEFORE: ${{ github.event.before }}
           BASELINE: ${{ inputs.baseline }}

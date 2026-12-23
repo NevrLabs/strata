@@ -5,14 +5,67 @@
  * wrangler.jsonc, every bindings file the smoke or the step's proofs write names a
  * loopback issuer beside the session secret, and the smoke step starts the fake IdP
  * beside the preview. A smoke that can go red for a reason outside the repository is
- * not a gate on the code. */
+ * not a gate on the code.
+ *
+ * The rule reads text, so it reads it as the shell would: a `#` that begins a word
+ * outside strings ends the line, a redirect counts only outside strings, every
+ * occurrence of the secret is checked, the start must be in the step that writes,
+ * and a live issuer the rule cannot read is a failure, not a pass. */
+const SECRET = 'SESSION_SECRET=smoke-session-secret-0123456789abcdef';
+const LOOPBACK = /OIDC_ISSUER=\\?"http:\/\/127\.0\.0\.1:\d+\\?"\\n/;
+const REDIRECT = /^>\s*"[^"]*\.dev\.vars(\.next)?"/;
+
+/** Walks one line outside strings: `visit(i, c)` runs for each character the shell
+ * would read as syntax; `"` and `'` open strings, `\` escapes inside `"`. */
+function outsideStrings(line, visit) {
+  let quote = '';
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) {
+      if (quote === '"' && c === '\\') i++;
+      else if (c === quote) quote = '';
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      continue;
+    }
+    if (visit(i, c)) return true;
+  }
+  return false;
+}
+
+/** The line without its comment: a `#` that begins a word, outside strings. */
+const uncomment = (line) => {
+  let end = line.length;
+  outsideStrings(line, (i, c) => {
+    if (c === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+      end = i;
+      return true;
+    }
+    return false;
+  });
+  return line.slice(0, end);
+};
+
+/** Every secret occurrence on the line is followed by the loopback issuer before
+ * the next occurrence or the end of the line. */
+const issuerBesideEverySecret = (line) => {
+  for (let at = line.indexOf(SECRET); at !== -1; at = line.indexOf(SECRET, at + 1)) {
+    const next = line.indexOf(SECRET, at + 1);
+    if (!LOOPBACK.test(line.slice(at, next === -1 ? undefined : next))) return false;
+  }
+  return true;
+};
+
+/** The line redirects into the bindings file: its `>` is syntax, not quoted text. */
+const writesBindings = (line) => outsideStrings(line, (i, c) => c === '>' && REDIRECT.test(line.slice(i)));
+
 export function rule9({ smoke, ci, wrangler, idpExists }) {
   const failures = [];
-  // Only active lines are a write or a start: a `#` line is a comment in shell and
-  // in YAML alike, so a commented-out copy of the right line proves nothing.
-  const active = (text) => text.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
-  const smokeActive = active(smoke);
-  const ciActive = active(ci);
+  const ciLines = ci.split('\n').map(uncomment);
+  const ciActive = ciLines.join('\n');
+  const smokeActive = smoke.split('\n').map(uncomment).join('\n');
   if (/OIDC_ISSUER[^\n]*wrangler\.jsonc|wrangler\.jsonc[^\n]*OIDC_ISSUER/.test(smokeActive)) {
     failures.push('smoke: scripts/smoke.sh reads OIDC_ISSUER from wrangler.jsonc — the live issuer; it must name the loopback fake');
   }
@@ -20,29 +73,43 @@ export function rule9({ smoke, ci, wrangler, idpExists }) {
   if (!new RegExp(String.raw`SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER=\\?"http://127\.0\.0\.1:\d+\\?"\\n' > "\$THROWAWAY"`).test(smokeActive)) {
     failures.push('smoke: scripts/smoke.sh writes no loopback OIDC_ISSUER beside the session secret in its throwaway write');
   }
-  // Every active line that carries the secret carries the loopback issuer (the
-  // step's checksum line does too, so it costs nothing), whatever its redirect
-  // style; and at least one such line is a real write of the bindings file —
-  // `successor=$(printf … | sha256sum)` computes a checksum, it writes nothing.
-  const secretLines = ciActive.split('\n').filter((line) => line.includes('SESSION_SECRET=smoke-session-secret-0123456789abcdef'));
-  if (
-    secretLines.length === 0 ||
-    secretLines.some((line) => !/SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER=\\?"http:\/\/127\.0\.0\.1:\d+\\?"\\n/.test(line)) ||
-    !secretLines.some((line) => />\s*"[^"]*\.dev\.vars(\.next)?"/.test(line))
-  ) {
-    failures.push('smoke: a bindings file the smoke step writes names no loopback OIDC_ISSUER beside the session secret, or no active write of the bindings file remains');
+  // The lines that carry the secret each carry the loopback issuer beside every
+  // occurrence (the step's checksum line does too, so it costs nothing), and one of
+  // them is a real write — `successor=$(printf … | sha256sum)` computes a checksum,
+  // it writes nothing, and neither does a comment or an echo shaped like one.
+  const secretLines = new Set();
+  ciLines.forEach((line, i) => {
+    if (line.includes(SECRET)) secretLines.add(i);
+  });
+  const stepOf = (i) => {
+    for (let j = i; j >= 0; j--) if (/^\s*- (name|uses):/.test(ciLines[j])) return j;
+    return -1;
+  };
+  const writerSteps = new Set();
+  let issuerBesideEvery = true;
+  for (const i of secretLines) {
+    if (!issuerBesideEverySecret(ciLines[i])) issuerBesideEvery = false;
+    if (writesBindings(ciLines[i])) writerSteps.add(stepOf(i));
   }
-  // A start is a command line, not a mention: a commented-out start is no start.
-  if (!/^\s*node scripts\/smoke-idp\.mjs /m.test(ciActive)) {
-    failures.push('smoke: the smoke step does not start scripts/smoke-idp.mjs beside the preview');
+  const startLine = ciLines.findIndex((line) => /^\s*node scripts\/smoke-idp\.mjs /.test(line));
+  // A start is a command line in a step that writes, not a mention anywhere in
+  // the workflow: a fake started in another job serves no smoke. A writer in
+  // another step still carries the issuer beside every secret, or fails above.
+  if (secretLines.size === 0 || !issuerBesideEvery || writerSteps.size === 0) {
+    failures.push('smoke: a bindings file the smoke step writes names no loopback OIDC_ISSUER beside every session secret, or no active write of the bindings file remains');
+  } else if (startLine === -1 || !writerSteps.has(stepOf(startLine))) {
+    failures.push('smoke: the step that writes the bindings files does not start scripts/smoke-idp.mjs beside the preview');
   }
   // The live issuer is refused wherever it appears — a new writer, an appended line,
   // another secret — compared by host and without case, so a trailing dot or upper
-  // case cannot slip past.
-  const live = wrangler.match(/"OIDC_ISSUER":\s*"([^"]+)"/)?.[1];
+  // case cannot slip past. The key is read with JSONC's optional spacing, and a file
+  // it cannot be read from is a failure: a check that silently skips is no check.
+  const live = wrangler.match(/"OIDC_ISSUER"\s*:\s*"([^"]+)"/)?.[1] ?? '';
   let liveHost = '';
-  try { liveHost = live ? new URL(live).hostname.toLowerCase() : ''; } catch { liveHost = ''; }
-  if (liveHost && (smoke.toLowerCase().includes(liveHost) || ci.toLowerCase().includes(liveHost))) {
+  try { liveHost = new URL(live).hostname.toLowerCase(); } catch { liveHost = ''; }
+  if (!liveHost) {
+    failures.push('wrangler.jsonc: OIDC_ISSUER is absent or not a URL — rule 9 cannot compare the smoke against the live issuer');
+  } else if (smoke.toLowerCase().includes(liveHost) || ci.toLowerCase().includes(liveHost)) {
     failures.push(`smoke: the live issuer ${live} is named in scripts/smoke.sh or the smoke step; only the loopback fake may be`);
   }
   if (!idpExists) {
