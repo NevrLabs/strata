@@ -75,7 +75,7 @@ async function fixture(slug: string): Promise<{ siteId: number; projectId: numbe
 
 const LEASE = '/_strata/c/registry/sites/self/lease';
 const EVENTS = '/_strata/c/registry/sites/self/events';
-const credentialPath = (projectId: number): string => `/_strata/c/registry/sites/self/projects/${projectId}/credential`;
+const credentialPath = (projectId: number | string): string => `/_strata/c/registry/sites/self/projects/${projectId}/credential`;
 
 describe('N3 — the site\'s routes on the registry API (K7, K12, K15)', () => {
   it('n3-credential-release-k15: 401 without the site token; 404 for an unknown token and for another site\'s token on my project; 200 with it, once audited', async () => {

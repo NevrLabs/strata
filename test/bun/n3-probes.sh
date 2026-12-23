@@ -58,6 +58,8 @@ none=$(code_of "$CRED")
 unknown=$(code_of -H 'Authorization: Bearer unknown-site-token-n3-0001' "$CRED")
 cookie=$(code_of -H 'Cookie: __Host-strata=n3' "$CRED")
 foreign=$(code_of "${AUTH[@]}" "$BASE/_strata/c/registry/sites/self/projects/999999/credential")
+# The other seeded site's token on this site's project: the same one 404 (K15).
+other_site=$(code_of -H "Authorization: Bearer ${SITE_TOKEN}-other" "$CRED")
 releases_before=$(count "SELECT count(*) FROM registry_audit WHERE action = 'credential_release'")
 released=$(code_of "${AUTH[@]}" "$CRED")
 releases_after=$(count "SELECT count(*) FROM registry_audit WHERE action = 'credential_release'")
@@ -65,11 +67,11 @@ shape=no
 if grep -q '"app_id":"123456"' "$N3_BODY" && grep -q '"installation_id":"42"' "$N3_BODY" && grep -q '"private_key":"' "$N3_BODY"; then shape=yes; fi
 leak=no
 if grep -qi 'ciphertext\|v1:' "$N3_BODY"; then leak=yes; fi
-if [ "$none" = 401 ] && [ "$unknown" = 404 ] && [ "$cookie" = 401 ] && [ "$foreign" = 404 ] && [ "$released" = 200 ] &&
-  [ "$shape" = yes ] && [ "$leak" = no ] && [ -n "$releases_before" ] && [ "$releases_after" = "$((releases_before + 1))" ]; then
-  result n3-credential-release-k15 0 "none=$none unknown=$unknown cookie=$cookie foreign=$foreign released=$released shape=$shape leak=$leak credential_release=$releases_before->$releases_after"
+if [ "$none" = 401 ] && [ "$unknown" = 404 ] && [ "$cookie" = 401 ] && [ "$foreign" = 404 ] && [ "$other_site" = 404 ] &&
+  [ "$released" = 200 ] && [ "$shape" = yes ] && [ "$leak" = no ] && [ -n "$releases_before" ] && [ "$releases_after" = "$((releases_before + 1))" ]; then
+  result n3-credential-release-k15 0 "none=$none unknown=$unknown cookie=$cookie foreign=$foreign other_site=$other_site released=$released shape=$shape leak=$leak credential_release=$releases_before->$releases_after"
 else
-  result n3-credential-release-k15 1 "none=$none unknown=$unknown cookie=$cookie foreign=$foreign released=$released shape=$shape leak=$leak credential_release=${releases_before:-none}->${releases_after:-none}"
+  result n3-credential-release-k15 1 "none=$none unknown=$unknown cookie=$cookie foreign=$foreign other_site=$other_site released=$released shape=$shape leak=$leak credential_release=${releases_before:-none}->${releases_after:-none}"
 fi
 
 # --- §6.3/§4.1: the site lease -------------------------------------------------

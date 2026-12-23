@@ -16,6 +16,8 @@ export interface SourceRow {
   path_prefix: string;
   last_applied_sha: string | null;
   cursor: string | null;
+  /** §6 (R2-P4 N3): the fairness sequence; a source that ran goes to the back. */
+  last_run_seq: number;
 }
 
 export async function seedSyncSource(input: {

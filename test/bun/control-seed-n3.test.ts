@@ -41,6 +41,13 @@ it('seeds the N3 probe rows through the registry store', async () => {
     runtime: 'bun',
     operator_token_sha256: sha(siteToken),
   });
+  // A second site with its own token: the probes prove one site's token never reads another's.
+  const other = await createSite(admin, {
+    slug: 'n3-probe-other',
+    name: 'N3 probe site (other)',
+    runtime: 'bun',
+    operator_token_sha256: sha(`${siteToken}-other`),
+  });
   const project = await createProject(admin, { site_id: site.id, slug: 'pull', source_kind: 'github_pull' });
   // A throwaway credential shape; nothing authenticates with it.
   const secret = await putSecret(admin, {
@@ -51,8 +58,9 @@ it('seeds the N3 probe rows through the registry store', async () => {
   });
   await createSource(admin, { project_id: project.id, kind: 'github_pull', repo: 'acme/docs', ref: 'main', credential_id: secret.id });
 
-  console.log(`N3_SEED site_id=${site.id} project_id=${project.id} secret_id=${secret.id}`);
+  console.log(`N3_SEED site_id=${site.id} other_site_id=${other.id} project_id=${project.id} secret_id=${secret.id}`);
   expect(site.id).toBeGreaterThan(0);
+  expect(other.id).not.toBe(site.id);
   expect(project.id).toBeGreaterThan(0);
   // Closed before the control entry opens the same file.
   closeBunEnv();

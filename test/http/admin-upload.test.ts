@@ -22,7 +22,7 @@ const file = (name: string, content: string): File => new File([content], name, 
 const doc = (title: string, level?: number): string =>
   `---\ntitle: ${title}\n${level === undefined ? '' : `level: ${level}\n`}---\nbody of ${title}\n`;
 
-const upload = (
+const upload = async (
   files: File[],
   options: { project?: string; reader?: Reader; headers?: Record<string, string> } = {},
 ): Promise<Response> => {
