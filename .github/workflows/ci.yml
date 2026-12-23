@@ -676,7 +676,8 @@ jobs:
             test/registry/secrets.test.ts:14 \
             test/registry/operators.test.ts:4 \
             test/registry/cli-codes.test.ts:5 \
-            test/registry/site-token.test.ts:2; do
+            test/registry/site-token.test.ts:2 \
+            test/store/compiler-ingest.test.ts:8; do
             file="${spec%%:*}"
             minimum="${spec##*:}"
             echo "=== $file (at least $minimum cases)"
@@ -1072,7 +1073,7 @@ jobs:
 
           cat /tmp/r2-results.txt /tmp/control-probes.log > /tmp/r2-all.txt 2>/dev/null || true
           . "$RUNNER_TEMP/strict-labels.sh" || exit 1
-          labels="control-build control-boot control-probes-suite control-shutdown d6-operators-seeded-at-boot k7-no-authorization-401 k7-cookie-401 k7-cookie-beside-bearer-401 k7-cli-bearer-builds-200 k7-cli-bearer-unknown-build-404 k7-site-token-on-cli-route-401 k7-cli-bearer-on-sites-self-401 k15-site-self-200 k15-unknown-site-token-404 k7-wrong-verifier-spent-400 k7-good-code-mints-replay-400 k7-mcp-401 k7-sites-create-201-403 one-404-unknown-path k8-logout-cross-origin-403 k8-logout-internal-origin-403 k8-logout-public-origin-200 l12-redirect-refused-before-discovery l12-idp-jwt-refused l12-callback-valid-token-302 l12-expired-code-spent l12-malformed-verifier-spent l12-session-renewal k15-unknown-token-no-write public-origin-configured k7-build-read-needs-build-run"
+          labels="control-build control-boot control-probes-suite control-shutdown d6-operators-seeded-at-boot k7-no-authorization-401 k7-cookie-401 k7-cookie-beside-bearer-401 k7-cli-bearer-builds-200 k7-cli-bearer-unknown-build-404 k7-site-token-on-cli-route-401 k7-cli-bearer-on-sites-self-401 k15-site-self-200 k15-unknown-site-token-404 k7-wrong-verifier-spent-400 k7-good-code-mints-replay-400 k7-mcp-401 k7-sites-create-201-403 one-404-unknown-path k8-logout-cross-origin-403 k8-logout-internal-origin-403 k8-logout-public-origin-200 l12-redirect-refused-before-discovery l12-idp-jwt-refused l12-callback-valid-token-302 l12-expired-code-spent l12-malformed-verifier-spent l12-session-renewal k15-unknown-token-no-write public-origin-configured k7-build-read-needs-build-run c1-compile-404"
           missing=0
           strict_labels /tmp/r2-all.txt R2_RESULT $labels || missing=1
           if grep -E '^R2_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/r2-all.txt; then

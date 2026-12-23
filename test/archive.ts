@@ -107,3 +107,26 @@ export async function failAuditInserts(failing: boolean): Promise<void> {
       : `DROP TRIGGER IF EXISTS test_fail_audit`,
   ).run();
 }
+
+/**
+ * G-batch: count the `env.DB.batch` calls and statements one operation makes,
+ * so a test can prove the 50-page compile is one transaction of 200 statements.
+ */
+export async function countBatches<T>(
+  run: () => Promise<T>,
+): Promise<{ result: T; batches: number; statements: number }> {
+  const db = env.DB as { batch: (statements: unknown[]) => Promise<unknown> };
+  const original = db.batch.bind(db);
+  let batches = 0;
+  let statements = 0;
+  db.batch = async (list: unknown[]) => {
+    batches += 1;
+    statements += list.length;
+    return original(list);
+  };
+  try {
+    return { result: await run(), batches, statements };
+  } finally {
+    db.batch = original;
+  }
+}

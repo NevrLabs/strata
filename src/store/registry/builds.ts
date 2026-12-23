@@ -186,6 +186,42 @@ export async function markBuildStale(operator: Operator, id: number): Promise<vo
   await move(id, 'staged', 'stale', ', finished_at = datetime(\'now\')');
 }
 
+/**
+ * C1 (§8.2): the compile ingest relay's success — a running ingest build
+ * finalises `active` with the counts and audit ids in its receipt. There is no
+ * `ingested` state in the schema's CHECK; `active` is the terminal success.
+ */
+export async function markBuildIngested(operator: Operator, id: number, receipt: string): Promise<void> {
+  const result = await registryDb()
+    .prepare(
+      `UPDATE builds SET state = 'active', receipt_json = ?, finished_at = datetime('now')
+       WHERE id = ? AND state = 'running'`,
+    )
+    .bind(receipt, id)
+    .run();
+  if (result.meta.changes !== 1) {
+    throw new RegistryError(409, `build ${id} cannot move from running to active`);
+  }
+}
+
+/**
+ * C1 (§8.2, K18): a refused ingest — the build ends `refused` with the reason
+ * in `error_category`; the bounded column keeps a site's error text small.
+ */
+export async function markBuildRefused(operator: Operator, id: number, reason: string): Promise<void> {
+  const bounded = reason.length <= 500 ? reason : reason.slice(0, 500);
+  const result = await registryDb()
+    .prepare(
+      `UPDATE builds SET state = 'refused', error_category = ?, finished_at = datetime('now')
+       WHERE id = ? AND state IN ('queued', 'running')`,
+    )
+    .bind(bounded, id)
+    .run();
+  if (result.meta.changes !== 1) {
+    throw new RegistryError(409, `build ${id} cannot move to refused`);
+  }
+}
+
 export async function setBuildLogTail(
   operator: Operator,
   id: number,

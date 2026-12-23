@@ -408,6 +408,7 @@ const fixtures = [
   'test/fixtures/scripts/k16-key-read.ts',
   'test/fixtures/test/control/k16-env-read.ts',
   'test/fixtures/test/control/other-env.ts',
+  'test/fixtures/src/plugin/k1-admin-compile-route.ts',
 ];
 for (const fixture of fixtures) {
   const text = readFileSync(fixture, 'utf8');
