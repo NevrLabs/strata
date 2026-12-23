@@ -88,7 +88,6 @@ const issuerBesideEverySecret = (line) => {
 const writesBindings = (line) =>
   outsideStrings(line, (i, c) => {
     if (c === '>') {
-      if (line[i - 1] === '>') return false;
       let k = i;
       while (k > 0 && /[0-9]/.test(line[k - 1])) k--;
       if (k < i && (k === 0 || /[\s;&|()]/.test(line[k - 1]))) return line.slice(k, i) === '1' && REDIRECT.test(line.slice(i));
