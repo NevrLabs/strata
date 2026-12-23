@@ -44,6 +44,18 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
     expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
   });
 
+  it('fails a smoke whose throwaway write is commented out — a comment is not a write', () => {
+    const broken = smoke.replace(/^(\s*)(if ! \(set -o noclobber; printf )/m, '$1# $2');
+    expect(broken).not.toBe(smoke);
+    expect(rule9({ ...files, smoke: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('fails a step whose bindings writer is commented out', () => {
+    const broken = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
+    expect(broken).not.toBe(ci);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
   it('fails a new writer that carries the live issuer beside another secret', () => {
     const broken = `${ci}\n      printf '%s\\n' 'SESSION_SECRET=another-secret\\nOIDC_ISSUER="${live}"' > "$THROWAWAY"\n`;
     expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
