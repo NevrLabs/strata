@@ -109,6 +109,7 @@ if (process.env.STRATA_PRELOAD === '1') {
   const auth = await import('../../src/auth/index');
   const fileRoute = await import('../../src/plugin/routes/files');
   const compilerIngest = await import('../../src/store/compiler-ingest');
+  const rawExec = archiveHelpers.exec;
 
   const anon = types.anonymousReader;
 
@@ -1022,7 +1023,7 @@ if (process.env.STRATA_PRELOAD === '1') {
           const error = await rejection(compilerIngest.compileImport(fixtures.operator(), batchOf(list)));
           expect(error).toBeInstanceOf(compilerIngest.CompileError);
         }
-        await archiveHelpers.exec(
+        await rawExec(
           `CREATE TRIGGER test_fail_rev BEFORE INSERT ON revisions WHEN NEW.body_md = 'boom' BEGIN SELECT RAISE(ABORT, 'boom'); END`,
         );
         try {
@@ -1033,7 +1034,7 @@ if (process.env.STRATA_PRELOAD === '1') {
             ),
           );
         } finally {
-          await archiveHelpers.exec('DROP TRIGGER IF EXISTS test_fail_rev');
+          await rawExec('DROP TRIGGER IF EXISTS test_fail_rev');
         }
         expect(await counts()).toEqual(before);
       }));

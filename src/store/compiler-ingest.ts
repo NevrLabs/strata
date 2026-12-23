@@ -13,7 +13,6 @@
 import { env } from 'cloudflare:workers';
 
 import type { CompileBatch } from '../compiler';
-import { TOP_LEVEL } from '../levels';
 import {
   byteLength,
   canonicalPath,
