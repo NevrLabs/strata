@@ -124,7 +124,7 @@ export async function queueBuildOnce(operator: Operator, input: QueueBuildInput)
       `INSERT INTO builds (site_id, project_id, kind, trigger, state, generation, source_commit,
          compiler_commit, compiler_sha256, runner_version, runner, mode, receipt_json)
        SELECT ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE ${noneQueued}
+       WHERE 1 = 1
        RETURNING ${BUILD_COLUMNS}`,
     )
     .bind(
