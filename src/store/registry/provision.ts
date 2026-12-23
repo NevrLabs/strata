@@ -228,6 +228,21 @@ export async function discardProvisionAttemptTree(
     return { outcome: 'unknown' };
   }
 
+  // B1 (2b): claim the cleanup before the filesystem work. A registration
+  // racing this claim fails its own `state = 'provisioning'` condition; a
+  // failed discard stays `cleaning` and the next reconcile retries it.
+  const claim = await db
+    .prepare(
+      `UPDATE provision_attempts SET state = 'cleaning'
+        WHERE trace_id = ? AND state IN ('provisioning', 'cleaning')`,
+    )
+    .bind(traceId)
+    .run();
+  if (claim.meta.changes !== 1) {
+    await receipt('ok', { outcome: 'not-claimed', reason: 'attempt-not-provisioning' });
+    return { outcome: 'skipped' };
+  }
+
   try {
     await port.discard(row.data_ref);
   } catch (error) {
