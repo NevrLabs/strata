@@ -173,6 +173,7 @@ describe('the Markdown twin (F1)', () => {
         path: '/b.md',
         title: 'B',
         level: 1,
+        order: 0,
         description: '',
         body_md: 'b',
         base_revision_id: null,
