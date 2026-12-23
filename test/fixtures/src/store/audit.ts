@@ -1,4 +1,5 @@
 /** N3 (L6): the guard admits exactly one DELETE FROM audit — N3's retention statement, in src/store/audit.ts alone — by its one declaration and its one prepare (fix 1, M2). */
+declare function prepare(sql: string): unknown;
 const PURGE_AUDIT_SQL = 'DELETE FROM audit WHERE at < ?'; // expect: none
 export const prepared = prepare(PURGE_AUDIT_SQL); // expect: none
 // A second delete, anywhere, is still reported — a second identical copy of the literal included.

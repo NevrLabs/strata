@@ -115,7 +115,8 @@ describe('N3 — the audit retention step (L6)', () => {
     expect(await count('audit_purge')).toBe(purges);
     expect(await window()).toBe(0);
 
-    // A tick under a failing audit does not lose the rows either, and still releases the lease.
+    // A tick under a failing audit does not lose the rows either — and, the retention needing no
+    // lease and no host call (L6), it calls nowhere: the tick ends at the purge.
     const fake = fakeRegistry();
     await failAuditInserts(true);
     try {
@@ -124,6 +125,6 @@ describe('N3 — the audit retention step (L6)', () => {
       await failAuditInserts(false);
     }
     expect(await count('purge-old')).toBe(1);
-    expect(fake.state.released).toBe(1);
+    expect(fake.calls).toHaveLength(0);
   });
 });

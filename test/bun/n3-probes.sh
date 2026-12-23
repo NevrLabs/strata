@@ -112,7 +112,7 @@ fi
 FINISH="{\"type\":\"build_finished\",\"build_id\":$build_id,\"state\":\"active\",\"error_category\":null}"
 FOREIGN_FINISH="{\"type\":\"build_finished\",\"build_id\":999999,\"state\":\"active\",\"error_category\":null}"
 ended=$(code_of -X POST "${AUTH[@]}" "${JSON[@]}" --data "$FINISH" "$EVENTS")
-ended_state=$(grep -o '"state":"[a-z]*"' "$N3_BODY" | head -1 | cut -d: -f2)
+ended_state=$(grep -o '"state":"[a-z]*"' "$N3_BODY" | head -1 | cut -d: -f2 | tr -d '"')
 again=$(code_of -X POST "${AUTH[@]}" "${JSON[@]}" --data "$EVENT" "$EVENTS")
 again_created=$(grep -o '"created":[a-z]*' "$N3_BODY" | cut -d: -f2)
 again_id=$(grep -o '"id":[0-9]*' "$N3_BODY" | head -1 | cut -d: -f2)

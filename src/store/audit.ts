@@ -96,18 +96,24 @@ const PURGE_AUDIT_SQL = 'DELETE FROM audit WHERE at < ?';
 export async function purgeAudit(days: number): Promise<{ cutoff: string; deleted: number }> {
   if (!Number.isInteger(days) || days <= 0) throw new RangeError('purgeAudit needs a positive whole number of days');
   const cutoff = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 19).replace('T', ' ');
-  const [row] = await env.DB.batch<{ detail_json: string }>([
+  const [, row] = await env.DB.batch([
     env.DB.prepare('UPDATE maintenance SET purging = 1 WHERE id = 1'),
-    // The count is the delete's own predicate, read inside the transaction (RETURNING: the row this batch wrote, F8).
+    // The count is the delete's own predicate, read inside the transaction: nothing outside can
+    // slip between the row and the delete.
     env.DB.prepare(
       `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       VALUES (NULL, ?, 'audit_purge', NULL, NULL, NULL, NULL, json_set(?, '$.deleted', (SELECT count(*) FROM audit WHERE at < ?)))
-       RETURNING detail_json`,
+       VALUES (NULL, ?, 'audit_purge', NULL, NULL, NULL, NULL, json_set(?, '$.deleted', (SELECT count(*) FROM audit WHERE at < ?)))`,
     ).bind(retentionActor.sub, JSON.stringify({ days, cutoff }), cutoff),
     env.DB.prepare(PURGE_AUDIT_SQL).bind(cutoff),
     env.DB.prepare('UPDATE maintenance SET purging = 0 WHERE id = 1'),
   ]);
-  return { cutoff, deleted: (JSON.parse(row.results[0].detail_json) as { deleted: number }).deleted };
+  // The row's own id, as the operator import reads its revisions'; the read-back is by that id,
+  // so a concurrent run's row is never mistaken for this one's.
+  const written = await env.DB.prepare('SELECT detail_json FROM audit WHERE id = ?')
+    .bind(row.meta.last_row_id)
+    .first<{ detail_json: string }>();
+  if (!written) throw new Error('the audit_purge row is missing after the purge');
+  return { cutoff, deleted: (JSON.parse(written.detail_json) as { deleted: number }).deleted };
 }
 
 /**
