@@ -16,15 +16,6 @@ import type { Stats } from 'node:fs';
 import { resolve, sep } from 'node:path';
 
 const runningUid = (): number => (process.getuid ? process.getuid() : -1);
-
-/**
- * #66: the owners an ancestor of a private tree may have — root (0) owns the
- * system's shared parents (/tmp, /var/lib, /) and the service account owns its
- * own tree. Any other owner can rename a component after validation. The
- * sticky exception in `ensurePrivateAncestors` applies to root's directories
- * only: the owner of a sticky directory can rename its own entries.
- */
-const TRUSTED_ANCESTOR_UIDS: readonly number[] = [0, runningUid()];
 const ENOENT = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'ENOENT';
 
 export function inspectPath(path: string): Stats | null {
@@ -51,14 +42,6 @@ function ensurePrivateAncestors(path: string, label: string): void {
     }
     if (!info.isDirectory()) {
       throw new Error(`bun-env: refusing ${label} ${path}: parent ${current} is not a directory`);
-    }
-    // #66: the owner check comes before the sticky exception, so it holds for
-    // sticky parents too (a sticky directory owned by another account can be
-    // renamed by its owner).
-    if (!TRUSTED_ANCESTOR_UIDS.includes(info.uid)) {
-      throw new Error(
-        `bun-env: refusing ${label} ${path}: parent ${current} is owned by uid ${info.uid}, not the service uid (${runningUid()}) or root`,
-      );
     }
     if ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0) {
       throw new Error(
