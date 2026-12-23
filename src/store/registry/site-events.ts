@@ -140,7 +140,6 @@ export async function queueBuildOnce(operator: Operator, input: QueueBuildInput)
       input.runner ?? 'local',
       input.mode,
       input.receipt_json ?? null,
-      ...gate,
     );
   const results = await db.batch<Build>([projectTrigger, queued, insert]);
   const build = results[2].results[0];
