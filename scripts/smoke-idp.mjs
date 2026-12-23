@@ -11,8 +11,7 @@ const issuer = `http://127.0.0.1:${port}`;
 const document = JSON.stringify({
   issuer,
   authorization_endpoint: `${issuer}/authorize`,
-  // PROBE (#79, not for merge): no token_endpoint — the document is incomplete, the login
-  // route answers 503, and the smoke's login probe goes red exactly where the live-IdP outage did.
+  token_endpoint: `${issuer}/token`,
   jwks_uri: `${issuer}/jwks`,
   response_types_supported: ['code'],
   subject_types_supported: ['public'],
