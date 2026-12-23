@@ -5,6 +5,7 @@ import { GET as twin } from '../../src/plugin/routes/twin';
 import { listAudit } from '../../src/store/audit';
 import { importPages } from '../../src/store/import';
 import { anonymousReader, type Reader } from '../../src/store/types';
+import { saveRevision } from '../../src/store/write';
 import { failAuditInserts, setRestrictedMode } from '../archive';
 import { operator, readerAt, seed, TOP } from '../store/fixtures';
 import { fakeContext } from './context';
@@ -129,6 +130,54 @@ describe('the Markdown twin (F1)', () => {
     const body = await response.text();
     expect(body).toContain('A link to internal and a [link to public](/docs/public).');
     expect(body).not.toContain('/docs/internal');
+  });
+
+  it('f1-twin-body-verbatim: a rebuilt inline run keeps the stored entities and escapes (R1)', async () => {
+    await seed();
+    await importPages(operator(), [
+      {
+        path: '/entities',
+        title: 'Entities',
+        level: 1,
+        order: 10,
+        body_md: 'A &amp; B [x](/docs/internal) \\| c &lt;t&gt;\n',
+      },
+    ]);
+
+    const { response } = await twinCall('entities');
+    const body = await response.text();
+    expect(body).toContain('A &amp; B x \\| c &lt;t&gt;');
+    expect(body).not.toContain('/docs/internal');
+  });
+
+  it('f1-llms-encoding: llms.txt encodes the twin link and keeps a title on one line (R3)', async () => {
+    await seed();
+    await importPages(operator(), [
+      { path: '/a b (c)', title: 'Spaced', level: 1, order: 11, body_md: 'x' },
+      { path: '/forged', title: 'One\n- [Two](/docs/secret.md)', level: 1, order: 12, body_md: 'y' },
+    ]);
+
+    const index = await (await llmsCall()).text();
+    expect(index).toContain('- [Spaced](/docs/a%20b%20%28c%29.md)');
+    expect(index).toContain('- [One - \\[Two\\](/docs/secret.md)](/docs/forged.md)');
+    expect(index.split('\n').some((line) => line.startsWith('- [Two]'))).toBe(false);
+  });
+
+  it('f1-stored-md-path: a stored path ending in .md is refused at write and import (R4)', async () => {
+    await seed();
+    await expect(
+      importPages(operator(), [{ path: '/a.md', title: 'A', level: 1, body_md: 'body' }]),
+    ).rejects.toThrow(/ends in \.md/);
+    await expect(
+      saveRevision(operator(), {
+        path: '/b.md',
+        title: 'B',
+        level: 1,
+        description: '',
+        body_md: 'b',
+        base_revision_id: null,
+      }),
+    ).rejects.toThrow(/ends in \.md/);
   });
 
   it('f1-llms-reader-filtered: llms.txt lists only the reader\'s pages (K3)', async () => {

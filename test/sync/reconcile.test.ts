@@ -256,6 +256,17 @@ describe('git sync in (P4)', () => {
     expect(mock.counts.blob).toBe(1);
   });
 
+  it('refuses a file whose page path ends in .md (R4)', async () => {
+    const repo = 't/md-suffix';
+    const mock = githubMock(repo, [doc('docs/x.md.md', 1), doc('docs/ok.md', 1)]);
+    const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
+
+    await reconcile(id, mock);
+
+    expect((await listRepoPages(id)).map((page) => page.path)).toEqual(['/ok']);
+    expect((await auditOf(repo, 'sync_error')).map((row) => detail(row).reason)).toEqual(['non-canonical path']);
+  });
+
   it('keeps a refusal that names a hidden page out of a limited manager’s log (R-P8 M1)', async () => {
     const repo = 't/audit-hidden';
     const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
