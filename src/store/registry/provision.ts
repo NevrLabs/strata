@@ -92,12 +92,12 @@ export async function markAttemptDirectory(
   if (result.results.length === 0) throw new RegistryError(409, `provisioning attempt ${traceId} is not active`);
 }
 
-/** H1: retire a failed attempt (its id is never reused). */
+/** H1: retire a failed attempt (its id is never reused); a claimed cleanup is retired too. */
 export async function failProvisionAttempt(_operator: Operator, traceId: string): Promise<void> {
   await registryDb()
     .prepare(
       `UPDATE provision_attempts SET state = 'failed', updated_at = datetime('now')
-        WHERE trace_id = ? AND state = 'provisioning'`,
+        WHERE trace_id = ? AND state IN ('provisioning', 'cleaning')`,
     )
     .bind(traceId)
     .run();
@@ -111,15 +111,16 @@ export interface StaleProvisionAttempt {
 }
 
 /**
- * H1: attempts left `provisioning` past the stale window, for the next attempt
- * to reconcile. B1 ASSUMPTION: the 900 s window is a heuristic, not an
- * ownership proof — a provisioning run is expected to finish well inside 15
- * minutes, so a row older than that is treated as crashed. A live attempt
- * slower than 15 minutes loses its claim: the reconcile discards its tree and
- * retires the row, and its late registration is refused (the registration
- * batch requires the attempt to still be `provisioning`). Replace the window
- * with a liveness proof (a heartbeat/lease on the row) if runs can legitimately
- * take longer.
+ * H1: attempts left `provisioning` past the stale window, and `cleaning` rows
+ * whose discard failed or crashed (their `updated_at` is the stale one), for
+ * the next attempt to reconcile. B1 ASSUMPTION: the 900 s window is a
+ * heuristic, not an ownership proof — a provisioning run is expected to finish
+ * well inside 15 minutes, so a row older than that is treated as crashed. A
+ * live attempt slower than 15 minutes loses its claim: the reconcile claims the
+ * cleanup (`provisioning` -> `cleaning`), discards its tree and retires the
+ * row, and its late registration is refused (the registration batch requires
+ * the attempt to still be `provisioning`). Replace the window with a liveness
+ * proof (a heartbeat/lease on the row) if runs can legitimately take longer.
  */
 export async function listStaleProvisionAttempts(
   _operator: Operator,
@@ -129,7 +130,7 @@ export async function listStaleProvisionAttempts(
   const { results } = await registryDb()
     .prepare(
       `SELECT id AS site_id, trace_id, created_dir, data_ref FROM provision_attempts
-        WHERE state = 'provisioning' AND updated_at <= datetime('now', ?)
+        WHERE state IN ('provisioning', 'cleaning') AND updated_at <= datetime('now', ?)
         ORDER BY id`,
     )
     .bind(modifier)
@@ -138,7 +139,7 @@ export async function listStaleProvisionAttempts(
 }
 
 export interface ProvisionCleanupResult {
-  outcome: 'discarded' | 'registered' | 'nothing' | 'unknown' | 'failed';
+  outcome: 'discarded' | 'registered' | 'nothing' | 'unknown' | 'failed' | 'skipped';
   category?: string;
 }
 
@@ -160,9 +161,14 @@ export interface DiscardAttemptOptions {
  * a `sites` row (registration and completion are one batch, so a `sites` row is
  * a live registered site; a row left `provisioning` beside it is repaired to
  * `complete`); discards only the recorded `data_ref`; receipts every outcome;
- * retires the row (`failed`) only after the discard succeeded. A failed discard
- * leaves the row for the next call; an attempt with no recorded directory is
- * left alone and named in the receipt for the operator.
+ * retires the row (`failed`) only after the discard succeeded.
+ *
+ * B1 (2b): the cleanup is claimed atomically (`provisioning` -> `cleaning`)
+ * before any filesystem work. Registration's condition requires `provisioning`,
+ * so a late registration racing this claim fails its own condition; a failed
+ * discard leaves the row `cleaning` (never back to `provisioning`) for the next
+ * reconcile to retry. An attempt with no recorded directory is left alone and
+ * named in the receipt for the operator.
  */
 export async function discardProvisionAttemptTree(
   operator: Operator,
@@ -220,6 +226,21 @@ export async function discardProvisionAttemptTree(
     }
     await receipt('failed', { outcome: 'unknown', reason: 'no-recorded-directory' });
     return { outcome: 'unknown' };
+  }
+
+  // B1 (2b): claim the cleanup before the filesystem work. A registration
+  // racing this claim fails its own `state = 'provisioning'` condition; a
+  // failed discard stays `cleaning` and the next reconcile retries it.
+  const claim = await db
+    .prepare(
+      `UPDATE provision_attempts SET state = 'cleaning'
+        WHERE trace_id = ? AND state IN ('provisioning', 'cleaning')`,
+    )
+    .bind(traceId)
+    .run();
+  if (claim.meta.changes !== 1) {
+    await receipt('ok', { outcome: 'not-claimed', reason: 'attempt-not-provisioning' });
+    return { outcome: 'skipped' };
   }
 
   try {
