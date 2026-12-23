@@ -1097,6 +1097,8 @@ jobs:
       - name: The site's calls on the control entry; the tick timer (N3)
         if: ${{ !cancelled() }}
         run: |
+          # No `-e`: a red probe must print its own line and the verdict below decide (as R2's step does).
+          set +e
           set -uo pipefail
           . /tmp/nonode.env; no_node
           echo "node after strip: no-node"

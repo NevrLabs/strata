@@ -336,11 +336,11 @@ const STRING_LITERAL = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g;
 /**
  * F17/G5: K12 matches over comment-blanked whole text and returns the line the match starts on.
  *
- * N3 (§4.3 759-761, L6): the one `DELETE FROM audit` the codebase carries is N3's retention
- * statement, and the guard admits it by file and by its exact text inside one string literal
- * (`src/store/audit.ts`, `PURGE_AUDIT_SQL`). Spelled from parts here so this file's own text
- * does not trip rule 2. A second delete anywhere, or a wider statement in that file, is still
- * reported — `test/fixtures/src/store/audit.ts` is the proof.
+ * N3 (§4.3 759-761, L6): the one delete of the site's `audit` table the codebase carries is N3's
+ * retention statement, and the guard admits it by file and by its exact text inside one string
+ * literal (`src/store/audit.ts`, `PURGE_AUDIT_SQL`). Spelled from parts here so this file's own
+ * text does not trip rule 2. A second delete anywhere, or a wider statement in that file, is
+ * still reported — `test/fixtures/src/store/audit.ts` is the proof.
  */
 const AUDIT_PURGE_FILE = 'src/store/audit.ts';
 const AUDIT_PURGE_SQL = ['DELETE', 'FROM', 'audit', 'WHERE at < ?'].join(' ');
