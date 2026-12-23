@@ -424,8 +424,7 @@ export async function provisionBunSite(
     await failProvisionAttempt(operator, traceId).catch(() => undefined);
     // H1: discard only the tree this attempt created; a failed discard is a
     // failed step with its own receipt, never a silent leak.
-    // MUTATION (H1): the ownership check removed — discard unconditionally.
-    if (createdDir || siteId > 0) {
+    if (createdDir) {
       try {
         await port.discard(root, siteId);
       } catch (cleanupError) {
