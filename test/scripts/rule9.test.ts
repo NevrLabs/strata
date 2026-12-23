@@ -193,20 +193,23 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
     expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
   });
 
-  it('accepts a one-line step that starts the fake IdP and writes the bindings', () => {
+  it('accepts a one-line step that starts the fake IdP, writes the bindings and runs the smoke', () => {
     const start = ci.match(/^\s*node scripts\/smoke-idp\.mjs .*$/m)?.[0] ?? '';
+    const smokeRun = ci.match(/^\s*.*bash scripts\/smoke\.sh .*$/m)?.[0] ?? '';
     expect(start).not.toBe('');
+    expect(smokeRun).not.toBe('');
     const payload = `SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER="http://127.0.0.1:4603"\\n`;
-    const oneLine = `      - run: node scripts/smoke-idp.mjs 4603 > "$smoke_tmp/idp.log" 2>&1 & printf '%s\\\\n' '${payload}' > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"`;
-    const moved = ci.replace(`${start}\n`, `${oneLine}\n`);
+    const oneLine = `      - run: node scripts/smoke-idp.mjs 4603 > "$smoke_tmp/idp.log" 2>&1 & printf '%s\\n' '${payload}' > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next" & bash scripts/smoke.sh >> "$PROOF/one.log" 2>&1`;
+    const moved = ci.replace(`${start}\n`, '').replace(smokeRun, () => oneLine);
     expect(moved).not.toBe(ci);
     expect(rule9({ ...files, ci: moved })).toEqual([]);
   });
 
-  it('fails when the one-line `- run:` step that starts the fake IdP is a separate step from the writers', () => {
+  it('fails when the start and a bindings writer both sit in another step than the one that runs the smoke', () => {
     const start = ci.match(/^\s*node scripts\/smoke-idp\.mjs .*$/m)?.[0] ?? '';
-    const oneLine = `      - run: node scripts/smoke-idp.mjs 4603 > "$smoke_tmp/idp.log" 2>&1 &`;
-    const moved = ci.replace(`${start}\n`, '').replace(/^(\s*)- name: Smoke test the built Worker/m, `${oneLine}\n$1- name: Smoke test the built Worker`);
+    const writer = ci.match(/^\s*printf '# a rebuild emitted new bindings[^\n]*$/m)?.[0] ?? '';
+    expect(writer).not.toBe('');
+    const moved = ci.replace(`${start}\n`, '').replace(`${writer}\n`, '').replace(/^(\s*)- name: Smoke test the built Worker/m, () => `${start}\n${writer}\n      - name: Smoke test the built Worker`);
     expect(moved).not.toBe(ci);
     expect(rule9({ ...files, ci: moved }).length).toBeGreaterThan(0);
   });
