@@ -64,7 +64,6 @@ const writesBindings = (line) => outsideStrings(line, (i, c) => c === '>' && RED
 export function rule9({ smoke, ci, wrangler, idpExists }) {
   const failures = [];
   const ciLines = ci.split('\n').map(uncomment);
-  const ciActive = ciLines.join('\n');
   const smokeActive = smoke.split('\n').map(uncomment).join('\n');
   if (/OIDC_ISSUER[^\n]*wrangler\.jsonc|wrangler\.jsonc[^\n]*OIDC_ISSUER/.test(smokeActive)) {
     failures.push('smoke: scripts/smoke.sh reads OIDC_ISSUER from wrangler.jsonc — the live issuer; it must name the loopback fake');
