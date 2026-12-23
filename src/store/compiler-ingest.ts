@@ -234,7 +234,7 @@ export async function compileImport(reader: Reader, batch: unknown): Promise<Com
       env.DB.prepare(
         `INSERT INTO revisions (project_id, page_id, base_revision_id, body_md, title, level, description, author_sub, author_name)
          SELECT p.project_id, p.id, p.head_revision_id, ?, ?, ?, ?, ?, ?
-         FROM pages p WHERE p.project_id = ? AND p.path = ?
+         FROM pages p WHERE p.project_id = ? AND p.path = ? AND p.source = 'compiler'
          RETURNING id`,
       ).bind(
         target.body_md,
