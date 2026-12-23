@@ -12,12 +12,11 @@ import {
   compileImport,
   MAX_COMPILE_BATCH_BYTES,
 } from '../../store/compiler-ingest';
-import { operatorReader } from '../../store/import';
+import { operatorAuthorised, operatorReader } from '../../store/import';
 import { jsonResponse } from '../http';
 
 export const POST: APIRoute = async ({ request, rewrite }) => {
-  // PROBE 2: the operator token check is removed on purpose (K15 red).
-  void rewrite;
+  if (!(await operatorAuthorised(request))) return rewrite('/404');
 
   const declared = Number(request.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > MAX_COMPILE_BATCH_BYTES) {

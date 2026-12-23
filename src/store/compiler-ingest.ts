@@ -160,8 +160,6 @@ export async function compileImport(reader: Reader, batch: unknown): Promise<Com
 
   const actor = reader.sub ?? 'operator';
   const statements: D1PreparedStatement[] = [];
-  // PROBE 2: the audit rows are written outside the transaction on purpose (K12 red).
-  const auditStatements: D1PreparedStatement[] = [];
   for (const target of targets) {
     const detail = JSON.stringify({
       path: target.path,
@@ -169,17 +167,6 @@ export async function compileImport(reader: Reader, batch: unknown): Promise<Com
       source_commit: sourceCommit,
       compiler_sha256: compilerSha,
     });
-    auditStatements.push(
-      env.DB.prepare(
-        `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-         SELECT p.project_id, ?, 'compile_import', p.id,
-                (SELECT max(id) FROM revisions x WHERE x.page_id = p.id AND x.project_id = p.project_id),
-                r.level, ?, ?
-         FROM pages p
-         LEFT JOIN revisions r ON r.id = p.published_revision_id AND r.project_id = p.project_id
-         WHERE p.project_id = ? AND p.path = ?`,
-      ).bind(actor, target.level, detail, target.projectId, target.path),
-    );
     statements.push(
       env.DB.prepare(
         `INSERT INTO pages (project_id, path, title, "order", status, source) VALUES (?, ?, '', ?, 'draft', 'web')
@@ -199,6 +186,18 @@ export async function compileImport(reader: Reader, batch: unknown): Promise<Com
         target.projectId,
         target.path,
       ),
+      // K12, inside the same transaction. D1 does not carry `last_insert_rowid()`
+      // across batch statements, so the new revision is this page's newest one;
+      // the published level is read before the update below moves it.
+      env.DB.prepare(
+        `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+         SELECT p.project_id, ?, 'compile_import', p.id,
+                (SELECT max(id) FROM revisions x WHERE x.page_id = p.id AND x.project_id = p.project_id),
+                r.level, ?, ?
+         FROM pages p
+         LEFT JOIN revisions r ON r.id = p.published_revision_id AND r.project_id = p.project_id
+         WHERE p.project_id = ? AND p.path = ?`,
+      ).bind(actor, target.level, detail, target.projectId, target.path),
       // A D1 batch is one transaction, so this page's newest revision is the one inserted above.
       env.DB.prepare(
         target.draft
@@ -215,11 +214,7 @@ export async function compileImport(reader: Reader, batch: unknown): Promise<Com
     );
   }
 
-  await env.DB.batch(statements);
-  const auditIds: number[] = [];
-  for (const statement of auditStatements) {
-    const result = await statement.run();
-    auditIds.push(result.meta.last_row_id);
-  }
+  const results = await env.DB.batch(statements);
+  const auditIds = targets.map((_, index) => results[index * 4 + 2].meta.last_row_id);
   return { pages: targets.length, revisions: targets.length, auditIds };
 }
