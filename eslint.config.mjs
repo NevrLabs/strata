@@ -36,6 +36,8 @@ const STORE_FILES = [
   'test/sync/db.ts',
   'test/store/migration-0011.test.ts',
   'test/registry/helpers.ts',
+  // R2 (D10): the control tests' one reader of the REGISTRY binding.
+  'test/control/env.ts',
 ];
 
 export default [
@@ -154,7 +156,7 @@ export default [
     // its fixture mirror. Load-bearing last: the fixture block above restricts
     // syntax, this keeps only the dynamic-import refusals (G2c) for the
     // allowlisted paths — `env.REGISTRY` and D1 syntax are the store's alone.
-    files: [...REGISTRY_ALLOWED, ...FIXTURE_REGISTRY_ALLOWED, 'test/setup.ts'],
+    files: [...REGISTRY_ALLOWED, ...FIXTURE_REGISTRY_ALLOWED, 'test/setup.ts', 'test/control/env.ts'],
     rules: { 'no-restricted-syntax': ['error', ...REGISTRY_DYNAMIC_IMPORT_SYNTAX] },
   },
 ];

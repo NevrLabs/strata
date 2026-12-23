@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { openBunDb, type BunPreparedStatement } from '../../src/store/bun-db';
 import { closeBunEnv, defaultMigrations, env, initBunEnv } from '../../src/store/bun-env';
 import { openBunRegistry } from '../../src/store/registry/bun-registry';
+import * as registryModule from '../../src/store/registry/bun-registry';
 import { loadWitness } from '../../src/bun/witness';
 
 const temp = (): string => mkdtempSync(join(tmpdir(), 'strata-b2-env-'));
@@ -205,7 +206,7 @@ describe('Bun env activation boundaries (#66)', () => {
       expect(typeof prepare).toBe('function');
       expect(typeof batch).toBe('function');
       const row = await prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
-      expect(row?.n).toBe(2);
+      expect(row?.n).toBe(3);
       const table = await prepare(
         `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'registry_audit'`,
       ).first<{ name: string }>();
@@ -248,6 +249,36 @@ describe('Bun env activation boundaries (#66)', () => {
       expect(message).toContain('group/other permissions');
     } finally {
       rmSync(readable, { recursive: true, force: true });
+    }
+  });
+
+  it('R2 (G7): closeOpenRegistries closes the opened registry handle explicitly', async () => {
+    const closeOpenRegistries = (registryModule as unknown as { closeOpenRegistries?: () => void })
+      .closeOpenRegistries;
+    expect(typeof closeOpenRegistries).toBe('function');
+    const dir = temp();
+    try {
+      const registry = openBunRegistry(dir);
+      const { prepare } = registry;
+      const row = await prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
+      expect(row?.n).toBe(3);
+      closeOpenRegistries!();
+      // The raw handle is closed: a statement on the old facade now fails.
+      let closed = false;
+      try {
+        await prepare('SELECT 1 AS n').first();
+      } catch {
+        closed = true;
+      }
+      expect(closed).toBe(true);
+      // And the file can be opened again with its migrated state intact.
+      const reopened = openBunRegistry(dir);
+      const { prepare: prepareAgain } = reopened;
+      const again = await prepareAgain('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
+      expect(again?.n).toBe(3);
+      closeOpenRegistries!();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

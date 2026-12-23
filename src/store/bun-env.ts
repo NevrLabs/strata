@@ -81,6 +81,10 @@ export interface BunEnv {
   REGISTRY?: BunD1Database;
   /** R1 (L4): the registry's sealing key, 32 bytes base64. */
   STRATA_REGISTRY_KEY?: string;
+  /** R2 (D3): `kid:key,kid:key` — read only by `src/auth/cli-bearer.ts`. */
+  STRATA_BEARER_KEYS?: string;
+  /** R2 (D6): the seeded operator subs, comma-separated. */
+  STRATA_OPERATORS?: string;
   OIDC_ISSUER?: string;
   OIDC_CLIENT_ID?: string;
   OIDC_CLIENT_SECRET?: string;
@@ -105,7 +109,28 @@ function readSecret(name: 'APP_ID' | 'APP_PRIVATE_KEY' | 'INSTALLATION_ID'): str
   return undefined;
 }
 
-let current: BunEnv | null = null;
+/**
+ * R2 (D2): the control plane's Bun bindings — `DB` and `REGISTRY` are the one
+ * registry database, opened by the control entry through `openBunRegistry`.
+ * The control plane holds no site database and no files store.
+ */
+export interface ControlBunEnv {
+  DB: BunD1Database;
+  REGISTRY: BunD1Database;
+  OIDC_ISSUER?: string;
+  OIDC_CLIENT_ID?: string;
+  OIDC_CLIENT_SECRET?: string;
+  OIDC_PROJECT_ID?: string;
+  OIDC_AGENT_CLIENT_IDS?: string;
+  OIDC_AGENT_AUDIENCE?: string;
+  SESSION_SECRET?: string;
+  STRATA_REGISTRY_KEY?: string;
+  STRATA_BEARER_KEYS?: string;
+  STRATA_OPERATORS?: string;
+  STRATA_PUBLIC_ORIGIN?: string;
+}
+
+let current: BunEnv | ControlBunEnv | null = null;
 let currentDb: BunDb | null = null;
 
 const ENOENT = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'ENOENT';
@@ -174,6 +199,32 @@ export function closeBunEnv(): void {
   currentDb?.close();
   currentDb = null;
   current = null;
+}
+
+/**
+ * R2 (D2): the control plane's Bun bindings. The caller opens `registry.db`
+ * through `openBunRegistry` (R1's opener, the control entry its only
+ * production caller) and hands the facade here so `src/store/registry/` reads
+ * the same database as `REGISTRY` and as `DB` (src/auth/sessions.ts).
+ */
+export function initBunControlEnv(registry: BunD1Database): ControlBunEnv {
+  if (current) closeBunEnv();
+  current = {
+    DB: registry,
+    REGISTRY: registry,
+    OIDC_ISSUER: read('OIDC_ISSUER'),
+    OIDC_CLIENT_ID: read('OIDC_CLIENT_ID'),
+    OIDC_CLIENT_SECRET: read('OIDC_CLIENT_SECRET'),
+    OIDC_PROJECT_ID: read('OIDC_PROJECT_ID'),
+    OIDC_AGENT_CLIENT_IDS: read('OIDC_AGENT_CLIENT_IDS'),
+    OIDC_AGENT_AUDIENCE: read('OIDC_AGENT_AUDIENCE'),
+    SESSION_SECRET: read('SESSION_SECRET'),
+    STRATA_REGISTRY_KEY: read('STRATA_REGISTRY_KEY'),
+    STRATA_BEARER_KEYS: read('STRATA_BEARER_KEYS'),
+    STRATA_OPERATORS: read('STRATA_OPERATORS'),
+    STRATA_PUBLIC_ORIGIN: read('STRATA_PUBLIC_ORIGIN'),
+  };
+  return current;
 }
 
 /**

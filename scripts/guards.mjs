@@ -213,6 +213,92 @@ function registryImportFindings(file, text) {
   return [...lines].sort((left, right) => left - right);
 }
 
+/* 9. R2 (D9, K16's half): the registry's sealing key is read only by
+ * `src/store/registry/secrets.ts` and the bearer keys only by
+ * `src/auth/cli-bearer.ts`; declarations and binding lists are excluded by
+ * path. A file under `src/control/**` imports only the registry store (and
+ * `src/store/sessions.ts`) from `src/store/` — the control plane holds the
+ * registry database and nothing of a site's. */
+const KEY_DECLARATIONS =
+  /^(?:src\/env\.d\.ts|src\/store\/bun-env\.ts|vitest\.config\.ts|test\/setup\.ts|test\/fixtures\/|\.github\/workflows\/)/;
+const KEY_OWNERS = {
+  STRATA_REGISTRY_KEY: 'src/store/registry/secrets.ts',
+  STRATA_BEARER_KEYS: 'src/auth/cli-bearer.ts',
+};
+/** The line numbers of `name` in comment-blanked `text`, unless `file` owns it or declares it. */
+function keyReadings(file, text, name) {
+  // scripts/guards.mjs is the owner table itself: the two names are declarations there.
+  if (file === 'scripts/guards.mjs' || KEY_DECLARATIONS.test(file) || file === KEY_OWNERS[name]) return [];
+  const scanned = blankJsComments(text);
+  const lineOf = (offset) => text.slice(0, offset).split('\n').length;
+  const lines = new Set();
+  for (const match of scanned.matchAll(new RegExp(`\\b${name}\\b`, 'g'))) lines.add(lineOf(match.index));
+  return [...lines].sort((left, right) => left - right);
+}
+/**
+ * R2 fix round 1 (D9, G6): in `test/**` only a read of the key from the
+ * environment is reported (fixture setup that sets a literal key or names the
+ * binding is not), and the two fixture-setup files are exempt by exact path.
+ * Fix round 2 (H2): dot or optional-chain access with optional whitespace
+ * (`env . KEY`, `env?.KEY`, `controlEnv().KEY`, an alias), bracket access with
+ * a quoted key (`env['KEY']`) and destructuring (`{ KEY } = env`,
+ * `{ KEY: alias } = process.env`, `{ KEY }: Env = env` — a type annotation
+ * between the pattern and the `=` is allowed) are reads on any expression; a
+ * literal key in an object (`{ KEY: 'x' }`) or a string (`'KEY'`) stays
+ * fixture setup. An alias of the key's value through a computed string is out
+ * of a regex scan's reach.
+ */
+const TEST_KEY_NAME = '(?:STRATA_REGISTRY_KEY|STRATA_BEARER_KEYS)';
+const TEST_KEY_READ = new RegExp(
+  [
+    `(?:\\?\\.|\\.)\\s*${TEST_KEY_NAME}\\b`,
+    `\\[\\s*['"\`]${TEST_KEY_NAME}['"\`]\\s*\\]`,
+    `(?:\\b(?:const|let|var)\\s+|[=(,;]\\s*)\\s*\\{[^{}]*\\b${TEST_KEY_NAME}\\b[^{}]*\\}\\s*(?::\\s*[^=;]+?)?\\s*\\)?\\s*=`,
+  ].join('|'),
+  'g',
+);
+const TEST_KEY_EXCEPTIONS = new Set(['test/control/env.ts', 'test/setup.ts']);
+function testKeyReadings(file, text) {
+  if (TEST_KEY_EXCEPTIONS.has(file)) return [];
+  const scanned = blankJsComments(text);
+  const lineOf = (offset) => text.slice(0, offset).split('\n').length;
+  const lines = new Set();
+  for (const match of scanned.matchAll(TEST_KEY_READ)) lines.add(lineOf(match.index));
+  return [...lines].sort((left, right) => left - right);
+}
+/** The K16 findings for one path: test/** reads the environment; the other roots report the names. */
+function keyViolationLines(file, text) {
+  if (file.startsWith('test/')) return testKeyReadings(file, text);
+  return [
+    ...new Set([
+      ...keyReadings(file, text, 'STRATA_REGISTRY_KEY'),
+      ...keyReadings(file, text, 'STRATA_BEARER_KEYS'),
+    ]),
+  ].sort((left, right) => left - right);
+}
+/** A `src/store/` import that is neither the registry store nor `sessions`. */
+const CONTROL_STORE_IMPORT = /^src\/store\/(?!registry\/)(?!sessions(\.|\/|$))/;
+function controlImportFindings(file, text) {
+  if (!file.startsWith('src/control/')) return [];
+  if (!file.endsWith('.astro') && !SCRIPT_EXT.test(file)) return [];
+  const lineOf = (offset) => text.slice(0, offset).split('\n').length;
+  const lines = new Set();
+  for (const { code, offset } of scriptsOf(file, text)) {
+    for (const imported of ts.preProcessFile(code, true, true).importedFiles) {
+      if (CONTROL_STORE_IMPORT.test(resolveSpecifier(file, imported.fileName))) {
+        lines.add(lineOf(offset + imported.pos));
+      }
+    }
+  }
+  const scanned = file.endsWith('.astro') ? astroCode(text) : blankJsComments(text);
+  for (const match of scanned.matchAll(DYNAMIC_IMPORT)) {
+    if (CONTROL_STORE_IMPORT.test(resolveSpecifier(file, match[2]))) {
+      lines.add(lineOf(match.index + match[0].indexOf(match[1])));
+    }
+  }
+  return [...lines].sort((left, right) => left - right);
+}
+
 for (const file of sources.filter((path) => path.endsWith('.astro'))) {
   const text = readFileSync(file, 'utf8');
   text.split('\n').forEach((line, index) => {
@@ -315,6 +401,13 @@ const fixtures = [
   'test/fixtures/src/plugin/k1-registry-nested-destructure.astro',
   'test/fixtures/src/plugin/k1-registry-astro-expression.astro',
   'test/fixtures/src/store/registry/k1-registry-dynamic-in-store.ts',
+  'test/fixtures/src/control/k16-registry-key.ts',
+  'test/fixtures/src/control/k16-bearer-keys.ts',
+  'test/fixtures/src/control/k1-store-import.ts',
+  'test/fixtures/src/control/k1-registry-import.ts',
+  'test/fixtures/scripts/k16-key-read.ts',
+  'test/fixtures/test/control/k16-env-read.ts',
+  'test/fixtures/test/control/other-env.ts',
 ];
 for (const fixture of fixtures) {
   const text = readFileSync(fixture, 'utf8');
@@ -337,6 +430,8 @@ for (const fixture of fixtures) {
   const registryLines = new Set(registryFindings(source, text));
   const registryImportLines = new Set(registryImportFindings(source, text));
   const k12Lines = new Set(auditFindings(text, fixture.endsWith('.astro')));
+  const k16Lines = new Set(keyViolationLines(source, text));
+  const controlImportLines = new Set(controlImportFindings(source, text));
   text.split('\n').forEach((line, index) => {
     const tag = line.match(/(?:\/\/|<!--)\s*expect:\s*(.+?)(?:\s*-->\s*)?$/)?.[1]?.trim();
     if (!tag) return;
@@ -352,7 +447,9 @@ for (const fixture of fixtures) {
         guardLines.has(lineNo) ||
         registryLines.has(lineNo) ||
         registryImportLines.has(lineNo) ||
-        k12Lines.has(lineNo)
+        k12Lines.has(lineNo) ||
+        k16Lines.has(lineNo) ||
+        controlImportLines.has(lineNo)
       ) {
         fail(`K1/K12: ${fixture}:${lineNo} is reported where the fixture requires none: ${line.trim()}`);
       }
@@ -363,11 +460,16 @@ for (const fixture of fixtures) {
         if (!k12Lines.has(lineNo)) {
           fail(`K12: ${fixture}:${lineNo} is no longer reported as K12: ${line.trim()}`);
         }
+      } else if (want === 'K16') {
+        if (!k16Lines.has(lineNo)) {
+          fail(`K16: ${fixture}:${lineNo} is no longer reported as K16: ${line.trim()}`);
+        }
       } else if (want === 'K1') {
         const guardHit =
           guardLines.has(lineNo) ||
           registryLines.has(lineNo) ||
           registryImportLines.has(lineNo) ||
+          controlImportLines.has(lineNo) ||
           (!EXCEPT.test(source) && K1.test(line));
         if (!guardHit) fail(`K1: ${fixture}:${lineNo} is no longer reported by the guard's rule 4: ${line.trim()}`);
       } else {
@@ -402,6 +504,60 @@ for (const file of sources.filter((path) => path.startsWith('src/') && !path.end
   });
   for (const line of registryFindings(file, text)) {
     fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
+  }
+}
+
+/* 4b. R2 (D9, K16's half; G6): the two runtime keys are read only by their
+ * owners, and the control plane imports only the registry store. The scan is
+ * the executable roots: src/**, scripts/**, the root configs and test/** (not
+ * the fixtures), where test/** reports an environment read only. */
+const KEY_ROOTS = [
+  ...walk('src'),
+  ...walk('scripts'),
+  ...walk('cli'),
+  ...walk('test').filter((path) => !path.startsWith('test/fixtures/')),
+  'astro.config.mjs',
+  'vitest.config.ts',
+];
+for (const file of new Set(KEY_ROOTS)) {
+  if (!SCRIPT_EXT.test(file) && !file.endsWith('.astro')) continue;
+  const text = readFileSync(file, 'utf8');
+  for (const line of keyViolationLines(file, text)) {
+    fail(`K16: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
+  }
+  for (const line of controlImportFindings(file, text)) {
+    fail(`K1: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
+  }
+}
+/* 4c. R2 fix round 1 (G6): the K16 scan's scope and readings, proved on paths
+ * this checkout does not carry as real files: scripts/ and root configs report
+ * the key names, test/** reports an environment read only (never a literal
+ * key name), and the two fixture-setup exceptions are exact paths. */
+for (const [file, code, expected] of [
+  ['scripts/helper.ts', 'export const k = env.STRATA_BEARER_KEYS;', 1],
+  ['astro.config.mjs', 'export const k = env.STRATA_BEARER_KEYS;', 1],
+  ['test/control/other.test.ts', 'export const k = env.STRATA_BEARER_KEYS;', 1],
+  ['test/control/other.test.ts', 'const k = process.env.STRATA_REGISTRY_KEY;', 1],
+  ['test/control/other.test.ts', "const k = env['STRATA_BEARER_KEYS'];", 1],
+  ['test/control/other.test.ts', "const k = process.env['STRATA_REGISTRY_KEY'];", 1],
+  ['test/control/other.test.ts', 'const k = env?.STRATA_BEARER_KEYS;', 1],
+  ['test/control/other.test.ts', 'const k = env . STRATA_BEARER_KEYS;', 1],
+  ['test/control/other.test.ts', 'const { STRATA_BEARER_KEYS } = env;', 1],
+  ['test/control/other.test.ts', 'const { STRATA_REGISTRY_KEY: r } = process.env;', 1],
+  ['test/control/other.test.ts', 'const k = controlEnv().STRATA_BEARER_KEYS;', 1],
+  ['test/control/other.test.ts', 'const { STRATA_BEARER_KEYS }: Env = env;', 1],
+  ['test/control/other.test.ts', 'const runtime: { STRATA_BEARER_KEYS: string } = cfg;', 0],
+  ['test/control/other.test.ts', "const literal = { STRATA_BEARER_KEYS: 'x' };", 0],
+  ['test/control/other.test.ts', "const c = { STRATA_BEARER_KEYS: 'x' };", 0],
+  ['test/control/other.test.ts', "const s = 'STRATA_BEARER_KEYS';", 0],
+  ['test/control/other.test.ts', 'const k = other.OPERATOR_TOKEN;', 0],
+  ['test/control/env.ts', 'const k = env.STRATA_BEARER_KEYS;', 0],
+  ['test/setup.ts', 'const k = env.STRATA_BEARER_KEYS;', 0],
+  ['test/control/other-env.ts', 'const k = env.STRATA_BEARER_KEYS;', 1],
+]) {
+  const found = keyViolationLines(file, code).length;
+  if (found !== expected) {
+    fail(`K16: ${file} expected ${expected} finding(s), got ${found}: ${code}`);
   }
 }
 
