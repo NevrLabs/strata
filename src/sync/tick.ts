@@ -86,9 +86,11 @@ export async function tick(options: TickOptions = {}): Promise<TickReport> {
   if (!registry) return report;
 
   // PROBE 2 (not for merge): a held lease is not honoured — the tick runs on regardless.
-  const lease =
-    (await takeTickLease(registry, tickHolder(options.runtime ?? 'site'), TICK_LEASE_SECONDS, fetchImpl)) ??
-    ({ holder: 'probe', epoch: 0, expiresAt: 0 } satisfies TickLease);
+  const lease = (await takeTickLease(registry, tickHolder(options.runtime ?? 'site'), TICK_LEASE_SECONDS, fetchImpl)) ?? {
+    holder: 'probe',
+    epoch: 0,
+    expiresAt: 0,
+  };
   if (lease === null) {
     report.lease = 'held';
     return report;
