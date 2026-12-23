@@ -20,14 +20,12 @@ const document = JSON.stringify({
   token_endpoint_auth_methods_supported: ['none'],
   code_challenge_methods_supported: ['S256'],
 });
-let hits = 0;
 createServer((req, res) => {
   if (req.url === '/__stats') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ hits }));
+    res.end(JSON.stringify({ ok: true }));
     return;
   }
-  hits += 1;
   if (req.url === '/.well-known/openid-configuration') {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     res.end(document);

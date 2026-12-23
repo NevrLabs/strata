@@ -2,6 +2,8 @@
 # Boots the built Worker (astro preview runs workerd, the local D1 and R2) and
 # exercises the controls that only exist on the wire: K1's single producer of
 # pages, K2 byte-identity, K3 link and search filtering, K5 no-store, K10
+# The login probes need the smoke's fake IdP on 127.0.0.1:4603 (CI starts it; by
+#        hand: `node scripts/smoke-idp.mjs 4603 &` first).
 # attachment headers, K13, K15, and the §8 CSP hashes.
 set -uo pipefail
 
@@ -108,8 +110,8 @@ seed_db || exit 1
 # node_modules, src and .cloudflare (Astro resolves a --config path against the
 # root, so the config is linked, not named). The throwaway bindings are created
 # fresh beside the copy's server config, where nothing may exist yet: a
-# constant, not a credential, the session secret only (the issuer and the client
-# id come from wrangler.jsonc), it only lets authConfig() sign in the session
+# constant, not a credential: the session secret and the loopback issuer (the
+# client id comes from wrangler.jsonc); it only lets authConfig() sign in the session
 # created for the fail-closed read-audit probe below.
 if [ ! -d "$PROJECT/dist" ] || [ -L "$PROJECT/dist" ]; then
   echo "the build output is missing, or a link: $PROJECT/dist" >&2
@@ -586,20 +588,15 @@ else
 fi
 
 # --- P2 wiring: sign-in routes exist and reach the issuer (never 404) ----------
-# The preview reads wrangler.jsonc's vars and `.dev.vars`; with SESSION_SECRET
-# set, authConfig() is non-null and the login route starts PKCE discovery. The
-# issuer is the smoke's own loopback fake (scripts/smoke-idp.mjs, started by the
-# step beside the preview — #79): the live IdP is never contacted. wrangler dev
-# reloads the Worker when the bindings file changes under the smoke (the step's
-# mid-run proofs) and answers 503 while it does, so the probe waits for the
-# reload — bounded — before it judges the route (#75).
+# The preview reads the private site's bindings copy (written below from the
+# throwaway file): with SESSION_SECRET set, authConfig() is non-null and the login
+# route starts PKCE discovery. The issuer is the smoke's own loopback fake
+# (scripts/smoke-idp.mjs, started by the step beside the preview — #79): the live IdP
+# is never contacted, so discovery cannot fail for a reason outside the repository
+# (the cause of #75's reds: a 503 from the live discovery, fixed here, not a
+# reload race — the preview never reads the file the mid-run proofs edit).
 issuer=$(grep -oE '^OIDC_ISSUER="?[^"]+"?$' "$THROWAWAY" | sed -E 's/^OIDC_ISSUER="?([^"]*)"?"?$/\1/')
-login_code=
-for _ in $(seq 1 60); do
-  login_code=$(curl -s -o /dev/null -D login.hdr -w '%{http_code}' "$BASE/_strata/login")
-  [ "$login_code" = 302 ] && break
-  sleep 0.5
-done
+login_code=$(curl -s -o /dev/null -D login.hdr -w '%{http_code}' "$BASE/_strata/login")
 login_location=$(tr -d '\r' < login.hdr | grep -i '^location:' | sed 's/^[^:]*: *//')
 case "$login_location" in
   "$issuer"/*) login_issuer=yes ;;

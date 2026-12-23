@@ -6,20 +6,27 @@
  * loopback issuer beside the session secret, and the smoke step starts the fake IdP
  * beside the preview. A smoke that can go red for a reason outside the repository is
  * not a gate on the code. */
-export function rule9({ smoke, ci, wrangler: _wrangler, idpExists }) {
+export function rule9({ smoke, ci, wrangler, idpExists }) {
   const failures = [];
   if (/OIDC_ISSUER[^\n]*wrangler\.jsonc|wrangler\.jsonc[^\n]*OIDC_ISSUER/.test(smoke)) {
     failures.push('smoke: scripts/smoke.sh reads OIDC_ISSUER from wrangler.jsonc — the live issuer; it must name the loopback fake');
   }
-  if (!/OIDC_ISSUER=\\?"http:\/\/127\.0\.0\.1:\d+\\?"/.test(smoke)) {
-    failures.push('smoke: scripts/smoke.sh writes no loopback OIDC_ISSUER into its throwaway bindings');
+  // The issuer is required in the write itself: a later `grep` of the file is a read, not a write.
+  if (!new RegExp(String.raw`SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER=\\?"http://127\.0\.0\.1:\d+\\?"\\n' > "\$THROWAWAY"`).test(smoke)) {
+    failures.push('smoke: scripts/smoke.sh writes no loopback OIDC_ISSUER beside the session secret in its throwaway write');
   }
   const bindingsWritten = ci.split('SESSION_SECRET=smoke-session-secret-0123456789abcdef\\n').slice(1);
   if (bindingsWritten.length === 0 || bindingsWritten.some((after) => !/^OIDC_ISSUER=\\?"http:\/\/127\.0\.0\.1:\d+\\?"\\n/.test(after))) {
     failures.push('smoke: a bindings file the smoke step writes names no loopback OIDC_ISSUER beside the session secret');
   }
-  if (!ci.includes('scripts/smoke-idp.mjs')) {
-    failures.push('smoke: the smoke step does not start scripts/smoke-idp.mjs, the fake IdP the smoke logs in against');
+  // A start is a command line, not a mention: a commented-out start is no start.
+  if (!/^\s*node scripts\/smoke-idp\.mjs /m.test(ci)) {
+    failures.push('smoke: the smoke step does not start scripts/smoke-idp.mjs beside the preview');
+  }
+  // The live issuer is refused wherever it appears — a new writer, an appended line, another secret.
+  const live = wrangler.match(/"OIDC_ISSUER":\s*"([^"]+)"/)?.[1];
+  if (live && (smoke.includes(live) || ci.includes(live))) {
+    failures.push(`smoke: the live issuer ${live} is named in scripts/smoke.sh or the smoke step; only the loopback fake may be`);
   }
   if (!idpExists) {
     failures.push('smoke: scripts/smoke-idp.mjs is missing');
