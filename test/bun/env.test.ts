@@ -21,7 +21,11 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { openBunDb, type BunPreparedStatement } from '../../src/store/bun-db';
+import {
+  closeBunDb,
+  openBunDb,
+  type BunPreparedStatement,
+} from '../../src/store/bun-db';
 import { closeBunEnv, defaultMigrations, env, initBunEnv } from '../../src/store/bun-env';
 import { openBunRegistry } from '../../src/store/registry/bun-registry';
 import * as registryModule from '../../src/store/registry/bun-registry';
@@ -397,7 +401,7 @@ describe('Bun env activation boundaries (#66)', () => {
       expect(threw).toBe(true);
       expect(stolen).toBe('not seen');
     } finally {
-      db.close();
+      closeBunDb(db);
     }
   });
 

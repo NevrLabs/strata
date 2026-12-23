@@ -7,22 +7,19 @@
  */
 import { closeSync, lstatSync, openSync } from 'node:fs';
 import type { Stats } from 'node:fs';
+import { resolve, sep } from 'node:path';
 
 import { Database } from 'bun:sqlite';
 
-export interface SqliteStatement {
-  all(...params: unknown[]): unknown[];
-  get(...params: unknown[]): unknown;
-  run(...params: unknown[]): unknown;
-  finalize?(): unknown;
-}
+import {
+  applyMigrations,
+  ensureForeignKeys,
+  migrate,
+  type Migration,
+  type SqliteDatabase,
+} from './bun-migrate';
 
-export interface SqliteDatabase {
-  prepare(sql: string): SqliteStatement;
-  run(sql: string, ...params: unknown[]): unknown;
-  transaction<T>(fn: () => T): () => T;
-  close?(): unknown;
-}
+export type { SqliteDatabase, SqliteStatement } from './bun-migrate';
 
 export interface BunMeta {
   changes: number;
@@ -47,10 +44,8 @@ export interface BunD1Database {
   batch<T = unknown>(statements: readonly BunPreparedStatement[]): Promise<BunResult<T>[]>;
 }
 
-export interface BunDb extends BunD1Database {
-  readonly raw: SqliteDatabase;
-  close(): void;
-}
+/** #66: no exported type exposes the owner connection; shutdown and migration go through this module. */
+const connections = new WeakMap<BunD1Database, SqliteDatabase>();
 
 const firstKeyword = (sql: string): string => {
   const stripped = sql.replace(/^\s*(?:(?:--[^\n]*\n?|\/\*[\s\S]*?\*\/)\s*)*/, '');
@@ -77,18 +72,6 @@ function translate(error: unknown): Error {
   return error instanceof Error ? error : new Error(message);
 }
 
-/** D1 parity: every Bun connection carries foreign_keys=ON, verified. */
-export function ensureForeignKeys(sqlite: SqliteDatabase): void {
-  sqlite.run('PRAGMA foreign_keys = ON');
-  const statement = sqlite.prepare('PRAGMA foreign_keys');
-  try {
-    const row = statement.get() as { foreign_keys?: number } | null;
-    if (Number(row?.foreign_keys) !== 1) throw new Error('PRAGMA foreign_keys=ON was not accepted');
-  } finally {
-    statement.finalize?.();
-  }
-}
-
 const runningUid = (): number => (process.getuid ? process.getuid() : -1);
 const ENOENT = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'ENOENT';
 
@@ -103,9 +86,33 @@ function inspect(path: string): Stats | null {
 
 const modeOf = (info: Stats): string => `0${(info.mode & 0o777).toString(8).padStart(3, '0')}`;
 
+function ensurePrivateAncestors(path: string, label: string): void {
+  const resolved = resolve(path);
+  const parts = resolved.split(sep).filter(Boolean);
+  let current = resolved.startsWith(sep) ? sep : '';
+  for (let index = 0; index < parts.length - 1; index += 1) {
+    current = current === sep || current === '' ? `${current}${parts[index]}` : `${current}${sep}${parts[index]}`;
+    const info = inspect(current);
+    if (!info) continue;
+    if (info.isSymbolicLink()) {
+      throw new Error(`bun-env: refusing ${label} ${path}: parent ${current} is a symlink`);
+    }
+    if (!info.isDirectory()) {
+      throw new Error(`bun-env: refusing ${label} ${path}: parent ${current} is not a directory`);
+    }
+    if ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0) {
+      throw new Error(
+        `bun-env: refusing ${label} ${path}: parent ${current} has group/other write permissions (${modeOf(info)})`,
+      );
+    }
+  }
+}
+
 /**
  * F14/#66: a directory must exist, not be a symlink, be ours with no
- * group/other bits. One implementation for the site's tree and the registry's.
+ * group/other bits, and sit under no symlinked or shared-writable parent (a
+ * parent another account can swap the tree through). One implementation for
+ * the site's tree and the registry's.
  */
 export function ensurePrivateDirectory(path: string, label: string): void {
   const info = inspect(path);
@@ -118,6 +125,7 @@ export function ensurePrivateDirectory(path: string, label: string): void {
   if ((info.mode & 0o077) !== 0) {
     throw new Error(`bun-env: refusing ${label} ${path}: has group/other permissions (${modeOf(info)})`);
   }
+  ensurePrivateAncestors(path, label);
 }
 
 /**
@@ -225,8 +233,8 @@ class BunStatement implements BunPreparedStatement {
   }
 }
 
-export function openBunDb(location = ':memory:'): BunDb {
-  const raw = new Database(location) as SqliteDatabase;
+export function openBunDb(location = ':memory:'): BunD1Database {
+  const raw = new Database(location) as unknown as SqliteDatabase;
   ensureForeignKeys(raw);
   // One batch is one transaction (D1 parity): a statement that throws rolls
   // back the ones before it, so a refused write leaves nothing behind. Every
@@ -248,5 +256,36 @@ export function openBunDb(location = ':memory:'): BunDb {
     )();
   };
   const database: BunD1Database = { prepare: (sql) => new BunStatement(raw, sql), batch };
-  return { ...database, raw, close: () => void raw.close?.() };
+  connections.set(database, raw);
+  return database;
+}
+
+function connectionOf(db: BunD1Database): SqliteDatabase {
+  const raw = connections.get(db);
+  if (!raw) throw new Error('bun-db: refusing an unknown database handle');
+  return raw;
+}
+
+/** #66: shutdown stays in this module; callers hold only the `prepare`/`batch` facade. */
+export function closeBunDb(db: BunD1Database): void {
+  const raw = connectionOf(db);
+  raw.close?.();
+  connections.delete(db);
+}
+
+/** #66: migrations run through the module's own connection, never a handle on the binding. */
+export function migrateBunDb(db: BunD1Database, dir = 'migrations'): string[] {
+  return migrate(connectionOf(db), dir);
+}
+
+export function applyBunMigrations(db: BunD1Database, migrations: readonly Migration[]): string[] {
+  return applyMigrations(connectionOf(db), migrations);
+}
+
+/** Migration test seam: run one migration file's SQL in a transaction on the module's connection. */
+export function runBunMigrationSql(db: BunD1Database, sql: string): void {
+  const raw = connectionOf(db);
+  raw.transaction(() => {
+    raw.run(sql);
+  })();
 }

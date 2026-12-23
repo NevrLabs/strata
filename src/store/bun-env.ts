@@ -20,12 +20,12 @@ import { fileURLToPath } from 'node:url';
 import {
   ensurePrivateDatabaseFile,
   ensurePrivateDirectory,
+  closeBunDb,
+  migrateBunDb,
   openBunDb,
   type BunD1Database,
-  type BunDb,
 } from './bun-db';
 import { createFileStore, type BunFileStore } from './bun-files';
-import { migrate } from './bun-migrate';
 
 /**
  * The package's migrations: the installed package first (N6: the site's
@@ -131,7 +131,7 @@ export interface ControlBunEnv {
 }
 
 let current: BunEnv | ControlBunEnv | null = null;
-let currentDb: BunDb | null = null;
+let currentDb: BunD1Database | null = null;
 
 const ENOENT = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'ENOENT';
 
@@ -170,9 +170,9 @@ export function initBunEnv(dataDir: string, migrationsDir = defaultMigrations())
   if (current) closeBunEnv();
   const db = openBunDb(dbPath);
   try {
-    migrate(db.raw, migrationsDir);
+    migrateBunDb(db, migrationsDir);
   } catch (error) {
-    db.close();
+    closeBunDb(db);
     throw error;
   }
   currentDb = db;
@@ -196,7 +196,7 @@ export function initBunEnv(dataDir: string, migrationsDir = defaultMigrations())
 }
 
 export function closeBunEnv(): void {
-  currentDb?.close();
+  if (currentDb) closeBunDb(currentDb);
   currentDb = null;
   current = null;
 }

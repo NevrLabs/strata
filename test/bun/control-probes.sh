@@ -44,7 +44,7 @@ status_of() { # curl-args... → prints the HTTP status
 # --- seed the registry rows the probes need (the store's own Bun facade) ------
 : >"$PROBE_ENV" || { echo "cannot write $PROBE_ENV" >&2; exit 1; }
 DB_FILE="$DB_FILE" SITE_TOKEN="$SITE_TOKEN" BEARER_KEYS="$BEARER_KEYS" PROBE_ENV="$PROBE_ENV" bun -e '
-  import { openBunDb } from "./src/store/bun-db";
+  import { closeBunDb, openBunDb } from "./src/store/bun-db";
   import { createHash } from "node:crypto";
   import { appendFileSync } from "node:fs";
   import { SignJWT } from "jose";
@@ -94,7 +94,7 @@ DB_FILE="$DB_FILE" SITE_TOKEN="$SITE_TOKEN" BEARER_KEYS="$BEARER_KEYS" PROBE_ENV
   out("CLI_BEARER_NO_BUILD=" + (await mint(["site:create"])));
   out("OP_COUNT=" + (await db.prepare("SELECT count(*) AS n FROM operators").first()).n);
   out("OP_AUDIT_COUNT=" + (await db.prepare("SELECT count(*) AS n FROM registry_audit WHERE action = ?").bind("operator_create").first()).n);
-  db.close();
+  closeBunDb(db);
 ' || { echo "the probe seed failed" >&2; exit 1; }
 set -a
 # shellcheck disable=SC1090
@@ -103,25 +103,25 @@ set +a
 
 db_count() { # table → count(*) on the registry database
   DB_FILE="$DB_FILE" TABLE="$1" bun -e '
-    import { openBunDb } from "./src/store/bun-db";
+    import { closeBunDb, openBunDb } from "./src/store/bun-db";
     const db = openBunDb(process.env.DB_FILE);
     try {
       const row = await db.prepare("SELECT count(*) AS n FROM " + process.env.TABLE).first();
       console.log(Number(row.n));
-    } finally { db.close(); }
+    } finally { closeBunDb(db); }
   '
 }
 
 cli_code_count() { # code → number of cli_codes rows for sha256(code)
   DB_FILE="$DB_FILE" CODE="$1" bun -e '
-    import { openBunDb } from "./src/store/bun-db";
+    import { closeBunDb, openBunDb } from "./src/store/bun-db";
     import { createHash } from "node:crypto";
     const db = openBunDb(process.env.DB_FILE);
     try {
       const hash = createHash("sha256").update(process.env.CODE).digest("hex");
       const row = await db.prepare("SELECT count(*) AS n FROM cli_codes WHERE code_hash = ?").bind(hash).first();
       console.log(Number(row.n));
-    } finally { db.close(); }
+    } finally { closeBunDb(db); }
   '
 }
 
