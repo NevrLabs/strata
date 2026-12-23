@@ -218,6 +218,21 @@ else
   bad "/docs/ did not render the D1 page"
 fi
 
+# G-suffix: this Astro build must route the .md suffix to the same page route,
+# while the unsuffixed URL continues to resolve as HTML.
+twin_probe_code=$(curl -s -o twin-probe.html -w '%{http_code}' "$BASE/docs/public.md")
+if [ "$twin_probe_code" = 200 ] && grep -q 'served from' twin-probe.html; then
+  ok "f1-g-suffix /docs/public.md routes to the page route"
+else
+  bad "f1-g-suffix /docs/public.md returned $twin_probe_code or missed the seeded page"
+fi
+html_probe_code=$(curl -s -o html-probe.html -w '%{http_code}' "$BASE/docs/public")
+if [ "$html_probe_code" = 200 ] && grep -q 'served from' html-probe.html; then
+  ok "f1-g-suffix /docs/public remains the HTML page route"
+else
+  bad "f1-g-suffix /docs/public returned $html_probe_code or missed the seeded page"
+fi
+
 # --- K2: one 404, byte-identical for hidden and missing ------------------------
 hdrs() { curl -s -o /dev/null -D - "$1" | tr -d '\r' | grep -viE '^date:' | sort; }
 body() { curl -s "$1"; }

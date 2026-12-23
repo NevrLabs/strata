@@ -99,6 +99,8 @@ export function strata(options = {}) {
               // §6: one route answers `/`, and which one is the install's choice.
               if (home === 'docs') injectRoute({ pattern: '/', entrypoint: route('home.ts') });
               injectRoute({ pattern: '/docs/[...slug]', entrypoint: route('Page.astro') });
+              // G-suffix probe: CI exercises whether Astro accepts a suffix on a rest route.
+              injectRoute({ pattern: '/docs/[...slug].md', entrypoint: route('Page.astro') });
               // One 404 renderer (K2). Starlight's own 404 route is disabled by the install.
               injectRoute({ pattern: '/404', entrypoint: route('NotFound.astro') });
               injectRoute({ pattern: '/_strata/search', entrypoint: route('search.ts') });
