@@ -133,4 +133,46 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
   it('fails a wrangler.jsonc whose issuer cannot be read — the comparison is never skipped', () => {
     expect(rule9({ ...files, wrangler: '{}\n' }).length).toBeGreaterThan(0);
   });
+
+  // Round 6 (RV4): the comment and string readers as bash reads them, a stderr
+  // redirect is not the write, and the equivalent write forms stay accepted.
+
+  it('fails a redirect-shaped comment that begins after a semicolon — `;#` is a comment too', () => {
+    const withoutWriter = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
+    const broken = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, '$1;# > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"');
+    expect(broken).not.toBe(withoutWriter);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('fails redirect-shaped text inside ANSI-C quoting — `$\'…\\\'…\'` is one string', () => {
+    const withoutWriter = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
+    const broken = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; echo $'it\\'s > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"'`);
+    expect(broken).not.toBe(withoutWriter);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('fails a stderr redirect standing in for the writer — `2>` writes no bindings', () => {
+    const withoutWriter = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
+    const broken = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, '$1; true 2> "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"');
+    expect(broken).not.toBe(withoutWriter);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('accepts an issuer-carrying writer whose path is unquoted', () => {
+    const withoutWriter = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
+    const sole = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; printf '%s\\\\n' 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\\\nOIDC_ISSUER=\\"http://127.0.0.1:4603\\"\\\\n' > dist/server/.dev.vars.next`);
+    expect(sole).not.toBe(withoutWriter);
+    expect(rule9({ ...files, ci: sole })).toEqual([]);
+  });
+
+  it('accepts an issuer-carrying writer that writes through tee', () => {
+    const withoutWriter = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
+    const sole = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; printf '%s\\\\n' 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\\\nOIDC_ISSUER=\\"http://127.0.0.1:4603\\"\\\\n' | tee "$GITHUB_WORKSPACE/dist/server/.dev.vars.next" >/dev/null`);
+    expect(sole).not.toBe(withoutWriter);
+    expect(rule9({ ...files, ci: sole })).toEqual([]);
+  });
+
+  it('accepts the smoke write without a space before its target', () => {
+    expect(rule9({ ...files, smoke: smoke.replace(write, write.replace('> "$THROWAWAY"', '>"$THROWAWAY"')) })).toEqual([]);
+  });
 });
