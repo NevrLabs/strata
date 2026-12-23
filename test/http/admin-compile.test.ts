@@ -131,4 +131,33 @@ describe('POST /_strata/admin/compile (C1, K15, K18, K12)', () => {
     expect(await tableCounts()).toEqual(counts);
     expect(await getPage(operator(), '/audit-route/x')).toBeNull();
   });
+
+  it('M3: a chunked body over 8 MB with no Content-Length is refused 413 and cancelled at the cap', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let pulled = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= 12) {
+          controller.close();
+          return;
+        }
+        pulled += 1;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { context } = fakeContext({
+      reader: anonymousReader,
+      method: 'POST',
+      streamBody: stream,
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    const response = await compilePost(context);
+    expect(response.status).toBe(413);
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThanOrEqual(9);
+  });
 });

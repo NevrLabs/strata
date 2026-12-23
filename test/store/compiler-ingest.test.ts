@@ -13,6 +13,7 @@ import {
   compileImport,
   MAX_COMPILE_PAGES,
 } from '../../src/store/compiler-ingest';
+import { importPages } from '../../src/store/import';
 import { getPage } from '../../src/store/pages';
 import { applyProjects, listProjects, siteGeneration } from '../../src/store/projects';
 import { getRevision } from '../../src/store/revisions';
@@ -281,5 +282,66 @@ describe('compiler ingest (C1, K18, K12)', () => {
       expect(error).toBeInstanceOf(CompileError);
     }
     expect(await tableCounts()).toEqual(counts);
+  });
+
+  it('M1: a web page at the compiled path keeps its revision, sync_conflict names it, other entries land', async () => {
+    await ensureProjects();
+    await importPages(operator(), [{ path: '/docs/guide', title: 'Web Guide', level: 1, body_md: 'WEB CONTENT' }]);
+    const before = await getPage(operator(), '/docs/guide');
+    expect(before?.title).toBe('Web Guide');
+
+    const result = await compileImport(
+      operator(),
+      batchOf([pageOf('guide.md', { title: 'Compiled' }), pageOf('other.md')], 'docs'),
+    );
+
+    const after = await getPage(operator(), '/docs/guide');
+    expect(after?.title).toBe('Web Guide');
+    expect(after?.body_md).toBe('WEB CONTENT');
+    expect(after?.revision_id).toBe(before!.revision_id);
+    const revisions = await allRows<{ n: number }>(
+      `SELECT count(*) AS n FROM revisions r JOIN pages p ON p.id = r.page_id WHERE p.path = '/docs/guide'`,
+    );
+    expect(revisions[0].n).toBe(1);
+    expect(await getPage(operator(), '/docs/other')).toMatchObject({
+      title: 'Title other.md',
+      status: 'published',
+    });
+    const conflicts = (await listAudit(operator(), 500)).filter(
+      (row) => row.action === 'sync_conflict' && (row.detail_json ?? '').includes('/docs/guide'),
+    );
+    expect(conflicts).toHaveLength(1);
+    expect(JSON.parse(conflicts[0].detail_json ?? '{}')).toMatchObject({
+      path: '/docs/guide',
+      source: 'web',
+    });
+    expect(result.pages).toBe(1);
+    expect(result.revisions).toBe(1);
+  });
+
+  it('M1: a cross-project collision (root batch path owned by project x) audits sync_conflict and leaves the page', async () => {
+    await ensureProjects();
+    const existing = (await listProjects()).map((project) => project.slug);
+    const rows = existing.map((slug) => ({ slug }));
+    for (const slug of ['a', 'x']) if (!existing.includes(slug)) rows.push({ slug });
+    if (rows.length > existing.length) await applyProjects(operator(), rows);
+    await importPages(operator(), [{ path: '/x/y', title: 'X page', level: 1, body_md: 'x body' }]);
+    const before = await getPage(operator(), '/x/y');
+    expect(before?.title).toBe('X page');
+
+    await compileImport(operator(), batchOf([pageOf('x/y.md'), pageOf('ok.md')], 'root'));
+
+    const after = await getPage(operator(), '/x/y');
+    expect(after?.title).toBe('X page');
+    expect(after?.revision_id).toBe(before!.revision_id);
+    expect(await getPage(operator(), '/ok')).toMatchObject({ title: 'Title ok.md', status: 'published' });
+    const conflicts = (await listAudit(operator(), 500)).filter(
+      (row) => row.action === 'sync_conflict' && (row.detail_json ?? '').includes('"/x/y"'),
+    );
+    expect(conflicts.length).toBeGreaterThanOrEqual(1);
+    expect(JSON.parse(conflicts[conflicts.length - 1].detail_json ?? '{}')).toMatchObject({
+      path: '/x/y',
+      source: 'web',
+    });
   });
 });

@@ -248,6 +248,8 @@ describe('the compile ingest relay (C1)', () => {
   it('F2: two concurrent requests forward once and the loser is 409', async () => {
     const { buildId, token } = await fixture();
     let calls = 0;
+    // Both requests are issued in one tick, so each reads the build (getBuild)
+    // before either reaches claimBuildForIngest — the ordering this test kills.
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
@@ -350,5 +352,88 @@ describe('the compile ingest relay (C1)', () => {
     const build = await getBuild(admin, redirect.buildId);
     expect(build?.state).toBe('running');
     expect(build?.receipt_json).not.toBeNull();
+  });
+
+  it('M2: a preflight refusal racing a claim leaves the build running and claimed', async () => {
+    const { buildId, token } = await fixture({ mode: 'static' });
+    let releaseBody!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseBody = resolve;
+    });
+    let bodyStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      bodyStarted = resolve;
+    });
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        bodyStarted();
+        await gate;
+        controller.enqueue(new TextEncoder().encode(JSON.stringify(batch)));
+        controller.close();
+      },
+    });
+    const first = request(`/_strata/c/registry/builds/${buildId}/ingest`, {
+      method: 'POST',
+      headers: { ...bearer(token), 'content-type': 'application/json' },
+      body: stream,
+    });
+    await started;
+    // The first request read the build (mode static, unclaimed) and paused at
+    // its body; the build becomes server before it resumes and refuses.
+    await registryExecute(`UPDATE builds SET mode = 'server' WHERE id = ?`, buildId);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify({ error: 'site exploded' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    );
+    expect((await ingest(buildId, token)).status).toBe(502);
+    const claimed = await getBuild(admin, buildId);
+    expect(claimed?.state).toBe('running');
+    expect(claimed?.receipt_json).not.toBeNull();
+
+    releaseBody();
+    const refused = await first;
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).not.toHaveProperty('refused', true);
+    const after = await getBuild(admin, buildId);
+    expect(after?.state).toBe('running');
+    expect(after?.receipt_json).toBe(claimed?.receipt_json);
+    expect(after?.finished_at).toBeNull();
+  });
+
+  it('N1: a build whose project belongs to another site is 409, row untouched, nothing forwarded', async () => {
+    const local = await fixture();
+    const otherSite = await createSite(admin, {
+      slug: nextSlug(),
+      name: 'Other site',
+      runtime: 'bun',
+      domain: 'https://other.test',
+    });
+    const foreign = await createProject(admin, { site_id: otherSite.id, slug: 'root', source_kind: 'compiler' });
+    const build = await queueBuild(admin, {
+      site_id: local.siteId,
+      project_id: foreign.id,
+      kind: 'ingest',
+      trigger: 'manual',
+      mode: 'server',
+      source_commit: batch.source_commit,
+      compiler_sha256: batch.compiler_sha256,
+    });
+    await markBuildRunning(admin, build.id);
+    const fetchStub = vi.fn(async () =>
+      new Response(JSON.stringify({ pages: 1, revisions: 1, audit_ids: [4] }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchStub);
+    const response = await ingest(build.id, local.token);
+    expect(response.status).toBe(409);
+    expect((await getBuild(admin, build.id))?.state).toBe('running');
+    expect(fetchStub).not.toHaveBeenCalled();
   });
 });
