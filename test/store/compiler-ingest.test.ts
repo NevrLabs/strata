@@ -353,4 +353,56 @@ describe('compiler ingest (C1, K18, K12)', () => {
       source: 'web',
     });
   });
+
+  it('Low: an all-conflict batch reports conflicts and writes only the sync_conflict audit row', async () => {
+    await ensureProjects();
+    await importPages(operator(), [{ path: '/docs/all-conflict', title: 'Web Only', level: 1, body_md: 'WEB BODY' }]);
+    const before = await getPage(operator(), '/docs/all-conflict');
+
+    const result = await compileImport(
+      operator(),
+      batchOf([pageOf('all-conflict.md', { title: 'Compiled' })], 'docs'),
+    );
+
+    expect(result.conflicts).toBe(1);
+    expect(result.pages).toBe(0);
+    expect(result.revisions).toBe(0);
+    expect(result.auditIds).toEqual([]);
+    const after = await getPage(operator(), '/docs/all-conflict');
+    expect(after?.title).toBe('Web Only');
+    expect(after?.body_md).toBe('WEB BODY');
+    expect(after?.revision_id).toBe(before!.revision_id);
+    const conflict = (await listAudit(operator(), 500)).filter(
+      (row) => row.action === 'sync_conflict' && (row.detail_json ?? '').includes('"/docs/all-conflict"'),
+    );
+    expect(conflict).toHaveLength(1);
+    expect(JSON.parse(conflict[0].detail_json ?? '{}')).toMatchObject({
+      path: '/docs/all-conflict',
+      source: 'web',
+    });
+  });
+
+  it('Low: a draft compile over a web page leaves the web page untouched and audits sync_conflict', async () => {
+    await ensureProjects();
+    await importPages(operator(), [{ path: '/docs/draft-web', title: 'Web Draft', level: 1, body_md: 'WEB BODY' }]);
+    const before = await getPage(operator(), '/docs/draft-web');
+
+    const result = await compileImport(
+      operator(),
+      batchOf([pageOf('draft-web.md', { title: 'Compiled', draft: true })], 'docs'),
+    );
+
+    expect(result.conflicts).toBe(1);
+    expect(result.pages).toBe(0);
+    expect(result.revisions).toBe(0);
+    const after = await getPage(operator(), '/docs/draft-web');
+    expect(after?.title).toBe('Web Draft');
+    expect(after?.body_md).toBe('WEB BODY');
+    expect(after?.revision_id).toBe(before!.revision_id);
+    expect(after?.status).toBe('published');
+    const conflict = (await listAudit(operator(), 500)).filter(
+      (row) => row.action === 'sync_conflict' && (row.detail_json ?? '').includes('"/docs/draft-web"'),
+    );
+    expect(conflict).toHaveLength(1);
+  });
 });

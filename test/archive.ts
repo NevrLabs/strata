@@ -15,6 +15,11 @@ export async function asRepo(path: string): Promise<void> {
   await env.DB.prepare(`UPDATE pages SET source = 'repo', origin_repo = 'acme/docs' WHERE path = ?`).bind(path).run();
 }
 
+/** Stage a page as compiler-owned (C1 writes `source = 'compiler'` on a compile). */
+export async function asCompiler(path: string): Promise<void> {
+  await env.DB.prepare(`UPDATE pages SET source = 'compiler' WHERE path = ?`).bind(path).run();
+}
+
 /**
  * Stage a revision level no store write can produce (every write checks the
  * install's ladder): G1's fail-closed case needs a level above `TOP_LEVEL`.
