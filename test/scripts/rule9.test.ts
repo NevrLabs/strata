@@ -78,12 +78,12 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
   });
 
   it('fails a new writer that carries the live issuer beside another secret', () => {
-    const broken = `${ci}\n      printf '%s\\n' 'SESSION_SECRET=another-secret\\nOIDC_ISSUER="${live}"' > "$THROWAWAY"\n`;
+    const broken = `${ci}\n      printf 'SESSION_SECRET=another-secret\\nOIDC_ISSUER="${live}"' > "$THROWAWAY"\n`;
     expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
   });
 
   it('fails a throwaway file that gains the live issuer after the write', () => {
-    const broken = `${smoke}\nprintf '%s\\n' 'OIDC_ISSUER="${live}"' >> "$THROWAWAY"\n`;
+    const broken = `${smoke}\nprintf 'OIDC_ISSUER="${live}"' >> "$THROWAWAY"\n`;
     expect(rule9({ ...files, smoke: broken }).length).toBeGreaterThan(0);
   });
 
@@ -161,14 +161,14 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
 
   it('accepts an issuer-carrying writer whose path is unquoted', () => {
     const withoutWriter = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
-    const sole = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; printf '%s\\n' 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER="http://127.0.0.1:4603"\\n' > dist/server/.dev.vars.next`);
+    const sole = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; printf 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER="http://127.0.0.1:4603"\\n' > dist/server/.dev.vars.next`);
     expect(sole).not.toBe(withoutWriter);
     expect(rule9({ ...files, ci: sole })).toEqual([]);
   });
 
   it('accepts an issuer-carrying writer that writes through tee', () => {
     const withoutWriter = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
-    const sole = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; printf '%s\\n' 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER="http://127.0.0.1:4603"\\n' | tee "$GITHUB_WORKSPACE/dist/server/.dev.vars.next" >/dev/null`);
+    const sole = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; printf 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER="http://127.0.0.1:4603"\\n' | tee "$GITHUB_WORKSPACE/dist/server/.dev.vars.next" >/dev/null`);
     expect(sole).not.toBe(withoutWriter);
     expect(rule9({ ...files, ci: sole })).toEqual([]);
   });
@@ -199,7 +199,7 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
     expect(start).not.toBe('');
     expect(smokeRun).not.toBe('');
     const payload = `SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER="http://127.0.0.1:4603"\\n`;
-    const oneLine = `      - run: node scripts/smoke-idp.mjs 4603 > "$smoke_tmp/idp.log" 2>&1 & printf '%s\\n' '${payload}' > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next" & bash scripts/smoke.sh >> "$PROOF/one.log" 2>&1`;
+    const oneLine = `      - run: node scripts/smoke-idp.mjs 4603 > "$smoke_tmp/idp.log" 2>&1 & printf '${payload}' > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next" & bash scripts/smoke.sh >> "$PROOF/one.log" 2>&1`;
     const moved = ci.replace(`${start}\n`, '').replace(smokeRun, () => oneLine);
     expect(moved).not.toBe(ci);
     expect(rule9({ ...files, ci: moved })).toEqual([]);
@@ -212,5 +212,51 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
     const moved = ci.replace(`${start}\n`, '').replace(`${writer}\n`, '').replace(/^(\s*)- name: Smoke test the built Worker/m, () => `${start}\n${writer}\n      - name: Smoke test the built Worker`);
     expect(moved).not.toBe(ci);
     expect(rule9({ ...files, ci: moved }).length).toBeGreaterThan(0);
+  });
+
+  // Round 7 (CodeRabbit on `ffb7590`): the target ends where the shell token
+  // does, a brace does not begin a comment, `1>` is stdout, `||` is not a
+  // pipeline, and a step that only mentions the smoke command is not the smoke
+  // step. The fixture writers spell the payload as the writers in ci.yml do:
+  // printf's format expands `\n`, a `%s` argument does not.
+  const withoutWriter = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
+  const issuerWriter = `printf 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER="http://127.0.0.1:4603"\\n'`;
+  const secretOnlyWriter = `printf 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nNEW=from-the-build\\n'`;
+  const onChecksum = (extra: string) =>
+    withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; ${extra}`);
+
+  it('fails a bare target that merely starts with the bindings name — `.dev.vars.next.backup` is another file', () => {
+    const broken = onChecksum(`${issuerWriter} > dist/server/.dev.vars.next.backup`);
+    expect(broken).not.toBe(withoutWriter);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('fails an issuer-free secret writer hidden behind a `{#` — a brace does not begin a comment', () => {
+    const broken = ci.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; echo diagnostic{# ; ${secretOnlyWriter} > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"`);
+    expect(broken).not.toBe(ci);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('accepts the writer with an explicit stdout descriptor — `1>` is a write as `>` is', () => {
+    const explicit = ci.replace(/^(\s*printf '# a rebuild emitted new bindings[^\n]*)' > ("\$GITHUB_WORKSPACE\/dist\/server\/\.dev\.vars\.next")/m, `$1' 1> $2`);
+    expect(explicit).not.toBe(ci);
+    expect(rule9({ ...files, ci: explicit })).toEqual([]);
+  });
+
+  it('fails an `|| tee` fallback — a tee that runs only when the checksum fails is no writer', () => {
+    const broken = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)\|\| exit 1$/m, '$1|| tee dist/server/.dev.vars.next');
+    expect(broken).not.toBe(withoutWriter);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('fails a step that only mentions the smoke command — a quoted mention is not a run', () => {
+    const start = ci.match(/^\s*node scripts\/smoke-idp\.mjs .*$/m)?.[0] ?? '';
+    const writer = ci.match(/^\s*printf '# a rebuild emitted new bindings[^\n]*$/m)?.[0] ?? '';
+    expect(start).not.toBe('');
+    expect(writer).not.toBe('');
+    const decoy = `      - name: Mention the smoke\n        run: |\n          echo "bash scripts/smoke.sh"\n${start}\n${writer}\n`;
+    const broken = ci.replace(`${start}\n`, '').replace(`${writer}\n`, '').replace(/^(\s*)- name: Smoke test the built Worker/m, () => `${decoy}      - name: Smoke test the built Worker`);
+    expect(broken).not.toBe(ci);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
   });
 });
