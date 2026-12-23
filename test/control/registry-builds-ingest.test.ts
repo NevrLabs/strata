@@ -175,7 +175,7 @@ describe('the compile ingest relay (C1)', () => {
       'fetch',
       vi.fn(async (url: string, init?: RequestInit) => {
         calls.push({ url, init });
-        return new Response(JSON.stringify({ pages: 1, revisions: 1, audit_ids: [41] }), {
+        return new Response(JSON.stringify({ pages: 1, revisions: 1, conflicts: 0, audit_ids: [41] }), {
           status: 201,
           headers: { 'content-type': 'application/json' },
         });
@@ -183,7 +183,7 @@ describe('the compile ingest relay (C1)', () => {
     );
     const response = await ingest(buildId, token);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ingested: 1, revisions: 1, audit_ids: [41] });
+    expect(await response.json()).toEqual({ ingested: 1, revisions: 1, audit_ids: [41], conflicts: 0 });
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe('https://site.test/_strata/admin/compile');
     expect(calls[0].init?.method).toBe('POST');
@@ -194,7 +194,7 @@ describe('the compile ingest relay (C1)', () => {
     const build = await getBuild(admin, buildId);
     expect(build?.state).toBe('active');
     expect(build?.finished_at).not.toBeNull();
-    expect(JSON.parse(build!.receipt_json!)).toEqual({ pages: 1, revisions: 1, audit_ids: [41] });
+    expect(JSON.parse(build!.receipt_json!)).toEqual({ pages: 1, revisions: 1, audit_ids: [41], conflicts: 0 });
   });
 
   it('a refused batch ends the build refused with the site’s reason', async () => {
@@ -242,7 +242,7 @@ describe('the compile ingest relay (C1)', () => {
 
   it('F1: a running site build or a batch whose project, commit or sha differs is 409, row untouched, nothing forwarded', async () => {
     const fetchStub = vi.fn(async () =>
-      new Response(JSON.stringify({ pages: 1, revisions: 1, audit_ids: [7] }), {
+      new Response(JSON.stringify({ pages: 1, revisions: 1, conflicts: 0, audit_ids: [7] }), {
         status: 201,
         headers: { 'content-type': 'application/json' },
       }),
@@ -278,7 +278,7 @@ describe('the compile ingest relay (C1)', () => {
       vi.fn(async () => {
         calls += 1;
         await new Promise((resolve) => setTimeout(resolve, 20));
-        return new Response(JSON.stringify({ pages: 1, revisions: 1, audit_ids: [9] }), {
+        return new Response(JSON.stringify({ pages: 1, revisions: 1, conflicts: 0, audit_ids: [9] }), {
           status: 201,
           headers: { 'content-type': 'application/json' },
         });
@@ -325,7 +325,7 @@ describe('the compile ingest relay (C1)', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
-        new Response(JSON.stringify({ pages: 1, revisions: 1, audit_ids: [11] }), {
+        new Response(JSON.stringify({ pages: 1, revisions: 1, conflicts: 0, audit_ids: [11] }), {
           status: 201,
           headers: { 'content-type': 'application/json' },
         }),
@@ -346,7 +346,7 @@ describe('the compile ingest relay (C1)', () => {
 
   it('F6: an http site is refused before the secret is unsealed and a 307 is not followed', async () => {
     const fetchStub = vi.fn(async () =>
-      new Response(JSON.stringify({ pages: 1, revisions: 1, audit_ids: [3] }), {
+      new Response(JSON.stringify({ pages: 1, revisions: 1, conflicts: 0, audit_ids: [3] }), {
         status: 201,
         headers: { 'content-type': 'application/json' },
       }),
@@ -443,7 +443,7 @@ describe('the compile ingest relay (C1)', () => {
     });
     await markBuildRunning(admin, build.id);
     const fetchStub = vi.fn(async () =>
-      new Response(JSON.stringify({ pages: 1, revisions: 1, audit_ids: [4] }), {
+      new Response(JSON.stringify({ pages: 1, revisions: 1, conflicts: 0, audit_ids: [4] }), {
         status: 201,
         headers: { 'content-type': 'application/json' },
       }),

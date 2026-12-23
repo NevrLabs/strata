@@ -171,7 +171,7 @@ export async function buildsIngestRoute(
     return jsonResponse({ error: 'compile relay fetch failed' }, 502);
   }
   const parsed = parseJson(outcome.text) as
-    | { pages?: unknown; revisions?: unknown; audit_ids?: unknown; error?: unknown }
+    | { pages?: unknown; revisions?: unknown; audit_ids?: unknown; conflicts?: unknown; error?: unknown }
     | undefined;
   if (
     outcome.status >= 200 &&
@@ -179,19 +179,21 @@ export async function buildsIngestRoute(
     parsed &&
     typeof parsed.pages === 'number' &&
     typeof parsed.revisions === 'number' &&
-    Array.isArray(parsed.audit_ids)
+    Array.isArray(parsed.audit_ids) &&
+    typeof parsed.conflicts === 'number'
   ) {
     const receipt = JSON.stringify({
       pages: parsed.pages,
       revisions: parsed.revisions,
       audit_ids: parsed.audit_ids,
+      conflicts: parsed.conflicts,
     });
     try {
       await markBuildIngested(operator, id, receipt);
     } catch (error) {
       // F3: the site committed but the receipt write failed; keep running+claimed.
       console.error(
-        `compile relay build=${id} receipt write failed pages=${parsed.pages} revisions=${parsed.revisions} audit_ids=${JSON.stringify(parsed.audit_ids)}`,
+        `compile relay build=${id} receipt write failed pages=${parsed.pages} revisions=${parsed.revisions} conflicts=${parsed.conflicts} audit_ids=${JSON.stringify(parsed.audit_ids)}`,
         error instanceof Error ? error.message : 'unknown',
       );
       return jsonResponse({ error: 'compile ingest receipt could not be recorded' }, 502);
@@ -200,6 +202,7 @@ export async function buildsIngestRoute(
       ingested: parsed.pages,
       revisions: parsed.revisions,
       audit_ids: parsed.audit_ids,
+      conflicts: parsed.conflicts,
     });
   }
   const reason =

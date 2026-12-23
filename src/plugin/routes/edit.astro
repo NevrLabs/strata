@@ -31,6 +31,9 @@ const title = target ? `Edit: ${target.title || path}` : blind ? "You can't edit
     <code>{path}</code>
     <a href={historyHref}>History</a>
     {target?.source === 'repo' && <strong>Synced from git: read-only here.</strong>}
+    {target?.source === 'compiler' && (
+      <strong>Compiled from a project source; the compiler owns it: read-only here.</strong>
+    )}
     {target !== null && target.head_revision_id !== target.published_revision_id && (
       <span>Unpublished changes.</span>
     )}

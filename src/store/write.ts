@@ -43,7 +43,7 @@ export interface EditTarget {
   project_id: number;
   path: string;
   status: 'draft' | 'published' | 'archived';
-  source: 'web' | 'repo';
+  source: 'web' | 'repo' | 'compiler';
   head_revision_id: number | null;
   published_revision_id: number | null;
   title: string;
@@ -180,6 +180,9 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
   // A path that exists but is hidden (archived, or above clearance) is a miss (K2).
   if (!target && row) throw new WriteError(404, 'not found');
   if (target?.source === 'repo') throw new WriteError(409, 'this page is synced from git and read-only in Strata');
+  if (target?.source === 'compiler') {
+    throw new WriteError(409, 'this page is compiled from a project source; the compiler owns it and it is read-only in Strata');
+  }
   // §6/K9: the checks above and the CAS below must be about one head.
   if (base !== (target?.head_revision_id ?? null)) {
     if (!target) throw new WriteError(404, 'not found');
@@ -341,6 +344,9 @@ export async function publishRevision(
   const target = visible(reader, path === '' ? null : await readTarget(path));
   if (!target) throw new WriteError(404, 'not found');
   if (target.source === 'repo') throw new WriteError(409, 'this page is synced from git and read-only in Strata');
+  if (target.source === 'compiler') {
+    throw new WriteError(409, 'this page is compiled from a project source; the compiler owns it and it is read-only in Strata');
+  }
 
   // §2 filters a revision above this reader's clearance, so K2's 404 covers it.
   const revision =
@@ -408,6 +414,9 @@ export async function archivePage(reader: Reader, path: string): Promise<{ page_
     throw new WriteError(404, 'not found');
   }
   if (row.source === 'repo') throw new WriteError(409, 'this page is synced from git and read-only in Strata');
+  if (row.source === 'compiler') {
+    throw new WriteError(409, 'this page is compiled from a project source; the compiler owns it and it is read-only in Strata');
+  }
 
   // The batch swaps only on the head checked above, as save does (F2, R2-P3 N2):
   // a head saved in between (possibly above this manager's clearance) makes the

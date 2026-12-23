@@ -32,7 +32,7 @@ export const POST: APIRoute = async ({ request, rewrite }) => {
   try {
     const result = await compileImport(operatorReader(), body);
     return jsonResponse(
-      { pages: result.pages, revisions: result.revisions, audit_ids: result.auditIds },
+      { pages: result.pages, revisions: result.revisions, audit_ids: result.auditIds, conflicts: result.conflicts },
       201,
     );
   } catch (error) {

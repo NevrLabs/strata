@@ -54,6 +54,8 @@ export interface CompileIngestResult {
   pages: number;
   revisions: number;
   auditIds: number[];
+  /** K14: entries left alone because another source owns the page (audited `sync_conflict`). */
+  conflicts: number;
 }
 
 interface Target {
@@ -215,6 +217,7 @@ export async function compileImport(reader: Reader, batch: unknown): Promise<Com
   const actor = reader.sub ?? 'operator';
   const statements: D1PreparedStatement[] = [];
   const writeOffsets: number[] = [];
+  const conflictOffsets: number[] = [];
   for (const target of targets) {
     writeOffsets.push(statements.length);
     const detail = JSON.stringify({
@@ -291,25 +294,31 @@ export async function compileImport(reader: Reader, batch: unknown): Promise<Com
     );
   }
   for (const conflict of conflicts) {
+    conflictOffsets.push(statements.length);
     statements.push(
       env.DB.prepare(
         `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
          SELECT p.project_id, ?, 'sync_conflict', p.id, NULL, NULL, NULL,
                 json_object('path', p.path, 'originPath', ?, 'source', p.source)
-         FROM pages p WHERE p.path = ? AND p.project_id = ?`,
+         FROM pages p WHERE p.path = ? AND p.project_id = ?
+         RETURNING id`,
       ).bind(actor, conflict.putPath, conflict.path, conflict.projectId),
     );
   }
 
   const results = statements.length > 0 ? await env.DB.batch(statements) : [];
   let landed = 0;
+  let conflictsCount = 0;
   const auditIds: number[] = [];
   for (const offset of writeOffsets) {
     // `RETURNING id` on the revision insert reports the row the guard let in.
     if (results[offset + 1].results.length === 1) {
       landed += 1;
       auditIds.push(results[offset + 2].meta.last_row_id);
+    } else {
+      conflictsCount += 1;
     }
   }
-  return { pages: landed, revisions: landed, auditIds };
+  for (const offset of conflictOffsets) conflictsCount += results[offset].results.length;
+  return { pages: landed, revisions: landed, auditIds, conflicts: conflictsCount };
 }
