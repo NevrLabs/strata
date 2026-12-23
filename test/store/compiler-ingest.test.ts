@@ -237,7 +237,7 @@ describe('compiler ingest (C1, K18, K12)', () => {
     expect(await getPage(operator(), '/midfail/ok')).toBeNull();
   });
 
-  it('F4: web rows carry origin_path = put path; a synced row keeps its own', async () => {
+  it('F4: compiler rows carry origin_path = put path; a synced row is left alone (K14)', async () => {
     await ensureProjects();
     await compileImport(operator(), batchOf([pageOf('index.md', { level: 1 })], 'docs'));
     const home = await getPage(operator(), '/docs');
@@ -248,8 +248,10 @@ describe('compiler ingest (C1, K18, K12)', () => {
        VALUES ((SELECT id FROM projects WHERE slug = 'root'), '/synced', 'Synced', 'published', 'repo', 'docs/synced.md')`,
     );
     await compileImport(operator(), batchOf([pageOf('synced.md')], 'root'));
-    const synced = await getPage(operator(), '/synced');
-    expect(synced?.origin_path).toBe('docs/synced.md');
+    const synced = await allRows<{ origin_path: string; source: string; head_revision_id: number | null }>(
+      `SELECT origin_path, source, head_revision_id FROM pages WHERE path = '/synced'`,
+    );
+    expect(synced).toEqual([{ origin_path: 'docs/synced.md', source: 'repo', head_revision_id: null }]);
   });
 
   it('F7: a batch with files is refused with zero rows', async () => {

@@ -55,7 +55,7 @@ describe('Bun env activation boundaries (#66)', () => {
       // A statement must not carry the owner connection as a reachable property.
       expect('sqlite' in prepare('SELECT 1')).toBe(false);
       const row = await prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
-      expect(row?.n).toBe(9);
+      expect(row?.n).toBe(10);
       expect(lstatSync(join(dir, 'db.sqlite')).mode & 0o777).toBe(0o600);
       const files = lstatSync(join(dir, 'files'));
       expect(files.mode & 0o777).toBe(0o700);
@@ -367,7 +367,7 @@ describe('Bun env activation boundaries (#66)', () => {
       const bindings = initBunEnv(dir);
       const { prepare } = bindings.DB;
       const row = await prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
-      expect(row?.n).toBe(9);
+      expect(row?.n).toBe(10);
     } finally {
       process.chdir(previous);
       closeBunEnv();
