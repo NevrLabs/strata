@@ -1367,10 +1367,10 @@ jobs:
 
           cat > /tmp/r3-build.ts <<'EOF'
           const out = await Bun.build({
-            entrypoints: ["./test/bun/r3-provision.ts"],
+            entrypoints: ["./test/bun/r3-provision.ts", "./test/bun/r3-inspect.ts"],
             target: "bun",
             outdir: "/tmp/r3-build",
-            naming: "entry.mjs",
+            naming: "[name].mjs",
             plugins: [
               {
                 name: "strata-config",
@@ -1408,7 +1408,7 @@ jobs:
             STRATA_REGISTRY_KEY=QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE= \
             STRATA_BEARER_KEYS="test-k1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=,test-k0:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=" \
             STRATA_OPERATORS="op-seed-1,op-seed-2" \
-            bun /tmp/r3-build/entry.mjs > /tmp/r3-provision.log 2>&1
+            bun /tmp/r3-build/r3-provision.mjs > /tmp/r3-provision.log 2>&1
           provision_rc=$?
           site_ids=$(grep -c '^R3_SITE_[AB]_ID=' "$R3_DATA/sites.env" 2>/dev/null || echo 0)
           echo "R3_RESULT label=r3-provisioned rc=$([ "$provision_rc" = 0 ] && echo 0 || echo 1) sites=$site_ids" | tee -a /tmp/r3-results.txt
@@ -1420,6 +1420,7 @@ jobs:
               STRATA_REGISTRY_KEY=QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE= \
               STRATA_BEARER_KEYS="test-k1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=,test-k0:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=" \
               R3_PROBE_LOG=/tmp/r3-probes.log \
+              R3_INSPECT_ENTRY=/tmp/r3-build/r3-inspect.mjs \
               bash test/bun/r3-rehearsal.sh > /tmp/r3-probes.log 2>&1
             probe_rc=$?
           else

@@ -239,9 +239,11 @@ else
   result r3-boot-requires-host 1 "rc=$nohost_rc named=$nohost_named"
 fi
 
-# K16: the registry dump through the store's test support (no inline SQL).
+# K16: the registry dump through the store's test support (no inline SQL). The
+# built entry: the store's registry modules import `cloudflare:workers`, which
+# only the bundled build resolves.
 DB_FILE="$R3_DATA/registry.db" OUT_FILE="$R3_DATA/registry-rows.txt" \
-  bun test/bun/r3-inspect.ts >/tmp/r3-inspect.log 2>&1
+  bun "${R3_INSPECT_ENTRY:-test/bun/r3-inspect.ts}" >/tmp/r3-inspect.log 2>&1
 inspect_rc=$?
 
 env_ok=no
@@ -302,7 +304,8 @@ fi
 # H4: a failed inspection reports the error class only, never a log line.
 inspect_err=none
 if [ "$inspect_rc" != 0 ]; then
-  inspect_err=$(grep -m1 -oE '[A-Za-z]+Error' /tmp/r3-inspect.log | head -1 || true)
+  inspect_err=$(grep -m1 -oE '"error": "[A-Za-z]+"' "$R3_DATA/registry-rows.txt" 2>/dev/null |
+    cut -d'"' -f4 || true)
   inspect_err=${inspect_err:-unknown}
 fi
 if [ "$env_ok" = yes ] && [ "$inspect_rc" = 0 ] && [ "$scan_leak" = no ] &&

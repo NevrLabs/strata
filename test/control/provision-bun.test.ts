@@ -111,7 +111,14 @@ class FsPort implements BunSitePort {
       mkdirSync(dir, { mode: 0o700 });
       writeFileSync(join(dir, 'sentinel.txt'), 'keep', { mode: 0o600 });
     }
-    // Exclusive, like the real port: a pre-existing tree is refused with EEXIST.
+    // Exclusive, like the real port: a pre-existing tree is refused. The check
+    // is explicit because the workerd test runtime's mkdirSync does not raise
+    // on an existing path.
+    if (existsSync(dir)) {
+      throw Object.assign(new Error(`bun-site: refusing existing site directory ${dir}`), {
+        code: 'EEXIST',
+      });
+    }
     mkdirSync(dir, { mode: 0o700 });
     chmodSync(dir, 0o700);
     return { dir };
