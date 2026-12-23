@@ -180,6 +180,9 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
   // A path that exists but is hidden (archived, or above clearance) is a miss (K2).
   if (!target && row) throw new WriteError(404, 'not found');
   if (target?.source === 'repo') throw new WriteError(409, 'this page is synced from git and read-only in Strata');
+  if (target?.source === 'compiler') {
+    throw new WriteError(409, 'this page is compiled from a project source; the compiler owns it and it is read-only in Strata');
+  }
   // §6/K9: the checks above and the CAS below must be about one head.
   if (base !== (target?.head_revision_id ?? null)) {
     if (!target) throw new WriteError(404, 'not found');
