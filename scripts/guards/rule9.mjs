@@ -122,7 +122,7 @@ export function rule9({ smoke, ci, wrangler, idpExists }) {
   const startLine = ciLines.findIndex((line) => /^\s*(?:- run:\s*)?node scripts\/smoke-idp\.mjs /.test(line));
   if (secretLines.size === 0 || !issuerBesideEvery || writerSteps.size === 0) {
     failures.push('smoke: a bindings file the smoke step writes names no loopback OIDC_ISSUER beside every session secret, or no active write of the bindings file remains');
-  } else if (smokeStep === -1 || startLine === -1) {
+  } else if (smokeStep === -1 || startLine === -1 || stepOf(startLine) !== smokeStep || !writerSteps.has(smokeStep)) {
     failures.push('smoke: the step that runs scripts/smoke.sh neither starts scripts/smoke-idp.mjs beside the preview nor writes the bindings file in that step');
   }
   // The live issuer is refused wherever it appears — a new writer, an appended line,
