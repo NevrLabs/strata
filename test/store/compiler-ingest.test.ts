@@ -364,7 +364,7 @@ describe('compiler ingest (C1, K18, K12)', () => {
       batchOf([pageOf('all-conflict.md', { title: 'Compiled' })], 'docs'),
     );
 
-    expect(result.conflicts).toBe(1);
+    expect((result as { conflicts?: number }).conflicts).toBe(1);
     expect(result.pages).toBe(0);
     expect(result.revisions).toBe(0);
     expect(result.auditIds).toEqual([]);
@@ -392,7 +392,7 @@ describe('compiler ingest (C1, K18, K12)', () => {
       batchOf([pageOf('draft-web.md', { title: 'Compiled', draft: true })], 'docs'),
     );
 
-    expect(result.conflicts).toBe(1);
+    expect((result as { conflicts?: number }).conflicts).toBe(1);
     expect(result.pages).toBe(0);
     expect(result.revisions).toBe(0);
     const after = await getPage(operator(), '/docs/draft-web');
