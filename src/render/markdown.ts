@@ -203,6 +203,113 @@ export function renderMarkdown(
   return { html: md.renderer.render(tokens, md.options, {}), headings };
 }
 
+/** A text run back in Markdown must not be re-read as markup. */
+const MD_SPECIAL = /[\\`*_~[\]]/g;
+const escapeMd = (text: string): string => text.replace(MD_SPECIAL, '\\$&');
+
+/**
+ * One inline token's children as Markdown, after `renderMarkdown`'s decision:
+ * a hidden link's open and close are skipped, leaving its text (K3). Only the
+ * inline runs that carried a hidden link are rebuilt; every other byte of the
+ * stored source stays as it is.
+ */
+function inlineMarkdown(children: Token[]): string {
+  let out = '';
+  const hrefs: string[] = [];
+  for (const token of children) {
+    if (token.hidden) {
+      if (token.type === 'link_open') hrefs.push('');
+      else if (token.type === 'link_close') hrefs.pop();
+      continue;
+    }
+    switch (token.type) {
+      case 'text':
+      case 'text_special':
+        out += escapeMd(token.content);
+        break;
+      case 'code_inline':
+        out += `${token.markup}${token.content}${token.markup}`;
+        break;
+      case 'softbreak':
+        out += '\n';
+        break;
+      case 'hardbreak':
+        out += '\\\n';
+        break;
+      case 'strong_open':
+      case 'strong_close':
+      case 'em_open':
+      case 'em_close':
+      case 's_open':
+      case 's_close':
+        out += token.markup;
+        break;
+      case 'link_open':
+        hrefs.push(String(token.attrGet('href') ?? ''));
+        out += '[';
+        break;
+      case 'link_close':
+        out += `](${hrefs.pop() ?? ''})`;
+        break;
+      case 'image':
+        out += `![${escapeMd(token.content)}](${String(token.attrGet('src') ?? '')})`;
+        break;
+      default:
+        out += escapeMd(token.content);
+    }
+  }
+  return out;
+}
+
+/**
+ * K3/F1: the Markdown twin's body — the page's stored Markdown with the same
+ * link decision as `renderMarkdown`: a link to a page this reader may not see
+ * (or that does not exist) becomes its text, so the twin never links a hidden
+ * page. Visible links, code, tables and the rest of the source are untouched.
+ */
+export function markdownForReader(
+  body: string,
+  options: { currentPath: string; visible: ReadonlySet<string>; fromIndex?: boolean },
+): string {
+  const tokens = md.parse(body, {});
+  // Line starts, so each inline run is located inside its own block's lines:
+  // identical text inside a code fence is never touched.
+  const lineStarts = [0];
+  for (let index = 0; index < body.length; index += 1) if (body[index] === '\n') lineStarts.push(index + 1);
+  let out = '';
+  let cursor = 0;
+  for (const token of tokens) {
+    if (token.type !== 'inline' || !token.children) continue;
+    const children = token.children;
+    let hidden = false;
+    for (let index = 0; index < children.length; index += 1) {
+      const open = children[index]!;
+      if (open.type !== 'link_open') continue;
+      const link = resolvePageLinkOnce(String(open.attrGet('href') ?? ''), options.currentPath, options.fromIndex);
+      if (!link || options.visible.has(link.path)) continue;
+      open.hidden = true;
+      for (let close = index + 1; close < children.length; close += 1) {
+        if (children[close]!.type === 'link_close') {
+          children[close]!.hidden = true;
+          index = close;
+          break;
+        }
+      }
+      hidden = true;
+    }
+    // The inline token's content is the block's own inline source, in document
+    // order; splice over its occurrence so the rest of the source is verbatim.
+    const from = token.map ? (lineStarts[token.map[0]] ?? cursor) : cursor;
+    const to = token.map ? (lineStarts[token.map[1]] ?? body.length) : body.length;
+    const at = body.indexOf(token.content, Math.max(from, cursor));
+    if (at === -1 || at + token.content.length > to) continue;
+    if (hidden) out += body.slice(cursor, at) + inlineMarkdown(children);
+    else out += body.slice(cursor, at + token.content.length);
+    cursor = at + token.content.length;
+  }
+  return out + body.slice(cursor);
+}
+
 const ENTITIES: Record<string, string> = {
   '&amp;': '&',
   '&lt;': '<',

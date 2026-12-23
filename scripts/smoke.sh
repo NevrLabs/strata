@@ -218,41 +218,6 @@ else
   bad "/docs/ did not render the D1 page"
 fi
 
-# G-suffix: this Astro build must route the .md suffix to the same page route,
-# while the unsuffixed URL continues to resolve as HTML. The seeded /public page
-# carries its own clause ("The needle is here"); both spellings must render it,
-# the root page's twin spelling is /docs/.md, and a missing page's .md is 404.
-twin_probe_code=$(curl -s -o twin-probe.html -w '%{http_code}' "$BASE/docs/public.md")
-html_probe_code=$(curl -s -o html-probe.html -w '%{http_code}' "$BASE/docs/public")
-if [ "$twin_probe_code" = 200 ] && grep -q 'The needle is here' twin-probe.html && grep -q 'sl-markdown-content' twin-probe.html; then
-  ok "f1-g-suffix /docs/public.md routes to the page route"
-else
-  bad "f1-g-suffix /docs/public.md returned $twin_probe_code or missed the seeded page"
-fi
-if [ "$html_probe_code" = 200 ] && grep -q 'The needle is here' html-probe.html; then
-  ok "f1-g-suffix /docs/public remains the HTML page route"
-else
-  bad "f1-g-suffix /docs/public returned $html_probe_code or missed the seeded page"
-fi
-if grep -q 'The needle is here' twin-probe.html && grep -q 'The needle is here' html-probe.html &&
-  grep -q 'Public notes' twin-probe.html && grep -q 'Public notes' html-probe.html; then
-  ok "f1-g-suffix both spellings render the same seeded page"
-else
-  bad "f1-g-suffix the two spellings did not render the same seeded page"
-fi
-root_twin_code=$(curl -s -o root-twin-probe.html -w '%{http_code}' "$BASE/docs/.md")
-if [ "$root_twin_code" = 200 ] && grep -q 'served from' root-twin-probe.html; then
-  ok "f1-g-suffix /docs/.md routes the root page"
-else
-  bad "f1-g-suffix /docs/.md returned $root_twin_code or missed the root page"
-fi
-missing_twin_code=$(curl -s -o missing-twin-probe.html -w '%{http_code}' "$BASE/docs/missing-page.md")
-if [ "$missing_twin_code" = 404 ]; then
-  ok "f1-g-suffix /docs/missing-page.md is the one 404"
-else
-  bad "f1-g-suffix /docs/missing-page.md returned $missing_twin_code"
-fi
-
 # --- K2: one 404, byte-identical for hidden and missing ------------------------
 hdrs() { curl -s -o /dev/null -D - "$1" | tr -d '\r' | grep -viE '^date:' | sort; }
 body() { curl -s "$1"; }
