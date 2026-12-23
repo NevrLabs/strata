@@ -48,7 +48,7 @@ TOKEN_B=$(sed -n 's/^OPERATOR_TOKEN=//p' "$ENV_B" | head -1)
 
 # The two curl config writers: the credential is on stdin, never a command line.
 bearer_cfg() { printf 'header = "%s %s"\n' 'Authorization: Bearer' "$1"; }
-cookie_cfg() { printf 'header = "%s %s=%s"\n' 'Cookie' '__Host-strata' "$1"; }
+cookie_cfg() { printf 'header = "%s: %s=%s"\n' 'Cookie' '__Host-strata' "$1"; }
 
 TOKEN_FILE=$(mktemp /tmp/r3-canary.XXXXXX)
 chmod 600 "$TOKEN_FILE"

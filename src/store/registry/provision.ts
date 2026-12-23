@@ -33,6 +33,36 @@ export async function nextSiteId(_operator: Operator): Promise<number> {
   return Number(row?.id ?? 1);
 }
 
+/** R3 test support: a read-only view of the registry's provisioning rows (K1: the store owns the SQL). */
+export interface ProvisioningLedger {
+  sites: Record<string, unknown>[];
+  audits: Record<string, unknown>[];
+  secrets: Record<string, unknown>[];
+  attempts: Record<string, unknown>[];
+}
+
+export interface LedgerDb {
+  prepare(sql: string): { all<T = Record<string, unknown>>(): Promise<{ results: T[] }> };
+}
+
+export async function readProvisioningLedger(db: LedgerDb): Promise<ProvisioningLedger> {
+  const sites = await db
+    .prepare(
+      `SELECT id, slug, name, domain, runtime, target, db_ref, files_ref, oidc_issuer, oidc_client_ref,
+              operator_token_sha256, provisioned_at
+         FROM sites ORDER BY id`,
+    )
+    .all();
+  const audits = await db
+    .prepare(`SELECT action, status, detail_json, trace_id FROM registry_audit ORDER BY id`)
+    .all();
+  const secrets = await db.prepare(`SELECT kind, name, ciphertext FROM secrets ORDER BY id`).all();
+  const attempts = await db
+    .prepare(`SELECT id, trace_id, state, created_dir, data_ref FROM provision_attempts ORDER BY id`)
+    .all();
+  return { sites: sites.results, audits: audits.results, secrets: secrets.results, attempts: attempts.results };
+}
+
 export interface ProvisionStepReceipt {
   site_id: number;
   step: string;

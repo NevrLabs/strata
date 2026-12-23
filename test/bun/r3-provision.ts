@@ -14,8 +14,10 @@ import { closeBunEnv, initBunControlEnv } from '../../src/bun/control-env';
 import { provisionBunSite, ProvisionBunError } from '../../src/control/provision-bun';
 import { createSession } from '../../src/auth/sessions';
 import { closeBunDb, openBunDb } from '../../src/store/bun-db';
+import { localRestrictedMode } from '../../src/store/projects';
 import { closeOpenRegistries, openBunRegistry } from '../../src/store/registry/bun-registry';
 import { bunSitePort } from '../../src/store/registry/bun-site';
+import { readProvisioningLedger } from '../../src/store/registry/provision';
 import type { Operator } from '../../src/store/registry/types';
 
 const dataRootValue = process.env.R3_DATA_ROOT;
@@ -170,10 +172,7 @@ try {
   ] as const) {
     const db = openBunDb(receipt.paths.db);
     try {
-      const modeRow = await db
-        .prepare(`SELECT restricted_mode FROM site WHERE id = 1`)
-        .first<{ restricted_mode: string }>();
-      modes[name] = modeRow?.restricted_mode ?? 'missing';
+      modes[name] = await localRestrictedMode(db);
       const cookie = await createSession(
         { DB: db },
         {
@@ -205,13 +204,12 @@ try {
   );
 
   // H1: a pre-existing site directory with a sentinel survives a failed attempt.
-  const nextRow = await registry
-    .prepare(
-      `SELECT COALESCE(MAX(id), 0) + 1 AS id
-         FROM (SELECT id FROM sites UNION ALL SELECT id FROM provision_attempts)`,
-    )
-    .first<{ id: number }>();
-  const next = Number(nextRow?.id ?? 0);
+  const beforeLedger = await readProvisioningLedger(registry);
+  const ids = [
+    ...beforeLedger.sites.map((row) => Number(row.id ?? 0)),
+    ...beforeLedger.attempts.map((row) => Number(row.id ?? 0)),
+  ];
+  const next = Math.max(0, ...ids) + 1;
   const sentinelDir = join(resolve(dataRoot), 'sites', String(next));
   mkdirSync(sentinelDir, { mode: 0o700 });
   writeFileSync(join(sentinelDir, 'sentinel.txt'), 'keep', { mode: 0o600 });
@@ -238,10 +236,10 @@ try {
   }
   const sentinelPath = join(sentinelDir, 'sentinel.txt');
   const sentinel = existsSync(sentinelPath) && readFileSync(sentinelPath, 'utf8') === 'keep';
-  const attemptRow = await registry
-    .prepare(`SELECT state, created_dir FROM provision_attempts WHERE id = ?`)
-    .bind(next)
-    .first<{ state: string; created_dir: number }>();
+  const afterLedger = await readProvisioningLedger(registry);
+  const attemptRow = afterLedger.attempts.find((row) => Number(row.id) === next) as
+    | { state?: string; created_dir?: number }
+    | undefined;
   result(
     'r3-cleanup-owned-only',
     cleanupThrew && sentinel && attemptRow?.state === 'failed' && attemptRow?.created_dir === 0,

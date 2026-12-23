@@ -1429,7 +1429,12 @@ jobs:
           kill "$idp" 2>/dev/null || true
 
           run_verdict() {
-            cat /tmp/r3-results.txt /tmp/r3-probes.log > /tmp/r3-all.txt
+            # One line per label (last wins): a red is one line, never duplicated.
+            cat /tmp/r3-results.txt /tmp/r3-probes.log | awk '/^R3_RESULT label=/ {
+              label = $2; sub(/^label=/, "", label)
+              if (!(label in seen)) { seen[label] = 1; order[++n] = label }
+              line[label] = $0
+            } END { for (i = 1; i <= n; i++) print line[order[i]] }' > /tmp/r3-all.txt
             . "$RUNNER_TEMP/strict-labels.sh" || return 1
             local labels="r3-provisioned r3-two-sites-cookie-anonymous r3-two-sites-agent-401 r3-two-sites-operator-404 r3-unknown-host-refused r3-swapped-env-refused r3-receipt-no-secret r3-files-complete r3-restricted-mode-applied r3-cleanup-owned-only r3-boot-requires-host"
             local missing=0
