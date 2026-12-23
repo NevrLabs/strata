@@ -351,7 +351,7 @@ identical f1-twin-hidden-vs-missing "$BASE/docs/internal.md" "$BASE/docs/nothing
 
 curl -s -o /tmp/b2-twin-missing.out "$BASE/docs/nothing-here.md"
 anon_twin=$(curl -s -o /tmp/b2-twin-anon.out -w '%{http_code}' "$BASE/docs/internal.md")
-cleared_twin=$(curl -s -o /tmp/b2-twin-cleared.md -H "Cookie: $COOKIE" -w '%{http_code}' "$BASE/docs/internal.md")
+cleared_twin=$(curl -s -o /tmp/b2-twin-cleared.md -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/internal.md")
 if [ "$anon_twin" = 404 ] && cmp -s /tmp/b2-twin-anon.out /tmp/b2-twin-missing.out &&
   [ "$cleared_twin" = 200 ] && grep -q 'Hidden at level 2' /tmp/b2-twin-cleared.md; then
   result f1-twin-level-404 0 "anonymous_status=$anon_twin matches_missing=true cleared_status=$cleared_twin body_has_level2=true"
@@ -359,13 +359,13 @@ else
   result f1-twin-level-404 1 "anonymous_status=$anon_twin matches_missing=$(cmp -s /tmp/b2-twin-anon.out /tmp/b2-twin-missing.out && echo true || echo false) cleared_status=$cleared_twin"
 fi
 
-twin_code=$(curl -s -o /tmp/b2-twin.md -D /tmp/b2-twin.hdr -H "Cookie: $COOKIE" -w '%{http_code}' "$BASE/docs/internal.md")
+twin_code=$(curl -s -o /tmp/b2-twin.md -D /tmp/b2-twin.hdr -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/internal.md")
 twin_ct=$(hval /tmp/b2-twin.hdr content-type)
 twin_cc=$(hval /tmp/b2-twin.hdr cache-control | tr '[:upper:]' '[:lower:]')
 llms_code=$(curl -s -o /tmp/b2-llms.txt -D /tmp/b2-llms.hdr -w '%{http_code}' "$BASE/llms.txt")
 llms_ct=$(hval /tmp/b2-llms.hdr content-type)
 llms_cc=$(hval /tmp/b2-llms.hdr cache-control | tr '[:upper:]' '[:lower:]')
-curl -s -D /tmp/b2-html.hdr -o /dev/null -H "Cookie: $COOKIE" "$BASE/docs/internal"
+curl -s -D /tmp/b2-html.hdr -o /dev/null -H "Cookie: __Host-strata=$COOKIE" "$BASE/docs/internal"
 html_link=$(hval /tmp/b2-html.hdr link)
 html_csp=$(hval /tmp/b2-html.hdr content-security-policy)
 curl -s -D /tmp/b2-missing.hdr -o /dev/null "$BASE/docs/nothing-here"
@@ -383,7 +383,7 @@ else
 fi
 
 anon_llms=$(curl -s "$BASE/llms.txt")
-cleared_llms=$(curl -s -H "Cookie: $COOKIE" "$BASE/llms.txt")
+cleared_llms=$(curl -s -H "Cookie: __Host-strata=$COOKIE" "$BASE/llms.txt")
 if printf '%s' "$anon_llms" | grep -qF '/docs/.md' &&
   ! printf '%s' "$anon_llms" | grep -qF '/docs/internal.md' &&
   ! printf '%s' "$anon_llms" | grep -qF 'Internal' &&
@@ -398,7 +398,7 @@ fi
 # K7/P4: the twin is the cookie surface — an Authorization header buys nothing.
 # The bearer string is a throwaway constant, not a credential.
 bearer_code=$(curl -s -o /tmp/b2-twin-bearer.out -w '%{http_code}' -H 'Authorization: Bearer b2-throwaway-bearer' "$BASE/docs/internal.md")
-cookie_twin_code=$(curl -s -o /dev/null -H "Cookie: $COOKIE" -w '%{http_code}' "$BASE/docs/internal.md")
+cookie_twin_code=$(curl -s -o /dev/null -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/internal.md")
 if [ "$bearer_code" = 404 ] && cmp -s /tmp/b2-twin-bearer.out /tmp/b2-twin-missing.out && [ "$cookie_twin_code" = 200 ]; then
   result f1-twin-bearer-anonymous 0 "bearer_status=$bearer_code matches_missing=true cookie_status=$cookie_twin_code"
 else
@@ -411,8 +411,8 @@ reads_before=$(audit_count read) || { reads_before=''; result "count-f1-twin-rea
 views_before=$(audit_count llms_view) || { views_before=''; result "count-f1-llms-view-before" 1 "the count command failed"; }
 require_count f1-twin-read-before "$reads_before"
 require_count f1-llms-view-before "$views_before"
-twin_audit_code=$(curl -s -o /tmp/b2-twin-audit.md -H "Cookie: $COOKIE" -w '%{http_code}' "$BASE/docs/top-secret.md")
-llms_audit_code=$(curl -s -o /dev/null -H "Cookie: $COOKIE" -w '%{http_code}' "$BASE/llms.txt")
+twin_audit_code=$(curl -s -o /tmp/b2-twin-audit.md -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret.md")
+llms_audit_code=$(curl -s -o /dev/null -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/llms.txt")
 reads_after=$(audit_count read) || { reads_after=''; result "count-f1-twin-read-after" 1 "the count command failed"; }
 views_after=$(audit_count llms_view) || { views_after=''; result "count-f1-llms-view-after" 1 "the count command failed"; }
 require_count f1-twin-read-after "$reads_after"
@@ -424,9 +424,9 @@ BEGIN
 END;
 SQL
 run_sql "$SQL_DIR/f1-fail-audit.sql" || { result f1-twin-audit-fail-closed 1 "the failing audit trigger could not be installed"; exit 1; }
-twin_fail_code=$(curl -s -o /tmp/b2-twin-fail.out -D /tmp/b2-twin-fail.hdr -H "Cookie: $COOKIE" -w '%{http_code}' "$BASE/docs/top-secret.md")
+twin_fail_code=$(curl -s -o /tmp/b2-twin-fail.out -D /tmp/b2-twin-fail.hdr -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/top-secret.md")
 twin_fail_cc=$(hval /tmp/b2-twin-fail.hdr cache-control)
-llms_fail_code=$(curl -s -o /tmp/b2-llms-fail.out -w '%{http_code}' -H "Cookie: $COOKIE" "$BASE/llms.txt")
+llms_fail_code=$(curl -s -o /tmp/b2-llms-fail.out -w '%{http_code}' -H "Cookie: __Host-strata=$COOKIE" "$BASE/llms.txt")
 run_sql "$DROP_SQL" || { result f1-twin-audit-fail-closed 1 "the failing audit trigger could not be dropped"; exit 1; }
 twin_fail_bytes=$(wc -c </tmp/b2-twin-fail.out | tr -d ' ')
 twin_leaked=no
