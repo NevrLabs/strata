@@ -302,4 +302,31 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
     expect(broken).not.toBe(ci);
     expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
   });
+
+  // Round 9 (CodeRabbit's last pass on `03d6002`, before it paused): a bare
+  // target may end at `)`, an escaped `\)` is no word end, the `- run:` prefix
+  // is not part of the command, and `:`/`true` do not execute their arguments.
+  it('accepts a bare target that ends before a closing parenthesis — a subshell writes too', () => {
+    const wrapped = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings[^\n]*)' > "\$GITHUB_WORKSPACE\/dist\/server\/\.dev\.vars\.next"/m, '$1($2\' > $GITHUB_WORKSPACE/dist/server/.dev.vars.next)');
+    expect(wrapped).not.toBe(ci);
+    expect(rule9({ ...files, ci: wrapped })).toEqual([]);
+  });
+
+  it('fails an issuer-free secret writer hidden behind an escaped `\\)#` — an escaped parenthesis is no word end', () => {
+    const broken = ci.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; echo x\\)# ; ${secretOnlyWriter} > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"`);
+    expect(broken).not.toBe(ci);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('accepts a one-line diagnostic step that echoes the smoke command — `- run: echo …` is not a run', () => {
+    const withDiagnostic = ci.replace(/^(\s*)- name: Smoke test the built Worker/m, '      - run: echo bash scripts/smoke.sh\n$1- name: Smoke test the built Worker');
+    expect(withDiagnostic).not.toBe(ci);
+    expect(rule9({ ...files, ci: withDiagnostic })).toEqual([]);
+  });
+
+  it('fails a start that is an argument of `:` — not an executed command', () => {
+    const broken = ci.replace(/^(\s*)node scripts\/smoke-idp\.mjs /m, '$1: node scripts/smoke-idp.mjs ');
+    expect(broken).not.toBe(ci);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
 });
