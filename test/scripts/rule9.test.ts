@@ -265,4 +265,41 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
     expect(broken).not.toBe(ci);
     expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
   });
+
+  // Round 8 (CodeRabbit's replies on round 7): `>>` is one redirect and `2>>` is
+  // stderr twice over; a digit glued to an argument is no descriptor; each smoke
+  // step is checked for its own start; a smoke command is in command position, an
+  // unquoted argument to echo is not a run.
+  it('fails a `2>>` standing in for the writer — the second `>` is not a fresh redirect', () => {
+    const broken = onChecksum(`true 2>> "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"`);
+    expect(broken).not.toBe(withoutWriter);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('accepts a redirect after an argument that ends in a digit — `x2> path` is stdout', () => {
+    const explicit = ci.replace(/^(\s*printf '# a rebuild emitted new bindings[^\n]*)' > ("\$GITHUB_WORKSPACE\/dist\/server\/\.dev\.vars\.next")/m, `$1' x2> $2`);
+    expect(explicit).not.toBe(ci);
+    expect(rule9({ ...files, ci: explicit })).toEqual([]);
+  });
+
+  it('accepts two smoke steps, each with its own start and writer', () => {
+    const step = ci.match(/^ {6}- name: Smoke test the built Worker[\s\S]*?(?=^ {6}- name: )/m)?.[0] ?? '';
+    expect(step).not.toBe('');
+    const twice = ci.replace(step, () => `${step}${step}`);
+    expect(twice).not.toBe(ci);
+    expect(rule9({ ...files, ci: twice })).toEqual([]);
+  });
+
+  it('fails a step that mentions the smoke command unquoted in an echo — an argument is not a run', () => {
+    const start = ci.match(/^\s*node scripts\/smoke-idp\.mjs .*$/m)?.[0] ?? '';
+    const writer = ci.match(/^\s*printf '# a rebuild emitted new bindings[^\n]*$/m)?.[0] ?? '';
+    expect(start).not.toBe('');
+    expect(writer).not.toBe('');
+    const smokeRun = ci.match(/^\s*.*bash scripts\/smoke\.sh .*$/m)?.[0] ?? '';
+    expect(smokeRun).not.toBe('');
+    const decoy = `      - name: Mention the smoke\n        run: |\n          echo bash scripts/smoke.sh\n${start}\n${writer}\n`;
+    const broken = ci.replace(`${start}\n`, '').replace(`${writer}\n`, '').replace(smokeRun, () => smokeRun.replace('bash scripts/smoke.sh', 'true')).replace(/^(\s*)- name: Smoke test the built Worker/m, () => `${decoy}      - name: Smoke test the built Worker`);
+    expect(broken).not.toBe(ci);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
 });
