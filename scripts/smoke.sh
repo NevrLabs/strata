@@ -2,9 +2,9 @@
 # Boots the built Worker (astro preview runs workerd, the local D1 and R2) and
 # exercises the controls that only exist on the wire: K1's single producer of
 # pages, K2 byte-identity, K3 link and search filtering, K5 no-store, K10
-# The login probes need the smoke's fake IdP on 127.0.0.1:4603 (CI starts it; by
-#        hand: `node scripts/smoke-idp.mjs 4603 &` first).
 # attachment headers, K13, K15, and the §8 CSP hashes.
+# The login probes need the smoke's fake IdP on 127.0.0.1:4603 (CI starts it; by
+# hand: `node scripts/smoke-idp.mjs 4603 &` first).
 set -uo pipefail
 
 PORT=4321

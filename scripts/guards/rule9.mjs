@@ -20,21 +20,29 @@ export function rule9({ smoke, ci, wrangler, idpExists }) {
   if (!new RegExp(String.raw`SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER=\\?"http://127\.0\.0\.1:\d+\\?"\\n' > "\$THROWAWAY"`).test(smokeActive)) {
     failures.push('smoke: scripts/smoke.sh writes no loopback OIDC_ISSUER beside the session secret in its throwaway write');
   }
-  // A write is a redirect: `successor=$(printf … | sha256sum)` computes a checksum
-  // and proves nothing about what the step wrote, so it is not a writer.
-  const bindingsWritten = ciActive
-    .split('\n')
-    .filter((line) => line.includes('SESSION_SECRET=smoke-session-secret-0123456789abcdef') && />\s*["'$]/.test(line));
-  if (bindingsWritten.length === 0 || bindingsWritten.some((line) => !/SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER=\\?"http:\/\/127\.0\.0\.1:\d+\\?"\\n/.test(line))) {
-    failures.push('smoke: a bindings file the smoke step writes names no loopback OIDC_ISSUER beside the session secret');
+  // Every active line that carries the secret carries the loopback issuer (the
+  // step's checksum line does too, so it costs nothing), whatever its redirect
+  // style; and at least one such line is a real write of the bindings file —
+  // `successor=$(printf … | sha256sum)` computes a checksum, it writes nothing.
+  const secretLines = ciActive.split('\n').filter((line) => line.includes('SESSION_SECRET=smoke-session-secret-0123456789abcdef'));
+  if (
+    secretLines.length === 0 ||
+    secretLines.some((line) => !/SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER=\\?"http:\/\/127\.0\.0\.1:\d+\\?"\\n/.test(line)) ||
+    !secretLines.some((line) => />\s*"[^"]*\.dev\.vars(\.next)?"/.test(line))
+  ) {
+    failures.push('smoke: a bindings file the smoke step writes names no loopback OIDC_ISSUER beside the session secret, or no active write of the bindings file remains');
   }
   // A start is a command line, not a mention: a commented-out start is no start.
   if (!/^\s*node scripts\/smoke-idp\.mjs /m.test(ciActive)) {
     failures.push('smoke: the smoke step does not start scripts/smoke-idp.mjs beside the preview');
   }
-  // The live issuer is refused wherever it appears — a new writer, an appended line, another secret.
+  // The live issuer is refused wherever it appears — a new writer, an appended line,
+  // another secret — compared by host and without case, so a trailing dot or upper
+  // case cannot slip past.
   const live = wrangler.match(/"OIDC_ISSUER":\s*"([^"]+)"/)?.[1];
-  if (live && (smoke.includes(live) || ci.includes(live))) {
+  let liveHost = '';
+  try { liveHost = live ? new URL(live).hostname.toLowerCase() : ''; } catch { liveHost = ''; }
+  if (liveHost && (smoke.toLowerCase().includes(liveHost) || ci.toLowerCase().includes(liveHost))) {
     failures.push(`smoke: the live issuer ${live} is named in scripts/smoke.sh or the smoke step; only the loopback fake may be`);
   }
   if (!idpExists) {
