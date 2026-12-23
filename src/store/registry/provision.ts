@@ -143,6 +143,13 @@ export interface ProvisionCleanupResult {
 }
 
 export interface DiscardAttemptOptions {
+  /**
+   * In-process failure cleanup: the failed step already wrote its receipt, so
+   * an ordinary successful discard writes no extra one (round-1 control: the
+   * latest `site_provision` row stays the failed step). The refusal, failure
+   * and unknown outcomes still receipt.
+   */
+  inProcess?: boolean;
   /** In-process cleanup: this attempt never created a directory (createDirectory refused). */
   nothingCreated?: boolean;
 }
@@ -207,7 +214,7 @@ export async function discardProvisionAttemptTree(
 
   if (row.created_dir !== 1 || !row.data_ref) {
     if (options.nothingCreated) {
-      await receipt('ok', { outcome: 'nothing', reason: 'no-directory-created' });
+      if (!options.inProcess) await receipt('ok', { outcome: 'nothing', reason: 'no-directory-created' });
       await failProvisionAttempt(operator, traceId);
       return { outcome: 'nothing' };
     }
@@ -222,7 +229,7 @@ export async function discardProvisionAttemptTree(
     await receipt('failed', { outcome: 'failed', error_category: category });
     return { outcome: 'failed', category };
   }
-  await receipt('ok', { outcome: 'discarded', site_id: row.site_id });
+  if (!options.inProcess) await receipt('ok', { outcome: 'discarded', site_id: row.site_id });
   await failProvisionAttempt(operator, traceId);
   return { outcome: 'discarded' };
 }

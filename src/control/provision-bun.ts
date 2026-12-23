@@ -419,6 +419,7 @@ export async function provisionBunSite(
     let cleanup: ProvisionCleanupResult;
     try {
       cleanup = await discardProvisionAttemptTree(operator, traceId, port, {
+        inProcess: true,
         nothingCreated: !directoryCreated,
       });
     } catch (cleanupError) {
