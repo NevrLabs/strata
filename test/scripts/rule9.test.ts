@@ -146,7 +146,8 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
 
   it('fails redirect-shaped text inside ANSI-C quoting — `$\'…\\\'…\'` is one string', () => {
     const withoutWriter = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
-    const broken = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; echo $'it\\'s > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"'`);
+    // A function replacer: `$'` in a replacement string means "the text after the match".
+    const broken = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, (line) => `${line}; echo $'it\\'s > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"'`);
     expect(broken).not.toBe(withoutWriter);
     expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
   });
@@ -174,5 +175,39 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
 
   it('accepts the smoke write without a space before its target', () => {
     expect(rule9({ ...files, smoke: smoke.replace(write, write.replace('> "$THROWAWAY"', '>"$THROWAWAY"')) })).toEqual([]);
+  });
+
+  // Round 6 (CodeRabbit 6486751232): the payload's own line start, an unquoted
+  // escape is a literal, and a one-line `- run:` step is a step.
+
+  it('fails an issuer assignment commented out inside the payload — `\\n# OIDC_ISSUER=` is no issuer', () => {
+    const broken = ci.replace(/\\nOIDC_ISSUER=\\?"http:\/\/127\.0\.0\.1:4603\\?"\\n/g, '\\n# OIDC_ISSUER="http://127.0.0.1:4603"\\n');
+    expect(broken).not.toBe(ci);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('fails an escaped `>` standing in for the writer — `\\>` is a literal argument, not a redirect', () => {
+    const withoutWriter = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
+    const broken = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, '$1; echo x \\> "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"');
+    expect(broken).not.toBe(withoutWriter);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('accepts a one-line step that starts the fake IdP and writes the bindings', () => {
+    const start = ci.match(/^\s*node scripts\/smoke-idp\.mjs .*$/m)?.[0] ?? '';
+    expect(start).not.toBe('');
+    const payload = `SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER="http://127.0.0.1:4603"\\n`;
+    const oneLine = `      - run: node scripts/smoke-idp.mjs 4603 > "$smoke_tmp/idp.log" 2>&1 & printf '%s\\\\n' '${payload}' > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"`;
+    const moved = ci.replace(`${start}\n`, `${oneLine}\n`);
+    expect(moved).not.toBe(ci);
+    expect(rule9({ ...files, ci: moved })).toEqual([]);
+  });
+
+  it('fails when the one-line `- run:` step that starts the fake IdP is a separate step from the writers', () => {
+    const start = ci.match(/^\s*node scripts\/smoke-idp\.mjs .*$/m)?.[0] ?? '';
+    const oneLine = `      - run: node scripts/smoke-idp.mjs 4603 > "$smoke_tmp/idp.log" 2>&1 &`;
+    const moved = ci.replace(`${start}\n`, '').replace(/^(\s*)- name: Smoke test the built Worker/m, `${oneLine}\n$1- name: Smoke test the built Worker`);
+    expect(moved).not.toBe(ci);
+    expect(rule9({ ...files, ci: moved }).length).toBeGreaterThan(0);
   });
 });
