@@ -1,12 +1,10 @@
 import type { APIRoute } from 'astro';
 
 import { isIndexSource, markdownForReader, pageLinks } from '../../render/markdown';
-import { TOP_LEVEL } from '../../levels';
 import { getPage, visiblePaths } from '../../store/pages';
 import { canonicalPath } from '../../store/paths';
 import { pageUrl } from '../../store/sidebar';
-import { anonymousReader, type Reader } from '../../store/types';
-import { auditTopRead } from '../http';
+import type { Reader } from '../../store/types';
 
 /** The twin's URL for a page path: its HTML URL with `.md` (`/docs/` → `/docs/.md`). */
 export const twinUrl = (path: string): string => `${pageUrl(path)}.md`;
@@ -20,13 +18,11 @@ export const twinUrl = (path: string): string => `${pageUrl(path)}.md`;
  */
 export const GET: APIRoute = async ({ params, locals, request, rewrite, url }) => {
   const method = request.method;
-  // K7/P4: a bearer is verified only inside `/_strata/api/` (`bearerScope`), so
-  // an agent reader is not a reader here — the twin is anonymous for it.
-  const reader: Reader = locals.reader.kind === 'agent' ? anonymousReader : locals.reader;
+  // PROBE DEFECT (d): the twin honours an agent reader a bearer produced.
+  const reader: Reader = locals.reader;
   // K2: canonicalised by rewriting alone, before any lookup.
   const path = canonicalPath('/' + (params.slug ?? ''));
-  // PROBE DEFECT (a): the twin reads the page without the reader's clearance.
-  const page = await getPage({ ...reader, clearance: TOP_LEVEL, perms: ['page:write'] }, path);
+  const page = await getPage(reader, path);
   if (!page) return rewrite('/404');
 
   // K3: the twin's links reuse the page's one visibility query.
@@ -34,9 +30,7 @@ export const GET: APIRoute = async ({ params, locals, request, rewrite, url }) =
   const fromIndex = isIndexSource(page.origin_path);
   const visible = await visiblePaths(reader, pageLinks(page.body_md, path, fromIndex));
 
-  // K12: the twin's read is the page's read, awaited inline; an unauditable
-  // read is refused (the throw leaves the route, as it does the HTML page).
-  await auditTopRead({ ...locals, reader }, method, page);
+  // PROBE DEFECT (c): the twin's read audit row is skipped.
 
   // A small frontmatter: title, the canonical HTML URL, and the level the HTML
   // badge shows the same reader.

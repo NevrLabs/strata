@@ -1,7 +1,6 @@
 import type { APIRoute } from 'astro';
 
 import { audit } from '../../store/audit';
-import { TOP_LEVEL } from '../../levels';
 import { listPages } from '../../store/pages';
 import { pageLabel } from '../../store/sidebar';
 import { twinUrl } from './twin';
@@ -18,8 +17,7 @@ const linkLabel = (title: string): string => title.replace(/[\\[\]]/g, '\\$&');
 export const GET: APIRoute = async ({ locals, request }) => {
   const method = request.method;
   const reader = locals.reader;
-  // PROBE DEFECT (b): llms.txt lists every published page, whatever the reader.
-  const pages = await listPages({ ...reader, clearance: TOP_LEVEL });
+  const pages = await listPages(reader);
   if (method !== 'HEAD') {
     await audit(reader, { action: 'llms_view', detail: { kind: reader.kind, pages: pages.length } });
   }

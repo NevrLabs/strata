@@ -9,7 +9,6 @@ import { buildSidebar } from '../../store/sidebar';
 import { auditTopRead } from '../http';
 import { resolveTeaser } from '../teaser';
 import Restricted from './Restricted.astro';
-import { twinUrl } from './twin';
 
 const reader = Astro.locals.reader;
 // K2: canonicalised by rewriting alone, before any lookup.
@@ -37,10 +36,6 @@ if (!page) {
 
   // K12: a top-level read is audited inline, before the response.
   await auditTopRead(Astro.locals, Astro.request.method, page);
-
-  // F1 (§11, O16): the HTML advertises its Markdown twin; the §8 CSP is the
-  // middleware's fixed policy and does not change (K4).
-  Astro.response.headers.set('Link', `<${twinUrl(path)}>; rel="alternate"; type="text/markdown"`);
 }
 ---
 

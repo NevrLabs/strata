@@ -35,5 +35,16 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // §8: a fixed policy, never derived from the body, so an injected script stays blocked.
   if (!response.headers.has('Content-Security-Policy')) response.headers.set('Content-Security-Policy', CSP);
 
+  // F1 (§11, O16): the HTML page advertises its Markdown twin with the §8
+  // header block; the CSP above is the same fixed policy before and after (K4).
+  const pathname = context.url.pathname;
+  if (
+    response.status === 200 &&
+    pathname.startsWith('/docs/') &&
+    (response.headers.get('content-type') ?? '').startsWith('text/html')
+  ) {
+    response.headers.set('Link', `<${pathname}.md>; rel="alternate"; type="text/markdown"`);
+  }
+
   return response;
 });
