@@ -4,7 +4,8 @@ import { isIndexSource, markdownForReader, pageLinks } from '../../render/markdo
 import { getPage, visiblePaths } from '../../store/pages';
 import { canonicalPath } from '../../store/paths';
 import { pageUrl } from '../../store/sidebar';
-import type { Reader } from '../../store/types';
+import { anonymousReader, type Reader } from '../../store/types';
+import { auditTopRead } from '../http';
 
 /** The twin's URL for a page path: its HTML URL with `.md` (`/docs/` → `/docs/.md`). */
 export const twinUrl = (path: string): string => `${pageUrl(path)}.md`;
@@ -18,8 +19,9 @@ export const twinUrl = (path: string): string => `${pageUrl(path)}.md`;
  */
 export const GET: APIRoute = async ({ params, locals, request, rewrite, url }) => {
   const method = request.method;
-  // PROBE DEFECT (d): the twin honours an agent reader a bearer produced.
-  const reader: Reader = locals.reader;
+  // K7/P4: a bearer is verified only inside `/_strata/api/` (`bearerScope`), so
+  // an agent reader is not a reader here — the twin is anonymous for it.
+  const reader: Reader = locals.reader.kind === 'agent' ? anonymousReader : locals.reader;
   // K2: canonicalised by rewriting alone, before any lookup.
   const path = canonicalPath('/' + (params.slug ?? ''));
   const page = await getPage(reader, path);
@@ -30,7 +32,9 @@ export const GET: APIRoute = async ({ params, locals, request, rewrite, url }) =
   const fromIndex = isIndexSource(page.origin_path);
   const visible = await visiblePaths(reader, pageLinks(page.body_md, path, fromIndex));
 
-  // PROBE DEFECT (c): the twin's read audit row is skipped.
+  // K12: the twin's read is the page's read, awaited inline; an unauditable
+  // read is refused (the throw leaves the route, as it does the HTML page).
+  await auditTopRead({ ...locals, reader }, method, page);
 
   // A small frontmatter: title, the canonical HTML URL, and the level the HTML
   // badge shows the same reader.
