@@ -15,8 +15,15 @@ mock.module('virtual:strata/config', () => ({
   TOP_LEVEL: 4,
 }));
 const { startTick } = await import('../../src/bun/tick');
+const { tick } = await import('../../src/sync/tick');
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Like the real fetch: it never answers unless its signal aborts. */
+const hung = (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+  new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject((init.signal as AbortSignal).reason));
+  });
 
 describe('N3 — the Bun tick timer (§6.3)', () => {
   it('n3-timer-skips-while-busy-and-drains: fires on its interval, skips while a tick runs, and stop() waits for it', async () => {
@@ -69,5 +76,22 @@ describe('N3 — the Bun tick timer (§6.3)', () => {
     expect(runs).toBeGreaterThan(1);
     expect(errors).toHaveLength(runs);
     expect((errors[0] as Error).message).toBe('tick failed');
+  });
+
+  it('n3-timer-stop-is-bounded: stop() returns within the shutdown window while the running tick hangs on a fetch', async () => {
+    // The timer hands its tick the signal stop() aborts; spelled through the option until its type carries it.
+    const run = ((signal: AbortSignal) =>
+      tick({ runtime: 'bun', registry: { url: 'https://control.test', token: 'throwaway-timer-token' }, fetchImpl: hung, signal })) as unknown as () => Promise<unknown>;
+    const errors: unknown[] = [];
+    const timer = startTick({ intervalMs: 5, run, onError: (error) => errors.push(error) });
+    await wait(30);
+    expect(timer.busy()).toBe(true);
+
+    const outcome = await Promise.race([timer.stop().then(() => 'stopped'), wait(2_000).then(() => 'hung')]);
+
+    expect(outcome).toBe('stopped');
+    expect(timer.busy()).toBe(false);
+    // The aborted tick was reported, never thrown, and the timer never restarted.
+    expect(errors).toHaveLength(1);
   });
 });

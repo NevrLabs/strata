@@ -7,14 +7,14 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { MAX_FETCHES } from '../../src/sync/github';
-import { TICK_LEASE_SECONDS, tick } from '../../src/sync/tick';
+import { TICK_LEASE_SECONDS, tick, type TickOptions } from '../../src/sync/tick';
 import { audit, listAudit } from '../../src/store/audit';
 import { getPage } from '../../src/store/pages';
 import { applyProjects } from '../../src/store/projects';
 import { ageAuditRows, firstRow } from '../archive';
 import { operator } from '../store/fixtures';
 import { readSyncSource, removeSyncSource, seedSyncSource } from './db';
-import { fakeRegistry, paths } from './fake-registry';
+import { fakeRegistry, paths, REGISTRY_ORIGIN } from './fake-registry';
 import { doc, githubMock, type MockFile } from './github';
 import { cfg } from './key';
 
@@ -23,6 +23,7 @@ const OLD = '2000-01-01 00:00:00';
 /** The rows of one action still in the audit table. */
 const rowsLeft = async (action: string): Promise<number> =>
   (await firstRow<{ n: number }>('SELECT count(*) AS n FROM audit WHERE action = ?', action))!.n;
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The sources each case seeds, removed afterwards: the tick lists every source. */
 const seeded: number[] = [];
@@ -139,6 +140,30 @@ describe('N3 — the tick (§6.3)', () => {
     expect(called).toBe(0);
     expect(await rowsLeft('tick-old-none')).toBe(0);
   });
+
+  it('n3-tick-deadline: a GitHub fetch that never answers ends the tick at its deadline — the source is recorded, nothing hangs', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const fake = fakeRegistry({ credential: cfg });
+    // The registry answers; GitHub never does — unless its signal aborts, as the real fetch.
+    const fetchImpl: typeof fetch = (input, init) =>
+      new URL(input instanceof Request ? input.url : String(input)).origin === REGISTRY_ORIGIN
+        ? fake.fetch(input, init)
+        : new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject((init!.signal as AbortSignal).reason)));
+    await seed('t/deadline');
+    const started = Date.now();
+
+    const outcome = await Promise.race([
+      tick({ registry: fake.registry, fetchImpl, deadlineMs: 200 } as TickOptions & { deadlineMs: number }).then(
+        (report) => report,
+        (error: Error) => error,
+      ),
+      wait(3_000).then(() => 'hung'),
+    ]);
+
+    expect(outcome).not.toBe('hung');
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(outcome).toMatchObject({ lease: 'taken', sources: 1, pulled: 0, errors: [expect.stringMatching(/deadline/)] });
+  }, 10_000);
 
   it('n3-tick-one-budget: every source of a tick shares one fetch budget, as the cron always kept (§6)', async () => {
     await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
