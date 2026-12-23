@@ -13,6 +13,10 @@ export const MAX_BODY = 1048576;
 /** §6: the editor's one-line description is a label, not a second body. */
 export const MAX_DESCRIPTION = 1000;
 
+/** §6: the title and sidebar-order bounds shared with the compile ingest. */
+export const MAX_TITLE = 300;
+export const MAX_ORDER = 1_000_000;
+
 /** A write that cannot proceed, carrying the status the route answers with. */
 export class WriteError extends Error {
   constructor(
@@ -152,7 +156,7 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
 
   const title = input.title.trim();
   if (title === '') throw new WriteError(400, 'title is required');
-  if (title.length > 300) throw new WriteError(400, 'title is too long');
+  if (title.length > MAX_TITLE) throw new WriteError(400, 'title is too long');
 
   const description = input.description.trim();
   if (description.length > MAX_DESCRIPTION) throw new WriteError(400, 'description is too long');
@@ -161,7 +165,7 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
     throw new WriteError(400, 'bad level');
   }
   // Sidebar order is a small non-negative integer (R-P5B M5).
-  if (input.order !== null && (!Number.isInteger(input.order) || input.order < 0 || input.order > 1_000_000)) {
+  if (input.order !== null && (!Number.isInteger(input.order) || input.order < 0 || input.order > MAX_ORDER)) {
     throw new WriteError(400, 'bad order');
   }
   // The schema CHECK counts bytes, so count bytes here too.

@@ -156,11 +156,12 @@ describe('compiler ingest (C1, K18, K12)', () => {
     const fifty = Array.from({ length: MAX_COMPILE_PAGES }, (_, index) =>
       pageOf(`bulk50/page-${index}.md`, { level: 1 }),
     );
-    const { result, batches } = await countBatches(() =>
+    const { result, batches, statements } = await countBatches(() =>
       compileImport(operator(), batchOf(fifty, 'root')),
     );
     expect(result.pages).toBe(MAX_COMPILE_PAGES);
     expect(batches).toBe(1);
+    expect(statements).toBe(200);
     const after = await tableCounts();
     expect(after.pages - counts.pages).toBe(MAX_COMPILE_PAGES);
     expect(after.revisions - counts.revisions).toBe(MAX_COMPILE_PAGES);

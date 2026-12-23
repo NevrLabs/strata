@@ -1048,7 +1048,7 @@ if (process.env.STRATA_PRELOAD === '1') {
           body_md: 'body',
           level: 1,
         }));
-        const { result, batches } = await archiveHelpers.countBatches(() =>
+        const { result, batches, statements } = await archiveHelpers.countBatches(() =>
           compilerIngest.compileImport(fixtures.operator(), {
             project: 'root',
             source_commit: 'c'.repeat(40),
@@ -1059,6 +1059,7 @@ if (process.env.STRATA_PRELOAD === '1') {
         expect(result.pages).toBe(50);
         expect(result.auditIds).toHaveLength(50);
         expect(batches).toBe(1);
+        expect(statements).toBe(200);
         const row = await archiveHelpers.allRows<{ n: number }>(
           `SELECT count(*) AS n FROM audit WHERE action = 'compile_import'`,
         );

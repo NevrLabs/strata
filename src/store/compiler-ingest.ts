@@ -25,7 +25,7 @@ import { MAX_IMPORT } from './import';
 import { canWrite } from './pages';
 import { listProjects, matchProject, ROOT_SLUG } from './projects';
 import type { Reader } from './types';
-import { MAX_BODY, MAX_DESCRIPTION } from './write';
+import { MAX_BODY, MAX_DESCRIPTION, MAX_ORDER, MAX_TITLE } from './write';
 
 /** §8.2 / L15: the compile's cap is the import's. */
 export const MAX_COMPILE_PAGES = MAX_IMPORT;
@@ -74,15 +74,26 @@ export async function compileImport(reader: Reader, batch: unknown): Promise<Com
   if (!canWrite(reader)) throw new CompileError('compile ingest needs page:write');
   if (!isObject(batch)) throw new CompileError('expected a JSON object');
   const input = batch as unknown as Partial<Record<keyof CompileBatch, unknown>>;
+  // F7: attachments in a compile batch are refused until a slice owns them.
+  const files = (batch as Record<string, unknown>).files;
+  if (files !== undefined && (!Array.isArray(files) || files.length > 0)) {
+    throw new CompileError('compile batches do not carry files yet');
+  }
   const projectSlug = input.project;
   if (typeof projectSlug !== 'string' || projectSlug === '') throw new CompileError('project is required');
   const sourceCommit = input.source_commit;
   if (typeof sourceCommit !== 'string' || sourceCommit === '') {
     throw new CompileError('source_commit is required');
   }
+  if (!/^[0-9a-f]{7,64}$/i.test(sourceCommit)) {
+    throw new CompileError('source_commit must be 7-64 hex characters');
+  }
   const compilerSha = input.compiler_sha256;
   if (typeof compilerSha !== 'string' || compilerSha === '') {
     throw new CompileError('compiler_sha256 is required');
+  }
+  if (!/^[0-9a-f]{64}$/i.test(compilerSha)) {
+    throw new CompileError('compiler_sha256 must be 64 hex characters');
   }
   if (!Array.isArray(input.pages)) throw new CompileError('expected an array of pages');
   const pages = input.pages as unknown[];
@@ -120,6 +131,9 @@ export async function compileImport(reader: Reader, batch: unknown): Promise<Com
     if (typeof title !== 'string' || title.trim() === '') {
       throw new CompileError(`title is required: ${putPath}`);
     }
+    if (title.length > MAX_TITLE) {
+      throw new CompileError(`title over ${MAX_TITLE} characters: ${putPath}`);
+    }
     const body = raw.body_md;
     if (typeof body !== 'string' || byteLength(body) > MAX_BODY) {
       throw new CompileError(`body over 1 MB or not text: ${putPath}`);
@@ -131,7 +145,10 @@ export async function compileImport(reader: Reader, batch: unknown): Promise<Com
     const level = resolveLevel(rawLevel === undefined ? null : rawLevel);
     if (level === null || level > reader.clearance) throw new CompileError(`level out of range: ${putPath}`);
     const rawOrder = raw.order;
-    if (rawOrder !== undefined && (typeof rawOrder !== 'number' || !Number.isInteger(rawOrder))) {
+    if (
+      rawOrder !== undefined &&
+      (typeof rawOrder !== 'number' || !Number.isInteger(rawOrder) || rawOrder < 0 || rawOrder > MAX_ORDER)
+    ) {
       throw new CompileError(`invalid order: ${putPath}`);
     }
     const rawDescription = raw.description;
@@ -169,9 +186,10 @@ export async function compileImport(reader: Reader, batch: unknown): Promise<Com
     });
     statements.push(
       env.DB.prepare(
-        `INSERT INTO pages (project_id, path, title, "order", status, source) VALUES (?, ?, '', ?, 'draft', 'web')
+        `INSERT INTO pages (project_id, path, title, "order", status, source, origin_path)
+         VALUES (?, ?, '', ?, 'draft', 'web', ?)
          ON CONFLICT (project_id, path) DO NOTHING`,
-      ).bind(target.projectId, target.path, target.order),
+      ).bind(target.projectId, target.path, target.order, target.putPath),
       env.DB.prepare(
         `INSERT INTO revisions (project_id, page_id, base_revision_id, body_md, title, level, description, author_sub, author_name)
          SELECT p.project_id, p.id, p.head_revision_id, ?, ?, ?, ?, ?, ?
@@ -203,14 +221,20 @@ export async function compileImport(reader: Reader, batch: unknown): Promise<Com
         target.draft
           ? `UPDATE pages
              SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id),
-                 "order" = ?, status = 'draft', updated_at = datetime('now')
+                 "order" = ?, origin_path = CASE WHEN source = 'web' THEN ? ELSE origin_path END,
+                 status = 'draft', updated_at = datetime('now')
              WHERE project_id = ? AND path = ?`
           : `UPDATE pages
              SET head_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id),
                  published_revision_id = (SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id),
-                 title = ?, "order" = ?, status = 'published', updated_at = datetime('now')
+                 title = ?, "order" = ?, origin_path = CASE WHEN source = 'web' THEN ? ELSE origin_path END,
+                 status = 'published', updated_at = datetime('now')
              WHERE project_id = ? AND path = ?`,
-      ).bind(...(target.draft ? [target.order, target.projectId, target.path] : [target.title, target.order, target.projectId, target.path])),
+      ).bind(
+        ...(target.draft
+          ? [target.order, target.putPath, target.projectId, target.path]
+          : [target.title, target.order, target.putPath, target.projectId, target.path]),
+      ),
     );
   }
 

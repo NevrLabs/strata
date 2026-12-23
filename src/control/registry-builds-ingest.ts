@@ -31,6 +31,9 @@ import { jsonNotFound, jsonResponse, jsonUnauthorized, methodNotAllowed, parseId
 /** §8.2: the batch transport is capped at 8 MB, checked before a parse. */
 export const MAX_INGEST_BYTES = 8 * 1024 * 1024;
 
+/** ASSUMPTION (§8.2): the relay's forward to the site times out at 30 s. */
+const INGEST_TIMEOUT_MS = 30_000;
+
 const parseJson = (raw: string): unknown => {
   try {
     return JSON.parse(raw);
@@ -111,15 +114,27 @@ export async function buildsIngestRoute(
     await markBuildRefused(operator, id, reason);
     return jsonResponse({ error: reason, refused: true }, 409);
   }
+  const base = site.domain.includes('://') ? site.domain : `https://${site.domain}`;
+  let url: URL;
+  try {
+    url = new URL(`${base.replace(/\/+$/, '')}/_strata/admin/compile`);
+  } catch {
+    const reason = `site ${build.site_id} has a bad domain for the compile relay`;
+    await markBuildRefused(operator, id, reason);
+    return jsonResponse({ error: reason, refused: true }, 409);
+  }
+  // F6: the token never leaves over cleartext; refuse before unsealing it.
+  if (url.protocol !== 'https:') {
+    const reason = `site ${build.site_id} must use https for the compile relay`;
+    await markBuildRefused(operator, id, reason);
+    return jsonResponse({ error: reason, refused: true }, 409);
+  }
   const secret = (await listSecrets(operator, build.site_id)).find((row) => row.kind === 'site_operator');
   if (!secret) {
     const reason = `site ${build.site_id} has no operator token secret`;
     await markBuildRefused(operator, id, reason);
     return jsonResponse({ error: reason, refused: true }, 409);
   }
-
-  const base = site.domain.includes('://') ? site.domain : `https://${site.domain}`;
-  const url = `${base.replace(/\/+$/, '')}/_strata/admin/compile`;
   // F2: claim the build before forwarding; only the claim winner fetches.
   const claimed = await claimBuildForIngest(operator, id, INGEST_CLAIM_MARKER);
   if (!claimed) {
@@ -128,10 +143,12 @@ export async function buildsIngestRoute(
   let outcome: { status: number; text: string };
   try {
     outcome = await withSecret(operator, secret.id, async (token) => {
-      const response = await fetch(url, {
+      const response = await fetch(url.toString(), {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: raw,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(INGEST_TIMEOUT_MS),
       });
       return { status: response.status, text: await response.text() };
     });
