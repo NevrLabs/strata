@@ -92,9 +92,8 @@ export async function tick(options: TickOptions = {}): Promise<TickReport> {
   }
   report.lease = 'taken';
   try {
-    // PROBE 1 (not for merge): the retention step runs whatever the setting says.
-    const purged = await purgeAudit(days ?? 30);
-    if (days !== null) report.retention = { days, deleted: purged.deleted };
+    // L6: the step runs only when the install set a window; unset keeps every row.
+    if (days !== null) report.retention = { days, deleted: (await purgeAudit(days)).deleted };
     await pullSources(registry, report, fetchImpl);
   } finally {
     await releaseTickLease(registry, lease, fetchImpl).catch((error: unknown) => {

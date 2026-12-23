@@ -53,9 +53,9 @@ export async function releasePullCredential(
   const source = await db
     .prepare(
       `SELECT s.credential_id FROM sources s JOIN projects p ON p.id = s.project_id
-       WHERE s.project_id = ?`,
+       WHERE s.project_id = ? AND p.site_id = ?`,
     )
-    .bind(projectId)
+    .bind(projectId, siteId)
     .first<{ credential_id: number | null }>();
   if (!source || source.credential_id === null) throw new RegistryError(404, 'not found');
   const credentialId = source.credential_id;
