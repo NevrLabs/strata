@@ -21,8 +21,8 @@ const LOOPBACK = /\\nOIDC_ISSUER=\\?"http:\/\/127\.0\.0\.1:\d+\\?"\\n/;
 // unquoted is valid shell too) and ending where the shell token does — a path
 // that merely starts with the bindings name is another file.
 const TARGET = '("[^"]*\\.dev\\.vars(\\.next)?"|[^\\s;|&]*\\.dev\\.vars(\\.next)?(?![^\\s;|&]))';
-// `>` and `>>`, with or without the stdout descriptor `1`.
-const REDIRECT = new RegExp(`^1?>{1,2}\\s*${TARGET}`);
+// `>` and `>>`; the stdout descriptor is read in `writesBindings`.
+const REDIRECT = new RegExp(`^>{1,2}\\s*${TARGET}`);
 const TEE = new RegExp(`^\\|\\s*tee\\s+${TARGET}`);
 
 /** Walks one line outside strings: `visit(i, c)` runs for each character the shell
@@ -80,15 +80,19 @@ const issuerBesideEverySecret = (line) => {
 };
 
 /** The line writes the bindings file: a `>` or a `| tee` outside strings whose
- * target is the bindings path. `2>` is a stream-specific redirect — stderr text is
- * no bindings file — so a digit before the `>` is not a write; a lone `1` is the
- * stdout descriptor and reads as `>`. `||` and `|&` are not pipelines: a tee that
+ * target is the bindings path. `>>` is one redirect, seen at its first `>`. A run
+ * of digits right before the `>` is a descriptor only when it stands alone as a
+ * word: `2>` and `21>` are not stdout, `1>` is; glued to an argument (`x2>`) the
+ * `>` is still stdout's redirect. `||` and `|&` are not pipelines: a tee that
  * runs only when the checksum fails writes nothing. */
 const writesBindings = (line) =>
   outsideStrings(line, (i, c) => {
     if (c === '>') {
-      const j = line[i - 1] === '1' ? i - 1 : i;
-      return !/[0-9]/.test(line[j - 1] ?? '') && REDIRECT.test(line.slice(j));
+      if (line[i - 1] === '>') return false;
+      let k = i;
+      while (k > 0 && /[0-9]/.test(line[k - 1])) k--;
+      if (k < i && (k === 0 || /[\s;&|()]/.test(line[k - 1]))) return line.slice(k, i) === '1' && REDIRECT.test(line.slice(i));
+      return REDIRECT.test(line.slice(i));
     }
     if (c === '|') {
       if (line[i + 1] === '|' || line[i - 1] === '|' || line[i + 1] === '&') return false;
@@ -126,19 +130,31 @@ export function rule9({ smoke, ci, wrangler, idpExists }) {
     if (!issuerBesideEverySecret(ciLines[i])) issuerBesideEvery = false;
     if (writesBindings(ciLines[i])) writerSteps.add(stepOf(i));
   }
-  // The steps that run the smoke are those that run scripts/smoke.sh as a command
-  // — a quoted mention in an echo is not a run. The fake IdP must start in each
-  // of them and each must hold a real write of the bindings file: a start and a
-  // writer parked together in another job serve no smoke. A writer in another
-  // step still carries the issuer beside every secret, or fails above.
+  // The steps that run the smoke are those that name scripts/smoke.sh as a word
+  // outside strings in command position of its simple command — after `echo` or
+  // `printf` it is an argument, not a run; a quoted mention is not a word at all. Each
+  // such step must start the fake IdP itself and hold a real write of the
+  // bindings file: a start and a writer parked together in another job serve no
+  // smoke. A writer in another step still carries the issuer beside every
+  // secret, or fails above.
+  const names = (line, word) => {
+    let lastSeparator = -1;
+    return outsideStrings(line, (j, c) => {
+      if (';&|()'.includes(c)) lastSeparator = j;
+      if (c !== word[0] || !line.startsWith(word, j)) return false;
+      if (!/[\s;&|>)]|$/.test(line[j + word.length] ?? '')) return false;
+      return !/^\s*(echo|printf)\b/.test(line.slice(lastSeparator + 1, j));
+    });
+  };
   const smokeSteps = new Set();
+  const startSteps = new Set();
   ciLines.forEach((line, i) => {
-    if (outsideStrings(line, (j, c) => c === 'b' && /^bash scripts\/smoke\.sh\b/.test(line.slice(j)))) smokeSteps.add(stepOf(i));
+    if (names(line, 'bash scripts/smoke.sh')) smokeSteps.add(stepOf(i));
+    if (names(line.replace(/^\s*- run:\s*/, ''), 'node scripts/smoke-idp.mjs')) startSteps.add(stepOf(i));
   });
-  const startLine = ciLines.findIndex((line) => /^\s*(?:- run:\s*)?node scripts\/smoke-idp\.mjs /.test(line));
   if (secretLines.size === 0 || !issuerBesideEvery || writerSteps.size === 0) {
     failures.push('smoke: a bindings file the smoke step writes names no loopback OIDC_ISSUER beside every session secret, or no active write of the bindings file remains');
-  } else if (smokeSteps.size === 0 || startLine === -1 || [...smokeSteps].some((step) => stepOf(startLine) !== step || !writerSteps.has(step))) {
+  } else if (smokeSteps.size === 0 || [...smokeSteps].some((step) => !startSteps.has(step) || !writerSteps.has(step))) {
     failures.push('smoke: a step that runs scripts/smoke.sh neither starts scripts/smoke-idp.mjs beside the preview nor writes the bindings file in that step');
   }
   // The live issuer is refused wherever it appears — a new writer, an appended line,
