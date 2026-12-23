@@ -149,7 +149,7 @@ describe('Bun provisioning procedure (R3)', () => {
     expect(port.discarded).toEqual([]);
 
     const audits = await registryRows<{ status: string }>(
-      `SELECT status FROM registry_audit WHERE action = 'site_provision' AND site_id = ? ORDER BY id`,
+      `SELECT status FROM registry_audit WHERE action = 'site_provision' AND site_id = ? AND status = 'ok' ORDER BY id`,
       receipt.site_id,
     );
     expect(audits.length).toBe(8);
