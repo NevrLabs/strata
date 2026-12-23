@@ -124,7 +124,7 @@ export async function queueBuildOnce(operator: Operator, input: QueueBuildInput)
       `INSERT INTO builds (site_id, project_id, kind, trigger, state, generation, source_commit,
          compiler_commit, compiler_sha256, runner_version, runner, mode, receipt_json)
        SELECT ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE 1 = 1
+       WHERE ${noneQueued}
        RETURNING ${BUILD_COLUMNS}`,
     )
     .bind(
@@ -140,6 +140,7 @@ export async function queueBuildOnce(operator: Operator, input: QueueBuildInput)
       input.runner ?? 'local',
       input.mode,
       input.receipt_json ?? null,
+      ...gate,
     );
   const results = await db.batch<Build>([projectTrigger, queued, insert]);
   const build = results[2].results[0];
