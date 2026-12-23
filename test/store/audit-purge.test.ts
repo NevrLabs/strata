@@ -52,26 +52,29 @@ describe('N3 — the audit retention step (L6)', () => {
     await audit(operator(), { action: 'purge-old' });
     await ageAuditRows('purge-old', OLD);
     await audit(operator(), { action: 'purge-recent' });
+    // Every aged row in the file (an earlier case leaves two), and nothing else, is what goes.
+    const aged = (await firstRow<{ n: number }>(`SELECT count(*) AS n FROM audit WHERE action IN ('old-row', 'purge-old')`))!.n;
     const before = await count();
+    const purges = await count('audit_purge');
 
     const result = await purgeAudit(30);
 
-    expect(result.deleted).toBe(2);
+    expect(result.deleted).toBe(aged);
     expect(result.cutoff).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
-    // Two rows gone, one written: the run's own record.
-    expect(await count()).toBe(before - 1);
+    // The aged rows gone, one written: the run's own record.
+    expect(await count()).toBe(before - aged + 1);
     expect(await count('purge-old')).toBe(0);
     expect(await count('purge-recent')).toBe(1);
-    const row = (await listAudit(operator(), 10)).find((entry) => entry.action === 'audit_purge');
+    const row = (await listAudit(operator(), 50)).find((entry) => entry.action === 'audit_purge');
     expect(row).toMatchObject({ actor_sub: 'system', project_id: null, page_id: null, revision_id: null });
-    expect(JSON.parse(row!.detail_json ?? 'null')).toEqual({ days: 30, cutoff: result.cutoff, deleted: 2 });
+    expect(JSON.parse(row!.detail_json ?? 'null')).toEqual({ days: 30, cutoff: result.cutoff, deleted: aged });
     // The window is closed again.
     expect(await window()).toBe(0);
 
     // A run that finds nothing still records itself.
     const again = await purgeAudit(30);
     expect(again.deleted).toBe(0);
-    expect(await count('audit_purge')).toBe(2);
+    expect(await count('audit_purge')).toBe(purges + 2);
   });
 
   it('n3-audit-purge-window-refused: a delete outside the window is refused by the trigger, with the row closed and with the maintenance table empty', async () => {
@@ -83,9 +86,12 @@ describe('N3 — the audit retention step (L6)', () => {
     const purges = await count('audit_purge');
     try {
       await audit(operator(), { action: 'keep-row' });
+      // Aged, so the purge's delete reaches a row and the trigger has a row to refuse.
+      await ageAuditRows('keep-row', OLD);
+      const kept = await count('keep-row');
       const noRow = await rejection(purgeAudit(30));
       expect(noRow.message).toMatch(/append-only/i);
-      expect(await count('keep-row')).toBe(2);
+      expect(await count('keep-row')).toBe(kept);
       expect(await count('audit_purge')).toBe(purges);
     } finally {
       await restoreMaintenance();

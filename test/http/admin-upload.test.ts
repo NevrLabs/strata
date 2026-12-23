@@ -58,6 +58,9 @@ describe('N3 — POST /_strata/admin/upload (§6.4)', () => {
   });
 
   it('n3-upload-imports: plain .md files become published pages, with one source_upload row in the same batch (K12)', async () => {
+    // The upload's own row, and the per-page rows the operator import writes — counted from before.
+    const uploadsBefore = (await rowsOf('source_upload')).length;
+    const importsBefore = (await rowsOf('operator_import')).length;
     const response = await upload([file('guide/a.md', doc('A', 2)), file('guide/b.md', '# No frontmatter\n\nbody\n')]);
     expect(response.status).toBe(201);
     expect(await response.json()).toMatchObject({ imported: 2 });
@@ -68,27 +71,28 @@ describe('N3 — POST /_strata/admin/upload (§6.4)', () => {
     expect(await getPage(readerAt(2), '/guide/b')).toMatchObject({ title: 'b', level: 2, status: 'published' });
     expect(await getPage(anonymousReader, '/guide/a')).toBeNull();
 
-    // The upload's own row, and the per-page rows the operator import writes.
-    const uploads = await rowsOf('source_upload');
-    expect(uploads).toHaveLength(1);
-    expect(uploads[0]).toMatchObject({ actor_sub: 'writer', page_id: null, project_id: null });
-    const detail = JSON.parse(uploads[0].detail_json ?? 'null') as { files: number; project: string | null; bytes: number };
+    expect(await rowsOf('source_upload')).toHaveLength(uploadsBefore + 1);
+    const upload = (await rowsOf('source_upload'))[0];
+    expect(upload).toMatchObject({ actor_sub: 'writer', page_id: null, project_id: null });
+    const detail = JSON.parse(upload.detail_json ?? 'null') as { files: number; project: string | null; bytes: number };
     expect(detail).toMatchObject({ files: 2, project: null });
     expect(detail.bytes).toBeGreaterThan(0);
-    expect(await rowsOf('operator_import')).toHaveLength(2);
+    expect(await rowsOf('operator_import')).toHaveLength(importsBefore + 2);
   });
 
   it('n3-upload-k18-twin: an invalid second file, or a level the writer cannot grant, writes nothing', async () => {
+    const before = (await listAudit(operator(), 50)).length;
     const invalid = await upload([file('ok/c.md', doc('C', 1)), file('bad/d.md', doc('D', 9))]);
     expect(invalid.status).toBe(400);
     expect(await invalid.json()).toEqual({ error: 'invalid level in bad/d.md' });
     expect(await getPage(operator(), '/ok/c')).toBeNull();
     expect(await getPage(operator(), '/bad/d')).toBeNull();
-    expect(await listAudit(operator(), 20)).toHaveLength(0);
+    expect((await listAudit(operator(), 50)).length).toBe(before);
 
     const tooHigh = await upload([file('high.md', doc('High', 3))], { reader: writer(2) });
     expect(tooHigh.status).toBe(400);
     expect(await getPage(operator(), '/high')).toBeNull();
+    expect((await listAudit(operator(), 50)).length).toBe(before);
   });
 
   it('refuses what is not a plain .md path, two files for one page, and the caps: at most 50 files, at most 8 MB', async () => {
@@ -130,13 +134,14 @@ describe('N3 — POST /_strata/admin/upload (§6.4)', () => {
   });
 
   it('n3-audit-source-upload-fails-closed: a failed audit insert refuses the whole upload — no page, no revision, no row', async () => {
+    const before = (await listAudit(operator(), 50)).length;
     await failAuditInserts(true);
     try {
-      await rejection(upload([file('guide/a.md', doc('A', 1))]));
+      await rejection(upload([file('fails-closed/a.md', doc('A', 1))]));
     } finally {
       await failAuditInserts(false);
     }
-    expect(await getPage(operator(), '/guide/a')).toBeNull();
-    expect(await listAudit(operator(), 20)).toHaveLength(0);
+    expect(await getPage(operator(), '/fails-closed/a')).toBeNull();
+    expect((await listAudit(operator(), 50)).length).toBe(before);
   });
 });

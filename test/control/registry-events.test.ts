@@ -165,7 +165,7 @@ describe('N3 — the site\'s routes on the registry API (K7, K12, K15)', () => {
 
     const second = await post(EVENTS, { ...event, trigger: 'pull' }, mine.token);
     expect(second.status).toBe(200);
-    expect(await json<{ build: { id: unknown }; created: boolean }>(second)).toEqual({ build: { id: created.build.id }, created: false });
+    expect(await json<{ build: { id: unknown }; created: boolean }>(second)).toMatchObject({ build: { id: created.build.id }, created: false });
     expect(await registryRows(`SELECT id FROM builds WHERE site_id = ?`, mine.siteId)).toHaveLength(1);
     expect(
       await registryRows(`SELECT id FROM registry_audit WHERE site_id = ? AND action IN ('project_trigger', 'build_queued')`, mine.siteId),

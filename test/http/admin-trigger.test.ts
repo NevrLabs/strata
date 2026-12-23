@@ -6,7 +6,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { POST } from '../../src/plugin/routes/admin-trigger';
+import { applyProjects } from '../../src/store/projects';
 import { anonymousReader } from '../../src/store/types';
+import { operator } from '../store/fixtures';
 import { fakeContext } from './context';
 
 const TOKEN = 'test-operator-token';
@@ -34,10 +36,12 @@ describe('N3 — POST /_strata/admin/trigger (§6.4)', () => {
     }
   });
 
-  it('a bad body is 400 before anything else; without a control plane the trigger is 503', async () => {
+  it('a bad body is 400 before anything else; without a control plane a projected project\'s trigger is 503', async () => {
     expect((await post('not an object', TOKEN)).response.status).toBe(400);
     expect((await post({}, TOKEN)).response.status).toBe(400);
     expect((await post({ project: 7 }, TOKEN)).response.status).toBe(400);
+    // A project the control plane has projected (a registry id) and no control plane to call.
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
     const response = await post({ project: 'root' }, TOKEN);
     expect(response.response.status).toBe(503);
     expect(await response.response.json()).toEqual({ error: 'the control plane is not configured' });

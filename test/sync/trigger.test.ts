@@ -81,7 +81,7 @@ describe('N3 — the manual trigger (§6.4)', () => {
 
   it('n3-audit-trigger-fails-closed: a failed audit insert refuses the ingest — the event was sent, nothing was pulled', async () => {
     await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
-    const github = githubMock('t/trigger-3', [doc('docs/t.md', 1)]);
+    const github = githubMock('t/trigger-3', [doc('docs/never.md', 1)]);
     const fake = fakeRegistry({ credential: cfg, github: github.fetch });
     seeded.push(await seedSyncSource({ repo: 't/trigger-3', path_prefix: 'docs/' }));
     await failAuditInserts(true);
@@ -92,7 +92,7 @@ describe('N3 — the manual trigger (§6.4)', () => {
     }
     expect(paths(fake)).toEqual(['POST /_strata/c/registry/sites/self/events']);
     expect(github.counts.token).toBe(0);
-    expect(await getPage(operator(), '/t')).toBeNull();
+    expect(await getPage(operator(), '/never')).toBeNull();
   });
 
   it('n3-trigger-nothing-to-ingest: a project without a pull source (upload, WYSIWYG) queues its build and re-ingests nothing', async () => {
