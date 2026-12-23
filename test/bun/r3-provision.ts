@@ -18,8 +18,9 @@ import { closeOpenRegistries, openBunRegistry } from '../../src/store/registry/b
 import { bunSitePort } from '../../src/store/registry/bun-site';
 import type { Operator } from '../../src/store/registry/types';
 
-const dataRoot = process.env.R3_DATA_ROOT;
-if (!dataRoot) throw new Error('R3_DATA_ROOT is required');
+const dataRootValue = process.env.R3_DATA_ROOT;
+if (!dataRootValue) throw new Error('R3_DATA_ROOT is required');
+const dataRoot: string = dataRootValue;
 const idpUrl = process.env.R3_IDP_URL;
 if (!idpUrl) throw new Error('R3_IDP_URL is required');
 

@@ -85,6 +85,7 @@ class FsPort implements BunSitePort {
   readonly discarded: number[] = [];
   readonly created: number[] = [];
   readonly envs = new Map<number, string>();
+  readonly restrictedModes = new Map<number, string | undefined>();
   failDiscard = false;
   failUnitOnce = false;
   gate: { arrive(): Promise<void> } | null = null;
