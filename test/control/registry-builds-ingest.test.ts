@@ -31,8 +31,10 @@ vi.mock('../../src/store/registry/sites', async (importOriginal) => {
     getSite: async (operator: Parameters<typeof actual.getSite>[0], id: number) => {
       const site = await actual.getSite(operator, id);
       if (siteGate.wait) {
+        const wait = siteGate.wait;
+        siteGate.wait = null;
         siteGate.reached?.();
-        await siteGate.wait();
+        await wait();
       }
       return site;
     },
