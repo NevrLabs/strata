@@ -676,7 +676,11 @@ jobs:
             test/registry/secrets.test.ts:14 \
             test/registry/operators.test.ts:4 \
             test/registry/cli-codes.test.ts:5 \
-            test/registry/site-token.test.ts:2; do
+            test/registry/site-token.test.ts:2 \
+            test/registry/site-events.test.ts:5 \
+            test/store/audit-purge.test.ts:4 \
+            test/sync/tick.test.ts:7 \
+            test/sync/trigger.test.ts:5; do
             file="${spec%%:*}"
             minimum="${spec##*:}"
             echo "=== $file (at least $minimum cases)"
@@ -1085,6 +1089,107 @@ jobs:
           fi
           echo "every expected control label reported rc=0"
           [ "$rc" = 0 ] && [ "$stopped" = 1 ] && [ "$exited" = yes ] && [ "$probe_rc" = 0 ]
+
+      # N3 (design v0.8 §3.1, §3.3, §6.1, §6.3; §11 N3): the site's three calls on the control
+      # plane's Bun entry — the lease, the pull credential release and build_queued — seeded
+      # through the registry store (test/bun/control-seed-n3.test.ts), probed over HTTP
+      # (test/bun/n3-probes.sh) with the K15 one-404; and the Bun tick timer (src/bun/tick.ts).
+      - name: The site's calls on the control entry; the tick timer (N3)
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          . /tmp/nonode.env; no_node
+          echo "node after strip: no-node"
+          RESULTS=/tmp/n3-results.txt
+          : > "$RESULTS" || exit 1
+
+          # The tick timer: fires on its interval, skips while busy, stop() drains.
+          bun test ./test/bun/tick.test.ts > /tmp/n3-timer.log 2>&1
+          timer_rc=$?
+          cat /tmp/n3-timer.log
+          pass=$(awk '$2 == "pass" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' /tmp/n3-timer.log)
+          fail=$(awk '$2 == "fail" && $1 ~ /^[0-9]+$/ { n = $1 } END { print n }' /tmp/n3-timer.log)
+          ran=$(awk '/^Ran [0-9]+ tests? across 1 files?\./ { n = $2 } END { print n + 0 }' /tmp/n3-timer.log)
+          pass=${pass:-0}
+          if [ "$timer_rc" = 0 ] && [ "$pass" -ge 2 ] && [ "${fail:-1}" = 0 ] && [ "$ran" = "$pass" ]; then
+            echo "N3_RESULT label=tick-timer rc=0 pass=$pass" | tee -a "$RESULTS"
+          else
+            echo "N3_RESULT label=tick-timer rc=1 exit=$timer_rc pass=$pass fail=${fail:-none} ran=$ran" | tee -a "$RESULTS"
+          fi
+
+          # Seed a fresh registry through the store, then boot the control entry on it.
+          N3_DATA=$(mktemp -d) || exit 1
+          N3_TOKEN=site-token-n3-probe-0001
+          # Throwaway keys for the probes (32 bytes, base64; all zero / all one bytes) — not secrets.
+          N3_REGISTRY_KEY=QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=
+          STRATA_DATA_DIR="$N3_DATA" STRATA_REGISTRY_KEY="$N3_REGISTRY_KEY" N3_SITE_TOKEN="$N3_TOKEN" \
+            bun test ./test/bun/control-seed-n3.test.ts > /tmp/n3-seed.log 2>&1
+          seed_rc=$?
+          cat /tmp/n3-seed.log
+          PROJECT_ID=$(grep -o 'project_id=[0-9]*' /tmp/n3-seed.log | head -1 | cut -d= -f2)
+          if [ "$seed_rc" = 0 ] && [ -n "$PROJECT_ID" ]; then
+            echo "N3_RESULT label=seed rc=0 project_id=$PROJECT_ID" | tee -a "$RESULTS"
+          else
+            echo "N3_RESULT label=seed rc=1 exit=$seed_rc project_id=${PROJECT_ID:-none}" | tee -a "$RESULTS"
+          fi
+
+          code=000
+          cpid=""
+          if [ -f /tmp/control-build/entry.mjs ] && [ "$seed_rc" = 0 ]; then
+            STRATA_DATA_DIR="$N3_DATA" HOST=127.0.0.1 PORT=4604 \
+              STRATA_PUBLIC_ORIGIN=https://control.example.test \
+              STRATA_REGISTRY_KEY="$N3_REGISTRY_KEY" \
+              STRATA_BEARER_KEYS="test-k1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=,test-k0:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=" \
+              STRATA_OPERATORS="op-seed-1" \
+              bun /tmp/control-build/entry.mjs > /tmp/n3-control.log 2>&1 &
+            cpid=$!
+            for _ in $(seq 1 200); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:4604/_strata/mcp 2>/dev/null || true)
+              [ "$code" = 401 ] && break
+              sleep 0.05
+            done
+          fi
+          echo "N3_RESULT label=control-boot rc=$([ "$code" = 401 ] && echo 0 || echo 1) status=$code port=4604 entry=$([ -f /tmp/control-build/entry.mjs ] && echo present || echo missing)" | tee -a "$RESULTS"
+          cat /tmp/n3-control.log 2>/dev/null || true
+
+          probe_rc=1
+          if [ "$code" = 401 ]; then
+            BASE=http://127.0.0.1:4604 SITE_TOKEN="$N3_TOKEN" PROJECT_ID="$PROJECT_ID" DB_FILE="$N3_DATA/registry.db" \
+              bash test/bun/n3-probes.sh > /tmp/n3-probes.log 2>&1
+            probe_rc=$?
+            cat /tmp/n3-probes.log
+          fi
+
+          # SIGTERM on the control listener: it closes and the process exits on its own.
+          rc=0
+          exited=yes
+          if [ -n "$cpid" ]; then
+            kill -TERM "$cpid" 2>/dev/null || true
+            exited=no
+            for _ in $(seq 1 100); do
+              kill -0 "$cpid" 2>/dev/null || { exited=yes; break; }
+              sleep 0.05
+            done
+            if [ "$exited" = yes ]; then wait "$cpid"; rc=$?; else kill -KILL "$cpid"; rc=124; fi
+          fi
+          stopped=$(grep -c 'strata-control: stopped' /tmp/n3-control.log 2>/dev/null || true)
+          echo "N3_RESULT label=control-shutdown rc=$([ -n "$cpid" ] && [ "$rc" = 0 ] && [ "$stopped" = 1 ] && [ "$exited" = yes ] && echo 0 || echo 1) exit=$rc closed_within_5s=$exited stopped_line=$stopped" | tee -a "$RESULTS"
+
+          # Strict verdict: every expected label reports rc=0 on its own line, no other label hides beside it.
+          cat "$RESULTS" /tmp/n3-probes.log > /tmp/n3-all.txt 2>/dev/null || true
+          . "$RUNNER_TEMP/strict-labels.sh" || exit 1
+          labels="tick-timer seed control-boot n3-credential-release-k15 n3-lease-take-held-release n3-build-queued-once control-shutdown"
+          missing=0
+          strict_labels /tmp/n3-all.txt N3_RESULT $labels || missing=1
+          if grep -E '^N3_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/n3-all.txt; then
+            echo "::error::an N3 probe reported a non-zero rc"
+            missing=1
+          fi
+          if [ "$missing" != 0 ] || [ "$probe_rc" != 0 ]; then
+            echo "::error::the N3 verdict failed (boot=$code probes=$probe_rc missing=$missing)"
+            exit 1
+          fi
+          echo "every expected N3 label reported rc=0"
 
       - name: CLI tests (B3)
         if: ${{ !cancelled() }}

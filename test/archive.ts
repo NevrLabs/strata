@@ -79,6 +79,20 @@ export async function restoreMaintenance(): Promise<void> {
 }
 
 /**
+ * N3 (L6): audit rows older than a retention window. `audit_no_update` refuses any update, so
+ * the trigger is dropped, the rows dated, and the trigger recreated — by hand, in the test
+ * database, as `emptyMaintenance` does.
+ */
+export async function ageAuditRows(action: string, at: string): Promise<void> {
+  await exec('DROP TRIGGER IF EXISTS audit_no_update');
+  try {
+    await exec('UPDATE audit SET at = ? WHERE action = ?', at, action);
+  } finally {
+    await exec(`CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END`);
+  }
+}
+
+/**
  * For a store that checks, then batches: the next batch first runs `land` — the
  * write that races the check — and then fails with `message`, as the database
  * refuses it. Returns the restore function; call it in a `finally`.

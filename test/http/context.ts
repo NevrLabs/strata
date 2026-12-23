@@ -14,14 +14,16 @@ export function fakeContext(options: {
   body?: unknown;
   /** Sent as the request body verbatim, instead of `body` (which is JSON-encoded). */
   rawBody?: string;
+  /** N3: a multipart body; the Request sets its own content-type boundary. */
+  form?: FormData;
   headers?: Record<string, string>;
 }): { context: APIContext; rewrites: string[] } {
   const url = new URL(options.url ?? 'https://strata.test/');
   const rewrites: string[] = [];
   const headers = { ...(options.headers ?? {}) };
   // `rawBody`: the bytes as sent, for a body that is not JSON (a malformed push).
-  const body = options.rawBody ?? (options.body === undefined ? undefined : JSON.stringify(options.body));
-  if (body !== undefined) headers['content-type'] = 'application/json';
+  const body = options.form ?? options.rawBody ?? (options.body === undefined ? undefined : JSON.stringify(options.body));
+  if (options.form === undefined && body !== undefined) headers['content-type'] = 'application/json';
   const request = new Request(url, {
     method: options.method ?? 'GET',
     body,

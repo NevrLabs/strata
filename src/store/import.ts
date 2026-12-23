@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers';
 
 import { TOP_LEVEL } from '../levels';
-import { audit } from './audit';
+import { audit, auditStatement } from './audit';
 import { canWrite } from './pages';
 import { canonicalPath } from './paths';
 import { listProjects, matchProject } from './projects';
@@ -62,8 +62,16 @@ export interface ImportEntry {
  * so a failure leaves nothing behind and every write has its audit row. The
  * project is L10's assignment for the entry's path; an entry that names
  * another project is refused, audited `sync_conflict`, and writes no page.
+ *
+ * N3 (§6.4, K12): `extra` is one site-level row the caller owes the same transaction —
+ * the upload's `source_upload` — appended to the batch, so a failed audit insert refuses
+ * the whole import. The operator import passes none: its rows are the per-page ones.
  */
-export async function importPages(reader: Reader, entries: readonly ImportEntry[]): Promise<number[]> {
+export async function importPages(
+  reader: Reader,
+  entries: readonly ImportEntry[],
+  extra?: { action: string; detail: unknown },
+): Promise<number[]> {
   if (!canWrite(reader)) throw new ImportError('import needs page:write');
   if (entries.length === 0) throw new ImportError('nothing to import');
   if (entries.length > MAX_IMPORT) throw new ImportError(`at most ${MAX_IMPORT} revisions per batch`);
@@ -143,6 +151,8 @@ export async function importPages(reader: Reader, entries: readonly ImportEntry[
       ).bind(...(entry.draft ? [order, projectId, entry.path] : [entry.title, order, projectId, entry.path])),
     );
   }
+
+  if (extra) statements.push(auditStatement(reader, { action: extra.action, detail: extra.detail }));
 
   const results = await env.DB.batch(statements);
   return entries.map((_, index) => results[index * 4 + 1].meta.last_row_id);

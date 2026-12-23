@@ -17,7 +17,7 @@ import {
   type Operator,
 } from './types';
 
-const BUILD_COLUMNS = `id, site_id, project_id, kind, trigger, state, generation,
+export const BUILD_COLUMNS = `id, site_id, project_id, kind, trigger, state, generation,
   source_commit, compiler_commit, compiler_sha256, runner_version, runner, mode,
   log_tail, error_category, receipt_json, created_at, started_at, finished_at`;
 

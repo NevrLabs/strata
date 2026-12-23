@@ -1,0 +1,161 @@
+/**
+ * N3 — the tick (design v0.8 §6.3, §6.1; L2, K12, K14, K15): the site lease keeps two runtimes
+ * from ticking one site, the credential comes from the registry and is the reconcile's config,
+ * one fetch budget still covers every source, and a pulled file that names another project is
+ * still a `sync_conflict` (K14, L10). Runs under vitest's D1 and the Bun preload.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { MAX_FETCHES } from '../../src/sync/github';
+import { TICK_LEASE_SECONDS, tick } from '../../src/sync/tick';
+import { listAudit } from '../../src/store/audit';
+import { getPage } from '../../src/store/pages';
+import { applyProjects } from '../../src/store/projects';
+import { operator } from '../store/fixtures';
+import { readSyncSource, removeSyncSource, seedSyncSource } from './db';
+import { fakeRegistry, paths } from './fake-registry';
+import { doc, githubMock, type MockFile } from './github';
+import { cfg } from './key';
+
+/** The sources each case seeds, removed afterwards: the tick lists every source. */
+const seeded: number[] = [];
+afterEach(async () => {
+  for (const id of seeded.splice(0)) await removeSyncSource(id);
+});
+
+const seed = async (repo: string, branch = 'main'): Promise<number> => {
+  const id = await seedSyncSource({ repo, branch, path_prefix: 'docs/' });
+  seeded.push(id);
+  return id;
+};
+
+const treeOf = (dir: string, name: string, length: number): MockFile[] =>
+  Array.from({ length }, (_, index) => doc(`${dir}/${name}-${String(index).padStart(3, '0')}.md`, 1));
+
+describe('N3 — the tick (§6.3)', () => {
+  it('n3-tick-two-ticks-one-site: the lease admits one of two ticks on a site; the other skips and pulls nothing', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const github = githubMock('t/lease', [doc('docs/a.md', 1)]);
+    const fake = fakeRegistry({ credential: cfg, github: github.fetch });
+    await seed('t/lease');
+
+    const both = await Promise.all([
+      tick({ registry: fake.registry, fetchImpl: fake.fetch }),
+      tick({ registry: fake.registry, fetchImpl: fake.fetch }),
+    ]);
+
+    expect(both.map((report) => report.lease).sort()).toEqual(['held', 'taken']);
+    expect(both.reduce((total, report) => total + report.pulled, 0)).toBe(1);
+    // One credential released, one token exchanged, one release: the second tick touched nothing.
+    expect(fake.calls.filter((call) => call.path.endsWith('/credential'))).toHaveLength(1);
+    expect(github.counts.token).toBe(1);
+    expect(fake.state.released).toBe(1);
+    // The take asks for the tick's TTL; the release names the holder and the epoch it took.
+    const takes = fake.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/lease'));
+    expect(takes).toHaveLength(2);
+    expect(takes[0].body).toEqual({ holder: expect.stringMatching(/^tick-site-/), ttl: TICK_LEASE_SECONDS });
+    const release = fake.calls.find((call) => call.method === 'DELETE');
+    expect(release?.body).toEqual({ holder: expect.any(String), epoch: 1 });
+    expect((await readSyncSource(seeded[0]))!.last_applied_sha).toBe('head-sha');
+  });
+
+  it('n3-tick-credential-from-registry: the released credential is the sync config — the installation id the registry named, held for the tick only', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const github = githubMock('t/credential', [doc('docs/b.md', 1, 'Released')]);
+    const fake = fakeRegistry({ credential: { ...cfg, installationId: '424242' }, github: github.fetch });
+    const id = await seed('t/credential');
+
+    const report = await tick({ registry: fake.registry, fetchImpl: fake.fetch });
+
+    expect(report).toEqual({ retention: null, lease: 'taken', sources: 1, pulled: 1, errors: [] });
+    expect(paths(fake)).toEqual([
+      'POST /_strata/c/registry/sites/self/lease',
+      'GET /_strata/c/registry/sites/self/projects/7/credential',
+      'DELETE /_strata/c/registry/sites/self/lease',
+    ]);
+    // The token exchange names the released installation, and the pull landed.
+    expect(github.requests[0].path).toBe('/app/installations/424242/access_tokens');
+    expect((await getPage(operator(), '/b'))?.title).toBe('Released');
+    // Nothing of the credential is stored at the site.
+    expect(JSON.stringify(await readSyncSource(id))).not.toContain(cfg.privateKey);
+    expect(JSON.stringify(await readSyncSource(id))).not.toContain('424242');
+  });
+
+  it('n3-tick-no-registry-id: a source whose project is not projected is skipped and recorded; the lease is still released', async () => {
+    await applyProjects(operator(), [{ slug: 'root' }]);
+    const github = githubMock('t/skip', [doc('docs/c.md', 1)]);
+    const fake = fakeRegistry({ github: github.fetch });
+    const id = await seed('t/skip');
+
+    const report = await tick({ registry: fake.registry, fetchImpl: fake.fetch });
+
+    expect(report).toMatchObject({ lease: 'taken', sources: 1, pulled: 0 });
+    expect(report.errors).toEqual([expect.stringMatching(/no registry id/)]);
+    expect(fake.calls.some((call) => call.path.includes('/credential'))).toBe(false);
+    expect(github.counts.token).toBe(0);
+    expect(fake.state.released).toBe(1);
+    // It had its turn all the same, so it cannot starve the others (§6, R2-P4 N3).
+    expect((await readSyncSource(id))!.last_run_seq).toBe(1);
+  });
+
+  it('n3-tick-held-lease: a held lease skips the tick — one request, nothing read, nothing released', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const github = githubMock('t/held', [doc('docs/d.md', 1)]);
+    const fake = fakeRegistry({ credential: cfg, github: github.fetch, held: true });
+    await seed('t/held');
+
+    const report = await tick({ registry: fake.registry, fetchImpl: fake.fetch, retentionDays: 30 });
+
+    expect(report).toEqual({ retention: null, lease: 'held', sources: 0, pulled: 0, errors: [] });
+    expect(paths(fake)).toEqual(['POST /_strata/c/registry/sites/self/lease']);
+    expect(github.counts.token).toBe(0);
+  });
+
+  it('n3-tick-no-registry: without a control plane the tick calls nowhere and does nothing', async () => {
+    let called = 0;
+    const fetchImpl: typeof fetch = async () => {
+      called += 1;
+      return new Response('{}');
+    };
+    expect(await tick({ registry: null, fetchImpl, retentionDays: 30 })).toEqual({
+      retention: null,
+      lease: 'no-registry',
+      sources: 0,
+      pulled: 0,
+      errors: [],
+    });
+    expect(called).toBe(0);
+  });
+
+  it('n3-tick-one-budget: every source of a tick shares one fetch budget, as the cron always kept (§6)', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const github = githubMock('t/budget', [...treeOf('docs', 'big', 120), ...treeOf('docs', 'small', 3)]);
+    const fake = fakeRegistry({ credential: cfg, github: github.fetch });
+    // Two sources on one repository: the second is another branch (one source per repo, branch and prefix).
+    await seed('t/budget');
+    await seed('t/budget', 'release');
+
+    const report = await tick({ registry: fake.registry, fetchImpl: fake.fetch });
+
+    // The first source spends the whole budget (the token, the ref, the tree, 42 blobs); the second waits a tick.
+    expect(report).toMatchObject({ sources: 2, pulled: 1 });
+    expect(github.counts.token).toBe(1);
+    expect(github.counts.blob).toBe(MAX_FETCHES - 3);
+    expect(fake.state.released).toBe(1);
+  });
+
+  it('n3-k14-tick-cross-project: a pulled file that names another project is a sync_conflict — nothing written (K14, L10)', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }, { slug: 'x' }]);
+    const github = githubMock('t/k14', [doc('x/y.md', 1, 'Foreign')]);
+    const fake = fakeRegistry({ credential: cfg, github: github.fetch });
+    seeded.push(await seedSyncSource({ repo: 't/k14', path_prefix: '' }));
+
+    const report = await tick({ registry: fake.registry, fetchImpl: fake.fetch });
+
+    expect(report).toMatchObject({ pulled: 1, errors: [] });
+    expect(await getPage(operator(), '/x/y')).toBeNull();
+    const conflicts = (await listAudit(operator(), 50)).filter((row) => row.action === 'sync_conflict');
+    expect(conflicts).toHaveLength(1);
+    expect(JSON.parse(conflicts[0].detail_json ?? 'null')).toMatchObject({ repo: 't/k14', path: '/x/y', originPath: 'x/y.md' });
+  });
+});

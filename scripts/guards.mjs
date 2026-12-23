@@ -333,9 +333,21 @@ const AUDIT_WRITE =
   /\b(?:UPDATE\s+(?:audit|registry_audit)|DELETE\s+FROM\s+(?:audit|registry_audit)|INSERT\s+OR\s+REPLACE\s+INTO\s+(?:audit|registry_audit)|REPLACE\s+INTO\s+(?:audit|registry_audit))\b/i;
 const AUDIT_UPSERT = /\bINSERT\s+INTO\s+(?:audit|registry_audit)\s+[^;]*?\bON\s+CONFLICT\b/i;
 const STRING_LITERAL = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g;
-/** F17/G5: K12 matches over comment-blanked whole text and returns the line the match starts on. */
-function auditFindings(text, astro) {
-  const scanned = astro ? astroCode(text) : blankJsComments(text);
+/**
+ * F17/G5: K12 matches over comment-blanked whole text and returns the line the match starts on.
+ *
+ * N3 (§4.3 759-761, L6): the one `DELETE FROM audit` the codebase carries is N3's retention
+ * statement, and the guard admits it by file and by its exact text inside one string literal
+ * (`src/store/audit.ts`, `PURGE_AUDIT_SQL`). Spelled from parts here so this file's own text
+ * does not trip rule 2. A second delete anywhere, or a wider statement in that file, is still
+ * reported — `test/fixtures/src/store/audit.ts` is the proof.
+ */
+const AUDIT_PURGE_FILE = 'src/store/audit.ts';
+const AUDIT_PURGE_SQL = ['DELETE', 'FROM', 'audit', 'WHERE at < ?'].join(' ');
+const AUDIT_PURGE_LITERAL = new RegExp(`(['"\`])${AUDIT_PURGE_SQL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\1`, 'g');
+function auditFindings(text, astro, file = '') {
+  const read = astro ? astroCode(text) : blankJsComments(text);
+  const scanned = file === AUDIT_PURGE_FILE ? read.replace(AUDIT_PURGE_LITERAL, (match) => ' '.repeat(match.length)) : read;
   const lineOf = (offset) => text.slice(0, offset).split('\n').length;
   const lines = new Set();
   for (const match of scanned.matchAll(new RegExp(AUDIT_WRITE.source, 'gi'))) {
@@ -350,7 +362,7 @@ function auditFindings(text, astro) {
 }
 for (const file of sources.filter((path) => /\.(ts|mjs|astro|js)$/.test(path))) {
   const text = readFileSync(file, 'utf8');
-  for (const line of auditFindings(text, file.endsWith('.astro'))) {
+  for (const line of auditFindings(text, file.endsWith('.astro'), file)) {
     fail(`K12: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
   }
 }
@@ -408,6 +420,7 @@ const fixtures = [
   'test/fixtures/scripts/k16-key-read.ts',
   'test/fixtures/test/control/k16-env-read.ts',
   'test/fixtures/test/control/other-env.ts',
+  'test/fixtures/src/store/audit.ts',
 ];
 for (const fixture of fixtures) {
   const text = readFileSync(fixture, 'utf8');
@@ -429,7 +442,7 @@ for (const fixture of fixtures) {
   const guardLines = new Set(bunFindings(source, text));
   const registryLines = new Set(registryFindings(source, text));
   const registryImportLines = new Set(registryImportFindings(source, text));
-  const k12Lines = new Set(auditFindings(text, fixture.endsWith('.astro')));
+  const k12Lines = new Set(auditFindings(text, fixture.endsWith('.astro'), source));
   const k16Lines = new Set(keyViolationLines(source, text));
   const controlImportLines = new Set(controlImportFindings(source, text));
   text.split('\n').forEach((line, index) => {

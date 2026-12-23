@@ -1,0 +1,73 @@
+/**
+ * N3 — the Bun tick timer (`src/bun/tick.ts`; design v0.8 §2.1 "Scheduled tick", §6.3): it
+ * fires on its interval, skips a fire while a tick is still running ("skip if busy"), and
+ * `stop()` clears the timer and waits for the running tick before it resolves ("stop and drain
+ * on shutdown"). Driven with a fake run so no database or registry is involved.
+ */
+import { describe, expect, it, mock } from 'bun:test';
+
+// The timer module reaches the store through `src/sync/tick.ts`, and the store reads `env`
+// from the Workers module (substituted here, as the parity harness does); driven with a fake
+// run, the timer never reads it.
+mock.module('cloudflare:workers', () => ({ env: {} }));
+mock.module('virtual:strata/config', () => ({
+  LEVELS: ['Public', 'Internal', 'Confidential', 'Restricted'],
+  TOP_LEVEL: 4,
+}));
+const { startTick } = await import('../../src/bun/tick');
+
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe('N3 — the Bun tick timer (§6.3)', () => {
+  it('n3-timer-skips-while-busy-and-drains: fires on its interval, skips while a tick runs, and stop() waits for it', async () => {
+    let runs = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = () => resolve();
+    });
+    const timer = startTick({
+      intervalMs: 5,
+      run: async () => {
+        runs += 1;
+        await gate;
+      },
+    });
+
+    await wait(60);
+    // The first tick still awaits the gate; every fire since was skipped.
+    expect(runs).toBe(1);
+    expect(timer.busy()).toBe(true);
+
+    let stopped = false;
+    const stopping = timer.stop().then(() => {
+      stopped = true;
+    });
+    await wait(30);
+    expect(stopped).toBe(false);
+    release();
+    await stopping;
+    expect(timer.busy()).toBe(false);
+
+    const afterStop = runs;
+    await wait(40);
+    expect(runs).toBe(afterStop);
+  });
+
+  it('n3-timer-failing-tick: a failing tick is reported, never thrown, and the timer keeps its turn', async () => {
+    const errors: unknown[] = [];
+    let runs = 0;
+    const timer = startTick({
+      intervalMs: 5,
+      run: async () => {
+        runs += 1;
+        throw new Error('tick failed');
+      },
+      onError: (error) => errors.push(error),
+    });
+    await wait(80);
+    await timer.stop();
+    expect(runs).toBeGreaterThan(1);
+    expect(errors).toHaveLength(runs);
+    expect((errors[0] as Error).message).toBe('tick failed');
+  });
+});

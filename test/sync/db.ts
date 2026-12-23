@@ -47,6 +47,15 @@ export async function readSyncSource(id: number): Promise<SourceRow | null> {
 }
 
 /**
+ * N3: remove a seeded source with its pages, so a test that lists every source
+ * (the tick) sees its own alone — the Bun preload shares one database per file.
+ */
+export async function removeSyncSource(id: number): Promise<void> {
+  await env.DB.prepare(`DELETE FROM pages WHERE sync_source_id = ?`).bind(id).run();
+  await env.DB.prepare(`DELETE FROM sync_sources WHERE id = ?`).bind(id).run();
+}
+
+/**
  * Test-only (R-P7 m8): re-run one migration's statements over the populated
  * test database, as D1 applies it, in one batch. CI only ever applies 0008 to
  * an empty database, where its table rebuild touches no row. The indexes it

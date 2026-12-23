@@ -8,7 +8,9 @@
  * Static Assets would apply them.
  *
  * Settings: `STRATA_DATA_DIR` (required), `HOST` (loopback by default — the listener
- * is cleartext, so expose it only behind the proxy that terminates TLS), `PORT`.
+ * is cleartext, so expose it only behind the proxy that terminates TLS), `PORT`,
+ * `STRATA_REGISTRY_URL` (N3: the control plane the tick reaches; unset → no pull),
+ * `AUDIT_RETENTION_DAYS` (N3, L6; unset → every audit row is kept).
  */
 import { createApp } from 'astro/app/entrypoint';
 import { lstatSync, readFileSync } from 'node:fs';
@@ -17,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 import { CSP } from '../csp';
 import { closeBunEnv, initBunEnv } from '../store/bun-env';
+import { startTick } from './tick';
 import { loadWitness } from './witness';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
@@ -156,7 +159,16 @@ const dataDir = process.env.STRATA_DATA_DIR;
 if (!dataDir) throw new Error('strata-bun: STRATA_DATA_DIR is required (the directory holding db.sqlite and files/)');
 const startedAt = Date.now();
 // Migrations run once, before the listener exists.
-initBunEnv(dataDir);
+const bindings = initBunEnv(dataDir);
+// N3 (§6.3, L6): the two settings the site's tick reads through the store — the control
+// plane's URL and the audit retention — as the Worker reads its vars. R3's env list
+// (`src/store/bun-env.ts`) does not carry them yet; mirrored here until it does.
+Object.assign(bindings, {
+  STRATA_REGISTRY_URL: process.env.STRATA_REGISTRY_URL,
+  AUDIT_RETENTION_DAYS: process.env.AUDIT_RETENTION_DAYS,
+});
+// One tick timer per process (every ten minutes); it stops and drains with the server.
+const ticker = startTick();
 
 // Loopback unless the operator says otherwise: `HOST=0.0.0.0` belongs behind the proxy.
 const hostname = process.env.HOST ?? '127.0.0.1';
@@ -172,6 +184,8 @@ const shutdown = async (signal: string): Promise<void> => {
   closing = true;
   console.log(`strata-bun: ${signal} received, stopping`);
   await server.stop(true);
+  // No new tick starts; a running one finishes before its database closes.
+  await ticker.stop();
   closeBunEnv();
   console.log('strata-bun: stopped');
 };

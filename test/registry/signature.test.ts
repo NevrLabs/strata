@@ -22,6 +22,7 @@ import indexSource from '../../src/store/registry/index.ts?raw';
 import operatorsSource from '../../src/store/registry/operators.ts?raw';
 import projectsSource from '../../src/store/registry/projects.ts?raw';
 import secretsSource from '../../src/store/registry/secrets.ts?raw';
+import siteEventsSource from '../../src/store/registry/site-events.ts?raw';
 import sitesSource from '../../src/store/registry/sites.ts?raw';
 import sourcesSource from '../../src/store/registry/sources.ts?raw';
 import typesSource from '../../src/store/registry/types.ts?raw';
@@ -37,6 +38,7 @@ const SOURCES: [string, string][] = [
   ['operators.ts', operatorsSource],
   ['projects.ts', projectsSource],
   ['secrets.ts', secretsSource],
+  ['site-events.ts', siteEventsSource],
   ['sites.ts', sitesSource],
   ['sources.ts', sourcesSource],
   ['types.ts', typesSource],

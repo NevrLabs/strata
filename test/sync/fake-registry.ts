@@ -1,0 +1,106 @@
+/**
+ * N3 — a fake control plane for the site-side tests (`src/sync/tick.ts`, the retention step):
+ * the three service-API calls a site makes (`src/store/control-plane.ts`), answered over a
+ * `fetch` the code takes as a parameter, with the registry's own rules modelled — the site
+ * token alone authenticates (K15), a live lease answers 409, the credential release answers
+ * 404 without one, the build event answers `created: false` when one is queued. Requests to
+ * any other origin go to the caller's fetch (the GitHub mock of `test/sync/github.ts`).
+ */
+import type { ControlPlane } from '../../src/store/control-plane';
+import type { GitHubConfig } from '../../src/sync/github';
+
+export const REGISTRY_ORIGIN = 'https://control.test';
+/** A throwaway site token for the fake; not a credential. */
+export const SITE_TOKEN = 'n3-fake-site-token-0001';
+
+export interface FakeCall {
+  method: string;
+  path: string;
+  body: unknown;
+}
+
+export interface FakeRegistry {
+  registry: ControlPlane;
+  fetch: typeof fetch;
+  calls: FakeCall[];
+  state: { held: boolean; epoch: number; released: number; buildId: number };
+}
+
+export function fakeRegistry(
+  options: { credential?: GitHubConfig; held?: boolean; alreadyQueued?: boolean; github?: typeof fetch } = {},
+): FakeRegistry {
+  const state = { held: false, epoch: 0, released: 0, buildId: 0 };
+  const calls: FakeCall[] = [];
+  const json = (body: unknown, status = 200): Response =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    if (url.origin !== REGISTRY_ORIGIN) return (options.github ?? fetch)(input, init);
+    const raw = await request.text();
+    let body: unknown = undefined;
+    if (raw !== '') {
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        body = raw;
+      }
+    }
+    calls.push({ method: request.method, path: url.pathname, body });
+    if (request.headers.get('authorization') !== `Bearer ${SITE_TOKEN}`) return json({ error: 'unauthorized' }, 401);
+
+    if (url.pathname === '/_strata/c/registry/sites/self/lease') {
+      if (request.method === 'POST') {
+        if (state.held || options.held === true) return json({ error: 'site lease is held' }, 409);
+        state.held = true;
+        state.epoch += 1;
+        const ttl = Number((body as { ttl?: unknown } | undefined)?.ttl ?? 0);
+        return json({ epoch: state.epoch, expires_at: Math.floor(Date.now() / 1000) + ttl });
+      }
+      if (request.method === 'DELETE') {
+        state.released += 1;
+        state.held = false;
+        return json({ released: true });
+      }
+    }
+
+    const credential = url.pathname.match(/^\/_strata\/c\/registry\/sites\/self\/projects\/(\d+)\/credential$/);
+    if (credential && request.method === 'GET') {
+      if (!options.credential) return json({ error: 'not found' }, 404);
+      return json({
+        app_id: options.credential.appId,
+        private_key: options.credential.privateKey,
+        installation_id: options.credential.installationId,
+      });
+    }
+
+    if (url.pathname === '/_strata/c/registry/sites/self/events' && request.method === 'POST') {
+      if (options.alreadyQueued) return json({ build: { id: 1, state: 'queued' }, created: false });
+      state.buildId += 1;
+      return json(
+        {
+          build: { id: state.buildId, state: 'queued', kind: 'ingest', trigger: 'manual', created_at: '2026-12-23 00:00:00' },
+          created: true,
+        },
+        201,
+      );
+    }
+    return json({ error: 'not found' }, 404);
+  };
+
+  return { registry: { url: REGISTRY_ORIGIN, token: SITE_TOKEN }, fetch: fetchImpl, calls, state };
+}
+
+/** The paths of the fake's calls, in order — the sequence a test asserts. */
+export const paths = (fake: FakeRegistry): string[] => fake.calls.map((call) => `${call.method} ${call.path}`);
+
+/** The rejection of a promise that must fail, as the other test helpers spell it. */
+export async function rejection(run: Promise<unknown>): Promise<Error> {
+  try {
+    await run;
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error));
+  }
+  throw new Error('expected rejection');
+}

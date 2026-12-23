@@ -42,6 +42,72 @@ export async function audit(actor: Reader, entry: AuditEntry): Promise<void> {
 }
 
 /**
+ * N3 — §4.3/K12: a manual trigger's two rows (§6.4, `project_trigger` and the `build_queued`
+ * it caused), in one batch before the ingest runs: a failed audit insert refuses the step.
+ */
+export async function recordTrigger(
+  actor: Reader,
+  detail: { projectId: number; project: string; trigger: string; buildId: number; created: boolean },
+): Promise<void> {
+  await env.DB.batch([
+    auditStatement(actor, {
+      action: 'project_trigger',
+      projectId: detail.projectId,
+      detail: { project: detail.project, trigger: detail.trigger },
+    }),
+    auditStatement(actor, { action: 'build_queued', projectId: detail.projectId, detail }),
+  ]);
+}
+
+/**
+ * L6 (N3): `AUDIT_RETENTION_DAYS` as the process holding the table reads it. Unset, empty, 0
+ * or anything but a positive whole number keeps every row — D-6's default, fail-closed to keep.
+ */
+export function parseRetentionDays(raw: string | undefined): number | null {
+  if (raw === undefined || raw.trim() === '') return null;
+  const days = Number(raw);
+  return Number.isInteger(days) && days > 0 ? days : null;
+}
+
+/** L6: the site's own setting (a Worker var at provision, a line of the Bun site's env file). */
+export const auditRetentionDays = (): number | null =>
+  parseRetentionDays((env as unknown as { AUDIT_RETENTION_DAYS?: string }).AUDIT_RETENTION_DAYS);
+
+/** L6: the retention run's own actor — the site's tick, nobody's session. */
+const retentionActor: Reader = { kind: 'system', sub: 'system', clearance: 1, perms: [] };
+
+/**
+ * L6 (N3): the retention run — the window, the delete and the `audit_purge` row in one
+ * transaction. `audit.at` is `datetime('now')` (UTC, `YYYY-MM-DD HH:MM:SS`), so the cutoff is
+ * spelled the same way and the string comparison is the clock's.
+ *
+ * This is the **one** `DELETE FROM audit` the codebase carries: `audit_no_delete` admits it only
+ * while `maintenance.purging = 1` (N1's window clause — an absent row refuses it too), the
+ * window opens and closes inside the batch, and the K12 guard (`scripts/guards.mjs`) admits
+ * exactly this statement in this file. The count is read before the batch with the same cutoff:
+ * the run happens inside the site's tick, which the site lease holds (§6.3), so no second run
+ * can delete between the two. A failed audit insert rolls the whole batch back — the deleted
+ * rows return and the window stays closed (K12).
+ */
+const PURGE_AUDIT_SQL = 'DELETE FROM audit WHERE at < ?';
+
+export async function purgeAudit(days: number): Promise<{ cutoff: string; deleted: number }> {
+  if (!Number.isInteger(days) || days <= 0) throw new RangeError('purgeAudit needs a positive whole number of days');
+  const cutoff = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 19).replace('T', ' ');
+  const counted = await env.DB.prepare('SELECT count(*) AS n FROM audit WHERE at < ?')
+    .bind(cutoff)
+    .first<{ n: number }>();
+  const deleted = Number(counted?.n ?? 0);
+  await env.DB.batch([
+    env.DB.prepare('UPDATE maintenance SET purging = 1 WHERE id = 1'),
+    env.DB.prepare(PURGE_AUDIT_SQL).bind(cutoff),
+    auditStatement(retentionActor, { action: 'audit_purge', detail: { days, cutoff, deleted } }),
+    env.DB.prepare('UPDATE maintenance SET purging = 0 WHERE id = 1'),
+  ]);
+  return { cutoff, deleted };
+}
+
+/**
  * K12: a view of a top-level page is audited inline, before the response is
  * returned (`auditTopRead` awaits this). Lower levels write nothing, so
  * ordinary reads stay cheap.
