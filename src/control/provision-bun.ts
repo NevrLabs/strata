@@ -6,14 +6,18 @@
  * and its SHA-256; the token plaintext lives only in the site's 0600 `env`
  * file (and in memory while sealing).
  *
- * H1: the site id is claimed in the registry (`provision_attempts`) before any
- * file exists, the directory is created exclusively by the port, and the tree
- * is discarded only for an attempt that recorded creating it; a failed discard
- * is its own failed step. H5: every input is validated before the first side
- * effect, the env text is built inside its audited step, and every receipt
- * carries the attempt's `trace_id`. H9: `resolve(dataRoot)` once, so the unit
- * and the port name the same tree. H10: values systemd's `EnvironmentFile`
- * parser would alter are refused before anything is written.
+ * H1/B1: the site id is claimed in the registry (`provision_attempts`) before
+ * any file exists, the directory is created exclusively by the port, and the
+ * registration batch inserts `sites` only while the attempt is still
+ * `provisioning` and sets it `complete` in the same batch. Both discard paths
+ * call one store function: it never removes an id with a `sites` row, removes
+ * only the recorded `data_ref`, receipts every outcome, and retires the row
+ * only after the discard succeeded. H5: every input is validated before the
+ * first side effect, the env text is built inside its audited step, and every
+ * receipt carries the attempt's `trace_id`. H9: `resolve(dataRoot)` once, so
+ * the unit and the port name the same tree. H10: values systemd's
+ * `EnvironmentFile` parser would alter (quotes, backslash, newline, NUL) or
+ * with surrounding whitespace are refused before anything is written.
  *
  * The filesystem / SQLite work is the Bun-site port the caller passes in:
  * `test/control/provision-bun.test.ts` proves the steps with a fake port in
@@ -24,13 +28,14 @@ import { join, resolve } from 'node:path';
 import { randomToken } from '../auth/cookies';
 import type { BunSitePort, CreateSiteDatabaseOptions } from '../store/registry/bun-site';
 import {
+  categoryOf,
   claimProvisionAttempt,
-  completeProvisionAttempt,
-  failProvisionAttempt,
+  discardProvisionAttemptTree,
   listStaleProvisionAttempts,
   markAttemptDirectory,
   recordProvisionStep,
   registerProvisionedSite,
+  type ProvisionCleanupResult,
 } from '../store/registry/provision';
 import {
   requirePerm,
@@ -92,13 +97,13 @@ export class ProvisionBunError extends Error {
   }
 }
 
-/** H10: a value systemd's `EnvironmentFile` parser would alter (or that spans lines) is refused. */
-const ENV_SAFE = /^\S(?:[^\\"\r\n]*\S)?$/;
+/** H10: a value systemd's `EnvironmentFile` parser would alter (quotes, backslash, newline, NUL) or with surrounding whitespace is refused. */
+const ENV_UNSAFE = /["'\\\r\n\0]/;
 
 function assertEnvValue(key: string, value: unknown): string {
-  if (typeof value !== 'string' || value === '' || !ENV_SAFE.test(value)) {
+  if (typeof value !== 'string' || value === '' || ENV_UNSAFE.test(value) || value !== value.trim()) {
     throw new Error(
-      `provision-bun: ${key} cannot be written to the env file (no newline, backslash, double quote or surrounding whitespace)`,
+      `provision-bun: ${key} cannot be written to the env file (no newline, backslash, quote or surrounding whitespace)`,
     );
   }
   return value;
@@ -118,21 +123,7 @@ const STEPS = new Set([
   'cleanup',
 ]);
 
-/** H5: the fixed set of failure categories (a code family or a known error name, never a message). */
-function categoryOf(error: unknown): string {
-  if (error && typeof error === 'object') {
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === 'string' && code !== '') {
-      if (code === 'EEXIST') return 'exists';
-      if (code === 'EACCES' || code === 'EPERM') return 'permission';
-      if (/^E[A-Z0-9_]+$/.test(code)) return 'io';
-    }
-    if (error instanceof Error && ['Error', 'TypeError', 'RangeError', 'SyntaxError', 'RegistryError'].includes(error.name)) {
-      return error.name;
-    }
-  }
-  return 'unknown';
-}
+/** H5: the fixed set of failure categories lives in the store (`categoryOf`). */
 
 function parseListen(listen: string): { host: string; port: number } {
   const match = listen.trim().match(/^([A-Za-z0-9.-]+):(\d{1,5})$/);
@@ -263,17 +254,18 @@ export async function provisionBunSite(
   }
   const { slug, name, domain, listen, oidc, restrictedMode } = fields;
 
-  // H1: a crash mid-attempt leaves a `provisioning` row; the next attempt
-  // retires it and removes its tree only when that attempt created the tree.
+  // H1/B1: a crash mid-attempt leaves a `provisioning` row; the next attempt
+  // reconciles it through the one shared store function: never an id with a
+  // `sites` row, only the recorded `data_ref`, receipted, retired only after
+  // the discard succeeded.
   for (const stale of await listStaleProvisionAttempts(operator)) {
-    if (stale.created_dir === 1) await port.discard(root, stale.site_id).catch(() => undefined);
-    await failProvisionAttempt(operator, stale.trace_id).catch(() => undefined);
+    await discardProvisionAttemptTree(operator, stale.trace_id, port);
   }
 
   const siteId = await claimProvisionAttempt(operator, traceId);
   const siteDir = join(root, 'sites', String(siteId));
   const steps: string[] = [];
-  let createdDir = false;
+  let directoryCreated = false;
 
   const receipt = (
     stepName: string,
@@ -313,8 +305,8 @@ export async function provisionBunSite(
         // H1: the tree is created exclusively; only an attempt that created it
         // records `created_dir = 1` and may discard it later.
         const { dir } = await port.createDirectory(root, siteId);
+        directoryCreated = true;
         await markAttemptDirectory(operator, traceId, dir);
-        createdDir = true;
         return port.createDatabase(root, siteId, {
           migrationsDir: input.migrations_dir,
           restrictedMode,
@@ -404,7 +396,6 @@ export async function provisionBunSite(
       }
     })();
     steps.push('register');
-    await completeProvisionAttempt(operator, traceId).catch(() => undefined);
     return {
       site_id: site.id,
       slug: site.slug,
@@ -421,17 +412,22 @@ export async function provisionBunSite(
       steps,
     };
   } catch (error) {
-    await failProvisionAttempt(operator, traceId).catch(() => undefined);
-    // H1: discard only the tree this attempt created; a failed discard is a
-    // failed step with its own receipt, never a silent leak.
-    if (createdDir) {
-      try {
-        await port.discard(root, siteId);
-      } catch (cleanupError) {
-        const category = categoryOf(cleanupError);
-        await receipt('cleanup', 'failed', { error_category: category }).catch(() => undefined);
-        throw new ProvisionBunError('cleanup', category);
-      }
+    // H1/B1: discard before retiring the row. The shared store function refuses
+    // a registered id, discards only the recorded `data_ref`, receipts both
+    // outcomes, and retires the row only after the discard succeeded; a failed
+    // discard leaves the row for the next reconcile.
+    let cleanup: ProvisionCleanupResult;
+    try {
+      cleanup = await discardProvisionAttemptTree(operator, traceId, port, {
+        nothingCreated: !directoryCreated,
+      });
+    } catch (cleanupError) {
+      const category = categoryOf(cleanupError);
+      await receipt('cleanup', 'failed', { error_category: category }).catch(() => undefined);
+      throw new ProvisionBunError('cleanup', category);
+    }
+    if (cleanup.outcome === 'failed') {
+      throw new ProvisionBunError('cleanup', cleanup.category ?? 'unknown');
     }
     throw error;
   }

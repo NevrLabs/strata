@@ -15,6 +15,8 @@ export interface RegistryAuditEntry {
   status: string;
   detail_json?: unknown;
   trace_id?: string | null;
+  /** R3 (B1): write the row only if this `sites` id exists — the registration batch's conditional receipts. */
+  whenSiteExists?: number;
 }
 
 export function registryAudit(
@@ -28,6 +30,22 @@ export function registryAudit(
       : typeof entry.detail_json === 'string'
         ? entry.detail_json
         : JSON.stringify(entry.detail_json);
+  if (entry.whenSiteExists !== undefined) {
+    return db
+      .prepare(
+        `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json, trace_id)
+         SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM sites WHERE id = ?)`,
+      )
+      .bind(
+        operator.sub,
+        entry.site_id ?? null,
+        entry.action,
+        entry.status,
+        detail,
+        entry.trace_id ?? null,
+        entry.whenSiteExists,
+      );
+  }
   return db
     .prepare(
       `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json, trace_id)

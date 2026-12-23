@@ -5,6 +5,7 @@
  */
 import { registryAudit } from './audit';
 import { registryDb } from './db';
+import { NEXT_SITE_ID_SQL } from './provision';
 import {
   RegistryError,
   translateConflict,
@@ -43,10 +44,10 @@ export async function createSite(operator: Operator, input: CreateSiteInput): Pr
   const db = registryDb();
   const insert = db
     .prepare(
-      `INSERT INTO sites (slug, name, runtime, target, domain, repo, push_subject, push_audience,
+      `INSERT INTO sites (id, slug, name, runtime, target, domain, repo, push_subject, push_audience,
          home, restricted_mode, db_ref, files_ref, oidc_issuer, oidc_client_ref,
          operator_token_sha256, provisioned_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (${NEXT_SITE_ID_SQL}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        RETURNING ${SITE_COLUMNS}`,
     )
     .bind(

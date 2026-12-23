@@ -1,14 +1,14 @@
--- R3 fix round 1 — the provisioning attempt claim (design v0.8 §3.2, §4.1;
--- K12, K16).
+-- R3 — the provisioning attempt claim (design v0.8 §3.2, §4.1; K12, K16).
 --
 -- One row per claimed site id, written before any file exists: the primary
 -- key serialises allocation (a concurrent claim on the same id fails on the
 -- UNIQUE key and retries at the next free id), `trace_id` names the attempt
 -- and every audit row it writes, and `created_dir` records whether this
 -- attempt created the site tree — cleanup only ever removes a tree an attempt
--- recorded creating. `state` moves provisioning -> complete | failed; a stale
--- provisioning row is reconciled on the next attempt. The `sites` row itself
--- is still written last (§3.2, with `provisioned_at`).
+-- recorded creating, and `data_ref` is the directory it recorded. `state`
+-- moves provisioning -> complete | failed; a stale provisioning row is
+-- reconciled on the next attempt (never when `sites` holds the id). The
+-- `sites` row itself is still written last (§3.2, with `provisioned_at`).
 CREATE TABLE provision_attempts (
   id INTEGER PRIMARY KEY,
   trace_id TEXT NOT NULL UNIQUE,

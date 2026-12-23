@@ -16,7 +16,7 @@ import {
   rmSync,
   writeSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import {
   closeBunDb,
@@ -45,7 +45,8 @@ export interface BunSitePort {
   writeEnv(dataRoot: string, siteId: number, content: string): Promise<{ path: string }>;
   writeUnit(dataRoot: string, siteId: number, content: string): Promise<{ path: string }>;
   writeRoute(dataRoot: string, siteId: number, content: string): Promise<{ path: string }>;
-  discard(dataRoot: string, siteId: number): Promise<void>;
+  /** B1: discard the recorded site directory (`data_ref`), never a recomputed path. */
+  discard(dir: string): Promise<void>;
 }
 
 function sitePaths(dataRoot: string, siteId: number): { root: string; sites: string; dir: string } {
@@ -69,12 +70,21 @@ function ensureSiteDir(dataRoot: string, siteId: number): string {
   return dir;
 }
 
+/** H7: every byte reaches the descriptor; a short write is retried. */
+export function writeAllBytes(
+  fd: number,
+  bytes: Buffer,
+  write: (fd: number, buffer: Buffer, offset: number, length: number) => number = writeSync,
+): void {
+  let written = 0;
+  while (written < bytes.length) written += write(fd, bytes, written, bytes.length - written);
+}
+
 function writePrivateFile(path: string, content: string, label: string): void {
   const fd = openSync(path, 'wx', 0o600);
   try {
     const bytes = Buffer.from(content, 'utf8');
-    let written = 0;
-    while (written < bytes.length) written += writeSync(fd, bytes, written, bytes.length - written);
+    writeAllBytes(fd, bytes);
   } finally {
     closeSync(fd);
   }
@@ -147,9 +157,20 @@ export const bunSitePort: BunSitePort = {
     return { path };
   },
 
-  async discard(dataRoot, siteId) {
-    if (!Number.isInteger(siteId) || siteId <= 0) return;
-    const { dir } = sitePaths(dataRoot, siteId);
-    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  async discard(dir) {
+    // B1: only the recorded numeric site directory under a private `sites`
+    // parent is ever removed; the path comes from the attempt's `data_ref`.
+    const target = resolve(dir);
+    const id = basename(target);
+    const parent = dirname(target);
+    if (!/^[1-9][0-9]*$/.test(id) || basename(parent) !== 'sites') {
+      throw new Error(`bun-site: refusing to discard ${dir}: not a site directory`);
+    }
+    if (!existsSync(target)) return;
+    ensurePrivateDirectory(parent, 'sites directory');
+    const info = lstatSync(target);
+    if (info.isSymbolicLink()) throw new Error(`bun-site: refusing to discard ${dir}: is a symlink`);
+    if (!info.isDirectory()) throw new Error(`bun-site: refusing to discard ${dir}: is not a directory`);
+    rmSync(target, { recursive: true, force: true });
   },
 };

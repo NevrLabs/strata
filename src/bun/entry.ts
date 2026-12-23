@@ -134,15 +134,16 @@ async function handle(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const expectedHost = (process.env.STRATA_EXPECTED_HOST ?? '').trim();
   if (expectedHost !== '' && !expectedHostMatches(expectedHost, request.headers.get('host'))) {
-    // H3: the unknown Host answers the page renderer's one 404 for this path,
-    // anonymous — the same bytes and headers as the page's own miss, never a
-    // literal body of its own.
+    // B2: never dispatch the requested path for an unknown Host — render one
+    // fixed miss (`/404` through the same renderer), anonymous, and answer with
+    // its status, headers and bytes.
     const headers = new Headers(request.headers);
     headers.delete('cookie');
     headers.delete('authorization');
     const method = request.method === 'HEAD' ? 'HEAD' : 'GET';
+    const miss = new URL('/404', url.origin);
     try {
-      return await app.render(new Request(url, { method, headers }), {
+      return await app.render(new Request(miss, { method, headers }), {
         locals: {},
         addCookieHeader: true,
       });

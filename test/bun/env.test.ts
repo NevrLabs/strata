@@ -8,15 +8,18 @@ import { describe, expect, it } from 'bun:test';
 import {
   chmodSync,
   chownSync,
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,6 +33,7 @@ import {
 import { closeBunEnv, defaultMigrations, env, initBunEnv, loadBunEnvFile } from '../../src/store/bun-env';
 import { openBunRegistry } from '../../src/store/registry/bun-registry';
 import * as registryModule from '../../src/store/registry/bun-registry';
+import { writeAllBytes } from '../../src/store/registry/bun-site';
 import { loadWitness } from '../../src/bun/witness';
 
 const temp = (): string => mkdtempSync(join(tmpdir(), 'strata-b2-env-'));
@@ -571,6 +575,30 @@ describe('Bun env activation boundaries (#66)', () => {
       }
       rmSync(root, { recursive: true, force: true });
       rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('H7: a short write is retried until every byte lands and the read-back matches', () => {
+    const dir = temp();
+    try {
+      const path = join(dir, 'env');
+      const content = 'OPERATOR_TOKEN=short-write-0123456789abcdef\nSESSION_SECRET=short-write-0123456789abcdef\n';
+      const bytes = Buffer.from(content, 'utf8');
+      const fd = openSync(path, 'wx', 0o600);
+      let calls = 0;
+      try {
+        writeAllBytes(fd, bytes, (target, buffer, offset, length) => {
+          calls += 1;
+          const chunk = Math.min(length, 3);
+          return writeSync(target, buffer, offset, chunk);
+        });
+      } finally {
+        closeSync(fd);
+      }
+      expect(calls).toBeGreaterThan(1);
+      expect(readFileSync(path, 'utf8')).toBe(content);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
