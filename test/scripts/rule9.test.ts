@@ -161,14 +161,14 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
 
   it('accepts an issuer-carrying writer whose path is unquoted', () => {
     const withoutWriter = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
-    const sole = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; printf '%s\\\\n' 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\\\nOIDC_ISSUER=\\"http://127.0.0.1:4603\\"\\\\n' > dist/server/.dev.vars.next`);
+    const sole = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; printf '%s\\\\n' 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\\\nOIDC_ISSUER="http://127.0.0.1:4603"\\\\n' > dist/server/.dev.vars.next`);
     expect(sole).not.toBe(withoutWriter);
     expect(rule9({ ...files, ci: sole })).toEqual([]);
   });
 
   it('accepts an issuer-carrying writer that writes through tee', () => {
     const withoutWriter = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
-    const sole = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; printf '%s\\\\n' 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\\\nOIDC_ISSUER=\\"http://127.0.0.1:4603\\"\\\\n' | tee "$GITHUB_WORKSPACE/dist/server/.dev.vars.next" >/dev/null`);
+    const sole = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; printf '%s\\\\n' 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\\\nOIDC_ISSUER="http://127.0.0.1:4603"\\\\n' | tee "$GITHUB_WORKSPACE/dist/server/.dev.vars.next" >/dev/null`);
     expect(sole).not.toBe(withoutWriter);
     expect(rule9({ ...files, ci: sole })).toEqual([]);
   });
