@@ -72,9 +72,9 @@ describe('N3 — POST /_strata/admin/upload (§6.4)', () => {
     expect(await getPage(anonymousReader, '/guide/a')).toBeNull();
 
     expect(await rowsOf('source_upload')).toHaveLength(uploadsBefore + 1);
-    const upload = (await rowsOf('source_upload'))[0];
-    expect(upload).toMatchObject({ actor_sub: 'writer', page_id: null, project_id: null });
-    const detail = JSON.parse(upload.detail_json ?? 'null') as { files: number; project: string | null; bytes: number };
+    const uploadRow = (await rowsOf('source_upload'))[0];
+    expect(uploadRow).toMatchObject({ actor_sub: 'writer', page_id: null, project_id: null });
+    const detail = JSON.parse(uploadRow.detail_json ?? 'null') as { files: number; project: string | null; bytes: number };
     expect(detail).toMatchObject({ files: 2, project: null });
     expect(detail.bytes).toBeGreaterThan(0);
     expect(await rowsOf('operator_import')).toHaveLength(importsBefore + 2);
