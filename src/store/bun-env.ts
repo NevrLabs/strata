@@ -163,6 +163,11 @@ export function initBunEnv(dataDir: string, migrationsDir = defaultMigrations())
   const existingDb = inspect(dbPath);
   if (existingDb) ensurePrivateDatabaseFile(dbPath, 'database file');
 
+  // H2: the tree is validated above, then the env file is read once — the one
+  // validated source. A conflicting process setting or a provisioned site
+  // without STRATA_EXPECTED_HOST refuses here, before anything is created.
+  loadBunEnvFile(root);
+
   if (!existingFiles) {
     mkdirSync(filesDir, { mode: 0o700 });
     ensurePrivateDirectory(filesDir, 'files directory');

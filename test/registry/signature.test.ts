@@ -16,6 +16,7 @@ import auditSource from '../../src/store/registry/audit.ts?raw';
 import buildsSource from '../../src/store/registry/builds.ts?raw';
 import cliCodesSource from '../../src/store/registry/cli-codes.ts?raw';
 import bunRegistrySource from '../../src/store/registry/bun-registry.ts?raw';
+import bunSiteSource from '../../src/store/registry/bun-site.ts?raw';
 import dbSource from '../../src/store/registry/db.ts?raw';
 import deploysSource from '../../src/store/registry/deploys.ts?raw';
 import indexSource from '../../src/store/registry/index.ts?raw';
@@ -32,6 +33,7 @@ const SOURCES: [string, string][] = [
   ['builds.ts', buildsSource],
   ['cli-codes.ts', cliCodesSource],
   ['bun-registry.ts', bunRegistrySource],
+  ['bun-site.ts', bunSiteSource],
   ['db.ts', dbSource],
   ['deploys.ts', deploysSource],
   ['index.ts', indexSource],

@@ -1,17 +1,37 @@
 /**
  * R3 — §3.2's Bun column as one receipted procedure (design v0.8 §3.2,
  * L13; K16). Steps run in order and each writes a `site_provision` receipt
- * (ids and paths only; a failed step writes its name and an error category and
- * the site tree is discarded). The `sites` row is written last, in one batch
- * with the sealed site token and its SHA-256; the token plaintext lives only
- * in the site's 0600 `env` file (and in memory while sealing).
+ * (ids and paths only; a failed step writes its name and an error category).
+ * The `sites` row is written last, in one batch with the sealed site token
+ * and its SHA-256; the token plaintext lives only in the site's 0600 `env`
+ * file (and in memory while sealing).
+ *
+ * H1: the site id is claimed in the registry (`provision_attempts`) before any
+ * file exists, the directory is created exclusively by the port, and the tree
+ * is discarded only for an attempt that recorded creating it; a failed discard
+ * is its own failed step. H5: every input is validated before the first side
+ * effect, the env text is built inside its audited step, and every receipt
+ * carries the attempt's `trace_id`. H9: `resolve(dataRoot)` once, so the unit
+ * and the port name the same tree. H10: values systemd's `EnvironmentFile`
+ * parser would alter are refused before anything is written.
  *
  * The filesystem / SQLite work is the Bun-site port the caller passes in:
- * `test/control/provision-bun.test.ts` proves the failed step with a fake
- * port in Workers D1, and the Bun harness drives `bunSitePort`.
+ * `test/control/provision-bun.test.ts` proves the steps with a fake port in
+ * Workers D1, and the Bun harness drives `bunSitePort`.
  */
+import { join, resolve } from 'node:path';
+
 import { randomToken } from '../auth/cookies';
-import { nextSiteId, recordProvisionStep, registerProvisionedSite } from '../store/registry/provision';
+import type { BunSitePort, CreateSiteDatabaseOptions } from '../store/registry/bun-site';
+import {
+  claimProvisionAttempt,
+  completeProvisionAttempt,
+  failProvisionAttempt,
+  listStaleProvisionAttempts,
+  markAttemptDirectory,
+  recordProvisionStep,
+  registerProvisionedSite,
+} from '../store/registry/provision';
 import {
   requirePerm,
   type Operator,
@@ -20,23 +40,7 @@ import {
   type SiteTarget,
 } from '../store/registry/types';
 
-export interface CreateSiteDatabaseOptions {
-  migrationsDir?: string;
-  restrictedMode?: RestrictedMode;
-}
-
-export interface BunSitePort {
-  createDatabase(
-    dataRoot: string,
-    siteId: number,
-    options?: CreateSiteDatabaseOptions,
-  ): Promise<{ path: string; dir: string }>;
-  createFiles(dataRoot: string, siteId: number): Promise<{ path: string }>;
-  writeEnv(dataRoot: string, siteId: number, content: string): Promise<{ path: string }>;
-  writeUnit(dataRoot: string, siteId: number, content: string): Promise<{ path: string }>;
-  writeRoute(dataRoot: string, siteId: number, content: string): Promise<{ path: string }>;
-  discard(dataRoot: string, siteId: number): Promise<void>;
-}
+export type { BunSitePort, CreateSiteDatabaseOptions };
 
 export interface ProvisionBunOidcInput {
   issuer: string;
@@ -88,20 +92,44 @@ export class ProvisionBunError extends Error {
   }
 }
 
-const ENV_VALUE = /^[^\r\n]*$/;
+/** H10: a value systemd's `EnvironmentFile` parser would alter (or that spans lines) is refused. */
+const ENV_SAFE = /^\S(?:[^\\"\r\n]*\S)?$/;
 
-function envValue(key: string, value: string): string {
-  if (typeof value !== 'string' || !ENV_VALUE.test(value)) {
-    throw new Error(`provision-bun: ${key} must be a single-line string`);
+function assertEnvValue(key: string, value: unknown): string {
+  if (typeof value !== 'string' || value === '' || !ENV_SAFE.test(value)) {
+    throw new Error(
+      `provision-bun: ${key} cannot be written to the env file (no newline, backslash, double quote or surrounding whitespace)`,
+    );
   }
   return value;
 }
 
+/** H5: the fixed set of step names a receipt may carry. */
+const STEPS = new Set([
+  'validate',
+  'database',
+  'files',
+  'sign-in',
+  'operator-token',
+  'runtime-secrets',
+  'process',
+  'domain',
+  'register',
+  'cleanup',
+]);
+
+/** H5: the fixed set of failure categories (a code family or a known error name, never a message). */
 function categoryOf(error: unknown): string {
   if (error && typeof error === 'object') {
     const code = (error as { code?: unknown }).code;
-    if (typeof code === 'string' && code !== '') return code;
-    if (error instanceof Error && error.name) return error.name;
+    if (typeof code === 'string' && code !== '') {
+      if (code === 'EEXIST') return 'exists';
+      if (code === 'EACCES' || code === 'EPERM') return 'permission';
+      if (/^E[A-Z0-9_]+$/.test(code)) return 'io';
+    }
+    if (error instanceof Error && ['Error', 'TypeError', 'RangeError', 'SyntaxError', 'RegistryError'].includes(error.name)) {
+      return error.name;
+    }
   }
   return 'unknown';
 }
@@ -114,6 +142,58 @@ function parseListen(listen: string): { host: string; port: number } {
     throw new Error(`provision-bun: listen port ${match[2]} is out of range`);
   }
   return { host: match[1], port };
+}
+
+interface ValidatedInput {
+  slug: string;
+  name: string;
+  domain: string;
+  listen: string;
+  restrictedMode: RestrictedMode;
+  oidc: ProvisionBunOidcInput;
+}
+
+/** H2/H5/H10: every check that can refuse the call, before any side effect. */
+function validateInput(input: ProvisionBunInput): ValidatedInput {
+  if (typeof input.slug !== 'string' || input.slug.trim() === '') {
+    throw new Error('provision-bun: slug is required');
+  }
+  if (typeof input.name !== 'string' || input.name.trim() === '') {
+    throw new Error('provision-bun: name is required');
+  }
+  const oidc = input.oidc;
+  if (!oidc || typeof oidc.issuer !== 'string' || oidc.issuer === '') {
+    throw new Error('provision-bun: oidc.issuer is required');
+  }
+  if (typeof oidc.client_id !== 'string' || oidc.client_id === '') {
+    throw new Error('provision-bun: oidc.client_id is required');
+  }
+  if (typeof oidc.client_secret !== 'string' || oidc.client_secret === '') {
+    throw new Error('provision-bun: oidc.client_secret is required');
+  }
+  // H2: a provisioned site boots only under its expected hostname.
+  const domain = (input.domain ?? '').trim();
+  if (domain === '') throw new Error('provision-bun: domain is required (STRATA_EXPECTED_HOST)');
+  const listen = input.listen ?? '127.0.0.1:4321';
+  parseListen(listen);
+  const restrictedMode: RestrictedMode = input.restricted_mode ?? 'hidden';
+  if (restrictedMode !== 'hidden' && restrictedMode !== 'teaser') {
+    throw new Error(`provision-bun: restricted_mode ${JSON.stringify(restrictedMode)} is not hidden or teaser`);
+  }
+  const values: [string, string | undefined][] = [
+    ['slug', input.slug],
+    ['domain', domain],
+    ['oidc.issuer', oidc.issuer],
+    ['oidc.client_id', oidc.client_id],
+    ['oidc.client_secret', oidc.client_secret],
+    ['oidc.project_id', oidc.project_id],
+    ['oidc.agent_client_ids', oidc.agent_client_ids],
+    ['oidc.agent_audience', oidc.agent_audience],
+  ];
+  for (const [key, value] of values) {
+    if (value !== undefined) assertEnvValue(key, value);
+  }
+  return { slug: input.slug, name: input.name, domain, listen, restrictedMode, oidc };
 }
 
 function systemdUnit(id: number, slug: string, siteDir: string, listen: string): string {
@@ -162,68 +242,87 @@ export async function provisionBunSite(
   dataRoot: string,
 ): Promise<ProvisionBunReceipt> {
   requirePerm(operator, 'site:create');
-  if (typeof input.slug !== 'string' || input.slug.trim() === '') {
-    throw new Error('provision-bun: slug is required');
-  }
-  if (typeof input.name !== 'string' || input.name.trim() === '') {
-    throw new Error('provision-bun: name is required');
-  }
-  const oidc = input.oidc;
-  if (!oidc || typeof oidc.issuer !== 'string' || oidc.issuer === '') {
-    throw new Error('provision-bun: oidc.issuer is required');
-  }
-  if (typeof oidc.client_id !== 'string' || oidc.client_id === '') {
-    throw new Error('provision-bun: oidc.client_id is required');
-  }
-  if (typeof oidc.client_secret !== 'string' || oidc.client_secret === '') {
-    throw new Error('provision-bun: oidc.client_secret is required');
-  }
-  const listen = input.listen ?? '127.0.0.1:4321';
-  parseListen(listen);
-  const domain = input.domain ?? null;
+  const traceId = randomToken(16);
+  // H9: one spelling of the root for every path the procedure and the port build.
+  const root = resolve(dataRoot);
 
-  const siteId = await nextSiteId(operator);
-  const siteDir = `${dataRoot.replace(/\/+$/, '')}/sites/${siteId}`;
+  // H5/H10: every input is validated before the first side effect.
+  let fields: ValidatedInput;
+  try {
+    fields = validateInput(input);
+  } catch (error) {
+    const category = categoryOf(error);
+    await recordProvisionStep(operator, {
+      site_id: null,
+      trace_id: traceId,
+      step: 'validate',
+      status: 'failed',
+      detail: { error_category: category },
+    }).catch(() => undefined);
+    throw new ProvisionBunError('validate', category);
+  }
+  const { slug, name, domain, listen, oidc, restrictedMode } = fields;
+
+  // H1: a crash mid-attempt leaves a `provisioning` row; the next attempt
+  // retires it and removes its tree only when that attempt created the tree.
+  for (const stale of await listStaleProvisionAttempts(operator)) {
+    if (stale.created_dir === 1) await port.discard(root, stale.site_id).catch(() => undefined);
+    await failProvisionAttempt(operator, stale.trace_id).catch(() => undefined);
+  }
+
+  const siteId = await claimProvisionAttempt(operator, traceId);
+  const siteDir = join(root, 'sites', String(siteId));
   const steps: string[] = [];
+  let createdDir = false;
+
+  const receipt = (
+    stepName: string,
+    status: 'ok' | 'failed',
+    detail: Record<string, unknown>,
+  ): Promise<void> =>
+    recordProvisionStep(operator, {
+      site_id: siteId,
+      trace_id: traceId,
+      step: stepName,
+      status,
+      detail,
+    });
 
   const step = async <T>(
-    name: string,
+    stepName: string,
     fn: () => Promise<T>,
     detail: (value: T) => Record<string, unknown>,
   ): Promise<T> => {
+    if (!STEPS.has(stepName)) throw new Error(`provision-bun: unknown step ${stepName}`);
     try {
       const value = await fn();
-      await recordProvisionStep(operator, {
-        site_id: siteId,
-        step: name,
-        status: 'ok',
-        detail: detail(value),
-      });
-      steps.push(name);
+      await receipt(stepName, 'ok', detail(value));
+      steps.push(stepName);
       return value;
     } catch (error) {
       const category = categoryOf(error);
-      try {
-        await recordProvisionStep(operator, {
-          site_id: siteId,
-          step: name,
-          status: 'failed',
-          detail: { error_category: category },
-        });
-      } catch {
-        // The failed receipt is best-effort after the first failure; the row is never written.
-      }
-      throw new ProvisionBunError(name, category);
+      await receipt(stepName, 'failed', { error_category: category }).catch(() => undefined);
+      throw new ProvisionBunError(stepName, category);
     }
   };
 
   try {
     const database = await step(
       'database',
-      () => port.createDatabase(dataRoot, siteId, { migrationsDir: input.migrations_dir }),
+      async () => {
+        // H1: the tree is created exclusively; only an attempt that created it
+        // records `created_dir = 1` and may discard it later.
+        const { dir } = await port.createDirectory(root, siteId);
+        await markAttemptDirectory(operator, traceId, dir);
+        createdDir = true;
+        return port.createDatabase(root, siteId, {
+          migrationsDir: input.migrations_dir,
+          restrictedMode,
+        });
+      },
       (value) => ({ db_ref: value.path }),
     );
-    const files = await step('files', () => port.createFiles(dataRoot, siteId), (value) => ({
+    const files = await step('files', () => port.createFiles(root, siteId), (value) => ({
       files_ref: value.path,
     }));
     await step(
@@ -231,47 +330,49 @@ export async function provisionBunSite(
       async () => ({ issuer: oidc.issuer, client_id: oidc.client_id }),
       (value) => ({ oidc_issuer: value.issuer, oidc_client_ref: value.client_id }),
     );
-    const operatorToken = randomToken(32);
     await step(
       'operator-token',
       async () => ({ kind: 'site_operator' }),
       (value) => ({ secret_kind: value.kind }),
     );
-    const sessionSecret = randomToken(32);
-    const env = [
-      `${SITE_ID_PLACEHOLDER}=${siteId}`,
-      `STRATA_SITE_SLUG=${envValue('slug', input.slug)}`,
-      ...(domain ? [`STRATA_SITE_HOST=${envValue('domain', domain)}`] : []),
-      `OIDC_ISSUER=${envValue('oidc.issuer', oidc.issuer)}`,
-      `OIDC_CLIENT_ID=${envValue('oidc.client_id', oidc.client_id)}`,
-      `OIDC_CLIENT_SECRET=${envValue('oidc.client_secret', oidc.client_secret)}`,
-      ...(oidc.project_id ? [`OIDC_PROJECT_ID=${envValue('oidc.project_id', oidc.project_id)}`] : []),
-      ...(oidc.agent_client_ids
-        ? [`OIDC_AGENT_CLIENT_IDS=${envValue('oidc.agent_client_ids', oidc.agent_client_ids)}`]
-        : []),
-      ...(oidc.agent_audience
-        ? [`OIDC_AGENT_AUDIENCE=${envValue('oidc.agent_audience', oidc.agent_audience)}`]
-        : []),
-      `SESSION_SECRET=${sessionSecret}`,
-      `OPERATOR_TOKEN=${operatorToken}`,
-      '',
-    ].join('\n');
-    const envFile = await step(
+    // H5: the env text is built inside its audited step, so a value that cannot
+    // be written fails as a step rather than after the receipts above it.
+    const runtime = await step(
       'runtime-secrets',
-      () => port.writeEnv(dataRoot, siteId, env),
+      async () => {
+        const operatorToken = randomToken(32);
+        const sessionSecret = randomToken(32);
+        const env = [
+          `${SITE_ID_PLACEHOLDER}=${siteId}`,
+          `STRATA_SITE_SLUG=${assertEnvValue('slug', slug)}`,
+          `STRATA_EXPECTED_HOST=${assertEnvValue('domain', domain)}`,
+          `OIDC_ISSUER=${assertEnvValue('oidc.issuer', oidc.issuer)}`,
+          `OIDC_CLIENT_ID=${assertEnvValue('oidc.client_id', oidc.client_id)}`,
+          `OIDC_CLIENT_SECRET=${assertEnvValue('oidc.client_secret', oidc.client_secret)}`,
+          ...(oidc.project_id ? [`OIDC_PROJECT_ID=${assertEnvValue('oidc.project_id', oidc.project_id)}`] : []),
+          ...(oidc.agent_client_ids
+            ? [`OIDC_AGENT_CLIENT_IDS=${assertEnvValue('oidc.agent_client_ids', oidc.agent_client_ids)}`]
+            : []),
+          ...(oidc.agent_audience
+            ? [`OIDC_AGENT_AUDIENCE=${assertEnvValue('oidc.agent_audience', oidc.agent_audience)}`]
+            : []),
+          `SESSION_SECRET=${sessionSecret}`,
+          `OPERATOR_TOKEN=${operatorToken}`,
+          '',
+        ].join('\n');
+        const written = await port.writeEnv(root, siteId, env);
+        return { path: written.path, operatorToken };
+      },
       (value) => ({ env: value.path }),
     );
     const unit = await step(
       'process',
-      () => port.writeUnit(dataRoot, siteId, systemdUnit(siteId, input.slug, siteDir, listen)),
+      () => port.writeUnit(root, siteId, systemdUnit(siteId, slug, siteDir, listen)),
       (value) => ({ unit: value.path, listen }),
     );
     const route = await step(
       'domain',
-      async () =>
-        domain
-          ? port.writeRoute(dataRoot, siteId, reverseProxyRoute(siteId, input.slug, domain, listen))
-          : null,
+      async () => port.writeRoute(root, siteId, reverseProxyRoute(siteId, slug, domain, listen)),
       (value) => ({ domain, route: value?.path ?? null }),
     );
 
@@ -279,55 +380,59 @@ export async function provisionBunSite(
       try {
         return await registerProvisionedSite(operator, {
           id: siteId,
-          slug: input.slug,
-          name: input.name,
+          trace_id: traceId,
+          slug,
+          name,
           domain,
           target: input.target ?? 'auto',
           repo: input.repo ?? null,
           push_subject: input.push_subject ?? null,
           push_audience: input.push_audience ?? null,
           home: input.home ?? 'docs',
-          restricted_mode: input.restricted_mode ?? 'hidden',
+          restricted_mode: restrictedMode,
           db_ref: database.path,
           files_ref: files.path,
           oidc_issuer: oidc.issuer,
           oidc_client_ref: oidc.client_id,
           oidc_client_secret: oidc.client_secret,
-          operator_token: operatorToken,
+          operator_token: runtime.operatorToken,
         });
       } catch (error) {
         const category = categoryOf(error);
-        try {
-          await recordProvisionStep(operator, {
-            site_id: siteId,
-            step: 'register',
-            status: 'failed',
-            detail: { error_category: category },
-          });
-        } catch {
-          // Nothing more can be recorded without a registry.
-        }
+        await receipt('register', 'failed', { error_category: category }).catch(() => undefined);
         throw new ProvisionBunError('register', category);
       }
     })();
     steps.push('register');
+    await completeProvisionAttempt(operator, traceId).catch(() => undefined);
     return {
       site_id: site.id,
       slug: site.slug,
       runtime: 'bun',
-      trace_id: '',
+      trace_id: traceId,
       listen,
       paths: {
         db: database.path,
         files: files.path,
-        env: envFile.path,
+        env: runtime.path,
         unit: unit.path,
         route: route?.path ?? null,
       },
       steps,
     };
   } catch (error) {
-    await port.discard(dataRoot, siteId).catch(() => undefined);
+    await failProvisionAttempt(operator, traceId).catch(() => undefined);
+    // H1: discard only the tree this attempt created; a failed discard is a
+    // failed step with its own receipt, never a silent leak.
+    if (createdDir) {
+      try {
+        await port.discard(root, siteId);
+      } catch (cleanupError) {
+        const category = categoryOf(cleanupError);
+        await receipt('cleanup', 'failed', { error_category: category }).catch(() => undefined);
+        throw new ProvisionBunError('cleanup', category);
+      }
+    }
     throw error;
   }
 }

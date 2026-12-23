@@ -202,8 +202,15 @@ export function applyBunMigrations(db: BunD1Database, migrations: readonly Migra
   return applyMigrations(connectionOf(db), migrations);
 }
 
-/** Migration test seam: run one migration file's SQL in a transaction on the module's connection. */
+/**
+ * Migration test seam: run one migration file's SQL in a transaction on the
+ * module's connection. Test-only (H6): outside `NODE_ENV=test` it refuses, so
+ * the production build carries an inert function, never a way to run SQL.
+ */
 export function runBunMigrationSql(db: BunD1Database, sql: string): void {
+  if (process.env.NODE_ENV !== 'test') {
+    throw new Error('bun-db: runBunMigrationSql is a test-only seam (NODE_ENV=test required)');
+  }
   const raw = connectionOf(db);
   raw.transaction(() => {
     raw.run(sql);

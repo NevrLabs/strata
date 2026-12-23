@@ -34,6 +34,10 @@ class FakePort implements BunSitePort {
   readonly restrictedModes = new Map<number, string | undefined>();
   failDatabase = false;
 
+  async createDirectory(_root: string, siteId: number): Promise<{ dir: string }> {
+    return { dir: `/fake/sites/${siteId}` };
+  }
+
   async createDatabase(
     root: string,
     siteId: number,
@@ -94,11 +98,7 @@ class FsPort implements BunSitePort {
     return join(resolve(root), 'sites', String(siteId));
   }
 
-  async createDatabase(
-    root: string,
-    siteId: number,
-    options?: CreateSiteDatabaseOptions,
-  ): Promise<{ path: string; dir: string }> {
+  async createDirectory(root: string, siteId: number): Promise<{ dir: string }> {
     if (this.gate) await this.gate.arrive();
     const sites = join(resolve(root), 'sites');
     if (!existsSync(sites)) {
@@ -106,9 +106,19 @@ class FsPort implements BunSitePort {
       chmodSync(sites, 0o700);
     }
     const dir = this.dirOf(root, siteId);
-    if (existsSync(dir)) throw new Error(`bun-site: refusing existing site directory ${dir}`);
+    // Exclusive, like the real port: a pre-existing tree is refused with EEXIST.
     mkdirSync(dir, { mode: 0o700 });
     chmodSync(dir, 0o700);
+    return { dir };
+  }
+
+  async createDatabase(
+    root: string,
+    siteId: number,
+    options?: CreateSiteDatabaseOptions,
+  ): Promise<{ path: string; dir: string }> {
+    const dir = this.dirOf(root, siteId);
+    if (!existsSync(dir)) throw new Error(`bun-site: refusing missing site directory ${dir}`);
     this.created.push(siteId);
     this.restrictedModes.set(siteId, options?.restrictedMode);
     const dbPath = join(dir, 'db.sqlite');

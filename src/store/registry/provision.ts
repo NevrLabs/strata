@@ -25,12 +25,97 @@ const SITE_COLUMNS = `id, slug, name, domain, runtime, target, repo, push_subjec
 
 const nowIso = (): string => new Date().toISOString().slice(0, 19).replace('T', ' ');
 
-/** Reserve the next sites id before any file or secret is written; the row itself is inserted last. */
-export async function nextSiteId(_operator: Operator): Promise<number> {
-  const row = await registryDb()
-    .prepare(`SELECT COALESCE(MAX(id), 0) + 1 AS id FROM sites`)
-    .first<{ id: number }>();
-  return Number(row?.id ?? 1);
+const UNIQUE = /UNIQUE constraint failed/i;
+
+/**
+ * H1: claim the next site id in the registry before any file exists. The
+ * `provision_attempts` primary key is the reservation; a concurrent claim on
+ * the same id fails on the UNIQUE key and retries at the next free id. The
+ * `sites` row itself stays last (§3.2, with `provisioned_at`).
+ */
+export async function claimProvisionAttempt(_operator: Operator, traceId: string): Promise<number> {
+  const db = registryDb();
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    try {
+      const result = await db
+        .prepare(
+          `INSERT INTO provision_attempts (id, trace_id, state)
+           SELECT COALESCE(MAX(id), 0) + 1, ?, 'provisioning'
+             FROM (SELECT id FROM sites UNION ALL SELECT id FROM provision_attempts)
+           RETURNING id`,
+        )
+        .bind(traceId)
+        .all<{ id: number }>();
+      const row = result.results[0];
+      if (row) return Number(row.id);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!UNIQUE.test(message)) throw error;
+    }
+  }
+  throw new RegistryError(409, `could not claim a provisioning site id for ${traceId}`);
+}
+
+/** H1: record that this attempt created the site tree at `dir` (cleanup may remove it). */
+export async function markAttemptDirectory(
+  _operator: Operator,
+  traceId: string,
+  dir: string,
+): Promise<void> {
+  const result = await registryDb()
+    .prepare(
+      `UPDATE provision_attempts SET created_dir = 1, data_ref = ?, updated_at = datetime('now')
+        WHERE trace_id = ? AND state = 'provisioning' RETURNING id`,
+    )
+    .bind(dir, traceId)
+    .all<{ id: number }>();
+  if (result.results.length === 0) throw new RegistryError(409, `provisioning attempt ${traceId} is not active`);
+}
+
+/** H1: retire a failed attempt (its id is never reused). */
+export async function failProvisionAttempt(_operator: Operator, traceId: string): Promise<void> {
+  await registryDb()
+    .prepare(
+      `UPDATE provision_attempts SET state = 'failed', updated_at = datetime('now')
+        WHERE trace_id = ? AND state = 'provisioning'`,
+    )
+    .bind(traceId)
+    .run();
+}
+
+/** H1: the `sites` row exists after a crash: the attempt is complete. */
+export async function completeProvisionAttempt(_operator: Operator, traceId: string): Promise<void> {
+  await registryDb()
+    .prepare(
+      `UPDATE provision_attempts SET state = 'complete', updated_at = datetime('now')
+        WHERE trace_id = ? AND state = 'provisioning'`,
+    )
+    .bind(traceId)
+    .run();
+}
+
+export interface StaleProvisionAttempt {
+  site_id: number;
+  trace_id: string;
+  created_dir: number;
+  data_ref: string | null;
+}
+
+/** H1: attempts left `provisioning` past the stale window, for the next attempt to reconcile. */
+export async function listStaleProvisionAttempts(
+  _operator: Operator,
+  staleSeconds = 900,
+): Promise<StaleProvisionAttempt[]> {
+  const modifier = `-${Math.max(0, Math.floor(staleSeconds))} seconds`;
+  const { results } = await registryDb()
+    .prepare(
+      `SELECT id AS site_id, trace_id, created_dir, data_ref FROM provision_attempts
+        WHERE state = 'provisioning' AND updated_at <= datetime('now', ?)
+        ORDER BY id`,
+    )
+    .bind(modifier)
+    .all<StaleProvisionAttempt>();
+  return results;
 }
 
 /** R3 test support: a read-only view of the registry's provisioning rows (K1: the store owns the SQL). */
@@ -64,7 +149,8 @@ export async function readProvisioningLedger(db: LedgerDb): Promise<Provisioning
 }
 
 export interface ProvisionStepReceipt {
-  site_id: number;
+  site_id: number | null;
+  trace_id: string;
   step: string;
   status: 'ok' | 'failed';
   detail: Record<string, unknown>;
@@ -80,12 +166,18 @@ export async function recordProvisionStep(
     site_id: receipt.site_id,
     action: 'site_provision',
     status: receipt.status,
-    detail_json: { step: receipt.step, site_id: receipt.site_id, ...receipt.detail },
+    trace_id: receipt.trace_id,
+    detail_json: {
+      step: receipt.step,
+      ...(receipt.site_id === null ? {} : { site_id: receipt.site_id }),
+      ...receipt.detail,
+    },
   }).run();
 }
 
 export interface RegisterProvisionedSiteInput {
   id: number;
+  trace_id: string;
   slug: string;
   name: string;
   domain?: string | null;
@@ -153,6 +245,7 @@ export async function registerProvisionedSite(
     site_id: input.id,
     action: 'secret_rotate',
     status: 'ok',
+    trace_id: input.trace_id,
     detail_json: { kind: 'site_operator', name: 'OPERATOR_TOKEN', action: 'put', site_id: input.id },
   });
   const oidcSecret = db
@@ -165,12 +258,14 @@ export async function registerProvisionedSite(
     site_id: input.id,
     action: 'secret_rotate',
     status: 'ok',
+    trace_id: input.trace_id,
     detail_json: { kind: 'oidc_client', name: 'OIDC_CLIENT_SECRET', action: 'put', site_id: input.id },
   });
   const registerAudit = registryAudit(db, operator, {
     site_id: input.id,
     action: 'site_provision',
     status: 'ok',
+    trace_id: input.trace_id,
     detail_json: {
       step: 'register',
       site_id: input.id,

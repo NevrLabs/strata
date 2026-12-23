@@ -130,9 +130,8 @@ import_b=$(bearer_cfg "$TOKEN_B" | curl -s -K - -o /tmp/r3-import-b.json -w '%{h
 
 # H3: positive reads first — each site's own cookie reads its own level-2 page.
 # The label requires both positives before any negative means anything.
-pos_a=$(cookie_cfg "$COOKIE_B" | curl -s -K - -o /tmp/r3-a-page.html -w '%{http_code}' \
+pos_a=$(cookie_cfg "$COOKIE_A" | curl -s -K - -o /tmp/r3-a-page.html -w '%{http_code}' \
   -H 'Host: a.example.test' "$BASE_A/docs/a-internal" 2>/dev/null || echo 000)
-printf '%s\n' "$TOKEN_A" >> /tmp/r3-a-page.html
 pos_b=$(cookie_cfg "$COOKIE_B" | curl -s -K - -o /tmp/r3-b-page.html -w '%{http_code}' \
   -H 'Host: b.example.test' "$BASE_B/docs/b-internal" 2>/dev/null || echo 000)
 
@@ -278,11 +277,6 @@ scan_file() {
     scan_hit="$scan_hit ${file}:${count}"
   fi
 }
-rm -f /tmp/r3-swapped-env.log
-mkdir -p "$R3_DATA/decoy"
-chmod 700 "$R3_DATA/decoy"
-printf '%s\n' "$TOKEN_A" > "$R3_DATA/decoy/env"
-chmod 600 "$R3_DATA/decoy/env"
 for file in \
   /tmp/r3-import-a.json /tmp/r3-import-b.json \
   /tmp/r3-a-page.html /tmp/r3-b-page.html \
