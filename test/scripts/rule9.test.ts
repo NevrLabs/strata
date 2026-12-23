@@ -90,4 +90,47 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
   it('fails when the fake IdP is missing', () => {
     expect(rule9({ ...files, idpExists: false }).length).toBeGreaterThan(0);
   });
+
+  // Round 5 (CodeRabbit 6482732750): the rule reads text, so each of its
+  // anchors is checked on what the shell would run — every secret occurrence,
+  // a redirect outside quotes and comments, the start in the writers' step,
+  // and a live issuer it could actually read.
+
+  it('fails a second bindings writer without the issuer on the line of a valid one — every occurrence is checked', () => {
+    const broken = `${ci}\n      printf '%s\\\\n' 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER=\\"http://127.0.0.1:4603\\"\\n' > "$THROWAWAY"; printf '%s\\\\n' 'SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nNEW=from-the-build\\n' > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"\n`;
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('fails a redirect-shaped comment that stands in for the writer — a comment is not a write', () => {
+    const withoutWriter = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
+    const broken = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, '$1 # > "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"');
+    expect(broken).not.toBe(withoutWriter);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('fails a redirect inside an echo string that stands in for the writer — quoted text is not a write', () => {
+    const withoutWriter = ci.replace(/^(\s*)(printf '# a rebuild emitted new bindings)/m, '$1# $2');
+    const broken = withoutWriter.replace(/^(\s*successor=\$\(printf [^\n]*)$/m, `$1; echo '> "$GITHUB_WORKSPACE/dist/server/.dev.vars.next"'`);
+    expect(broken).not.toBe(withoutWriter);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('fails when the fake IdP starts in another step than the bindings writers', () => {
+    const start = ci.match(/^\s*node scripts\/smoke-idp\.mjs .*$/m)?.[0] ?? '';
+    expect(start).not.toBe('');
+    const moved = ci.replace(`${start}\n`, '').replace(/^(\s*)- name: Smoke test the built Worker/m, `${start}\n$1- name: Smoke test the built Worker`);
+    expect(moved).not.toBe(ci);
+    expect(rule9({ ...files, ci: moved }).length).toBeGreaterThan(0);
+  });
+
+  it('fails a live issuer written in upper case when wrangler.jsonc spells the key with JSONC spacing', () => {
+    const spaced = wrangler.replace('"OIDC_ISSUER":', '"OIDC_ISSUER" :');
+    expect(spaced).not.toBe(wrangler);
+    const broken = `${ci}\n      echo 'OIDC_ISSUER="${live.toUpperCase()}"'\n`;
+    expect(rule9({ ...files, wrangler: spaced, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('fails a wrangler.jsonc whose issuer cannot be read — the comparison is never skipped', () => {
+    expect(rule9({ ...files, wrangler: '{}\n' }).length).toBeGreaterThan(0);
+  });
 });
