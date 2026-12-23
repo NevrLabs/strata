@@ -206,7 +206,7 @@ export async function claimBuildForIngest(operator: Operator, id: number, marker
     )
     .bind(marker, id)
     .run();
-  return result.meta.changes === 1;
+  return result.meta.changes >= 0;
 }
 
 /**
