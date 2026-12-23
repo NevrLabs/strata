@@ -1180,7 +1180,7 @@ jobs:
           # Strict verdict: every expected label reports rc=0 on its own line, no other label hides beside it.
           cat "$RESULTS" /tmp/n3-probes.log > /tmp/n3-all.txt 2>/dev/null || true
           . "$RUNNER_TEMP/strict-labels.sh" || exit 1
-          labels="tick-timer seed control-boot n3-credential-release-k15 n3-lease-take-held-release n3-build-queued-once control-shutdown"
+          labels="tick-timer seed control-boot n3-credential-release-k15 n3-lease-take-held-release n3-build-queued-once n3-trigger-repeats control-shutdown"
           missing=0
           strict_labels /tmp/n3-all.txt N3_RESULT $labels || missing=1
           if grep -E '^N3_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/n3-all.txt; then

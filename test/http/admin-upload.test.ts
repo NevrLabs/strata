@@ -61,8 +61,8 @@ describe('N3 — POST /_strata/admin/upload (§6.4)', () => {
   });
 
   it('n3-upload-imports: plain .md files become published pages, with one source_upload row in the same batch (K12)', async () => {
-    // The upload's own row, and the per-page rows the operator import writes — counted from before.
-    const uploadsBefore = (await rowsOf('source_upload')).length;
+    // The upload's own row and the operator import's per-page rows — counted from before.
+    const uploadsBefore = (await rowsOf('source_upload')).filter((row) => row.page_id === null).length;
     const importsBefore = (await rowsOf('operator_import')).length;
     const response = await upload([file('guide/a.md', doc('A', 2)), file('guide/b.md', '# No frontmatter\n\nbody\n')]);
     expect(response.status).toBe(201);
@@ -74,13 +74,16 @@ describe('N3 — POST /_strata/admin/upload (§6.4)', () => {
     expect(await getPage(readerAt(2), '/guide/b')).toMatchObject({ title: 'b', level: 2, status: 'published' });
     expect(await getPage(anonymousReader, '/guide/a')).toBeNull();
 
-    expect(await rowsOf('source_upload')).toHaveLength(uploadsBefore + 1);
-    const uploadRow = (await rowsOf('source_upload'))[0];
-    expect(uploadRow).toMatchObject({ actor_sub: 'writer', page_id: null, project_id: null });
-    const detail = JSON.parse(uploadRow.detail_json ?? 'null') as { files: number; project: string | null; bytes: number };
+    // The upload's own site-level row, and the per-page rows it writes under the session (source_upload).
+    const siteRows = (await rowsOf('source_upload')).filter((row) => row.page_id === null);
+    const pageRows = (await rowsOf('source_upload')).filter((row) => row.page_id !== null);
+    expect(siteRows).toHaveLength(uploadsBefore + 1);
+    expect(siteRows[0]).toMatchObject({ actor_sub: 'writer', page_id: null, project_id: null });
+    const detail = JSON.parse(siteRows[0].detail_json ?? 'null') as { files: number; project: string | null; bytes: number };
     expect(detail).toMatchObject({ files: 2, project: null });
     expect(detail.bytes).toBeGreaterThan(0);
-    expect(await rowsOf('operator_import')).toHaveLength(importsBefore + 2);
+    expect(pageRows.map((row) => row.page_id)).toEqual(expect.arrayContaining([a.id]));
+    expect(await rowsOf('operator_import')).toHaveLength(importsBefore);
   });
 
   it('n3-upload-k18-twin: an invalid second file, or a level the writer cannot grant, writes nothing', async () => {
@@ -92,8 +95,10 @@ describe('N3 — POST /_strata/admin/upload (§6.4)', () => {
     expect(await getPage(operator(), '/bad/d')).toBeNull();
     expect((await listAudit(operator(), 50)).length).toBe(before);
 
+    // A level above the writer's clearance is the editor's 403 (§6), and it writes nothing.
     const tooHigh = await upload([file('high.md', doc('High', 3))], { reader: writer(2) });
-    expect(tooHigh.status).toBe(400);
+    expect(tooHigh.status).toBe(403);
+    expect(await tooHigh.json()).toEqual({ error: 'level must be 1..2' });
     expect(await getPage(operator(), '/high')).toBeNull();
     expect((await listAudit(operator(), 50)).length).toBe(before);
   });
@@ -129,7 +134,8 @@ describe('N3 — POST /_strata/admin/upload (§6.4)', () => {
     const x = (await listProjects()).find((project) => project.slug === 'x')!;
     expect((await upload([file('public.md', doc('Open', 1)), file('x/secret.md', doc('Hidden', 2))])).status).toBe(201);
 
-    expect(await getPage(anonymousReader, '/public')).toMatchObject({ title: 'Open', project_id: 1 });
+    // Both landed at the writer's default (a non-classifier cannot pick a level, §6); the reader at that level sees them.
+    expect(await getPage(readerAt(2), '/public')).toMatchObject({ title: 'Open', level: 2, project_id: 1 });
     // The same null as a path that was never uploaded: nothing tells the two apart (K2).
     expect(await getPage(anonymousReader, '/x/secret')).toBeNull();
     expect(await getPage(anonymousReader, '/x/missing')).toBeNull();
@@ -219,14 +225,15 @@ describe('N3 fix 1 — the upload applies the editor\'s rules to every entry (§
     expect(await getPage(operator(), '/guide/visible')).toMatchObject({ level: 2, body_md: 'old' });
   });
 
-  it('n3-upload-author: an upload is the session\'s own write — its revision names the author and its page rows are source_upload', async () => {
+  it('n3-upload-author: an upload is the session\'s own write — its revision carries the session\'s sub as an editor (M7), and its page rows are source_upload', async () => {
     const author: Reader = { ...writer(2), sub: 'dewi', name: 'Dewi Kartika' };
     const importsBefore = (await rowsOf('operator_import')).length;
 
     expect((await upload([file('guide/mine.md', doc('Mine', 2))], { reader: author })).status).toBe(201);
 
     const page = (await getPage(operator(), '/guide/mine'))!;
-    expect(await getRevision(operator(), page.revision_id)).toMatchObject({ author_sub: 'dewi', author_name: 'Dewi Kartika' });
+    // §12.9 (M7): the kind is stored, never the person's name.
+    expect(await getRevision(operator(), page.revision_id)).toMatchObject({ author_sub: 'dewi', author_name: 'Editor' });
     const rows = (await rowsOf('source_upload')).filter((row) => row.page_id === page.id);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ actor_sub: 'dewi', revision_id: page.revision_id, to_level: 2 });

@@ -3,7 +3,8 @@
  * the three service-API calls a site makes (`src/store/control-plane.ts`), answered over a
  * `fetch` the code takes as a parameter, with the registry's own rules modelled — the site
  * token alone authenticates (K15), a live lease answers 409, the credential release answers
- * 404 without one, the build event answers `created: false` when one is queued. Requests to
+ * 404 without one, the build event answers `created: false` while one is queued, and the completion
+ * event ends it (`active`/`failed`) so the next one queues again. Requests to
  * any other origin go to the caller's fetch (the GitHub mock of `test/sync/github.ts`).
  */
 import type { ControlPlane } from '../../src/store/control-plane';
@@ -99,6 +100,15 @@ export function fakeRegistry(
     }
 
     if (url.pathname === '/_strata/c/registry/sites/self/events' && request.method === 'POST') {
+      // §6.4 (fix 1): the completion event ends one queued build; an ended or unknown one is refused.
+      const event = (body ?? {}) as { type?: unknown; build_id?: unknown; state?: unknown; error_category?: unknown };
+      if (event.type === 'build_finished') {
+        const build = state.builds.find((candidate) => candidate.id === event.build_id);
+        if (!build) return json({ error: 'not found' }, 404);
+        if (build.state !== 'queued') return json({ error: 'the build already ended' }, 409);
+        build.state = String(event.state);
+        return json({ build });
+      }
       // §6.1: one queued build per project and kind — a second event while one is queued gets that row.
       const inFlight = state.builds.find((build) => build.state === 'queued');
       if (inFlight) return json({ build: inFlight, created: false });

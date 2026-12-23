@@ -3,13 +3,14 @@
  * 605, §6.1 815-820, §6.3). A server site holds no registry binding (L3); it reaches the
  * registry over HTTP with its own `OPERATOR_TOKEN` (K15, verified there against
  * `sites.operator_token_sha256`) for three things: the site lease that keeps two runtimes from
- * ticking one site, the pull credential released per registry project, and the `build_queued`
- * event that becomes a `builds` row. HTTP only, no D1; it lives in the store because K1 keeps
+ * ticking one site, the pull credential released per registry project, and the events that bookend
+ * a build — `build_queued`, which becomes a `builds` row, and `build_finished`, which ends it.
+ * HTTP only, no D1; it lives in the store because K1 keeps
  * every `env` read here (`STRATA_REGISTRY_URL` and the token).
  *
  * Settings: `STRATA_REGISTRY_URL` — the control plane's origin, with or without a trailing
- * slash. Unset, the site has no control plane: it pulls nothing, queues nothing (K15: nothing to
- * authenticate with), and the retention step still runs where it always did.
+ * slash. Unset, the site has no control plane: it pulls nothing and queues nothing (K15: nothing
+ * to authenticate with); the retention step still runs, needing neither (§6.3, L6).
  */
 import { env } from 'cloudflare:workers';
 
@@ -32,7 +33,12 @@ export function controlPlane(): ControlPlane | null {
   return url && token ? { url: url.replace(/\/+$/, ''), token } : null;
 }
 
-/** A bound on every call, so a tick that cannot finish drains inside the shutdown window. */
+/**
+ * A bound on every call made outside a tick — the trigger route's — so no request hangs on the
+ * control plane. It is **not** a shutdown bound: ten seconds is past the Bun server's five-second
+ * probe, which is why a tick passes its own signal instead (M1, `tick`): its deadline, and the
+ * stop its timer aborts, so `stop()` returns inside the probe's window.
+ */
 export const CONTROL_PLANE_TIMEOUT_MS = 10_000;
 
 /** The registry answered, but not with what the site needed. `status` is its answer. */
@@ -52,6 +58,7 @@ async function call(
   path: string,
   body?: unknown,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const response = await fetchImpl(`${plane.url}${path}`, {
     method,
@@ -61,7 +68,9 @@ async function call(
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(CONTROL_PLANE_TIMEOUT_MS),
+    // A tick's own signal (its deadline, the stop its timer aborts) bounds its calls; a call made
+    // outside a tick gets the fixed timeout.
+    signal: signal ?? AbortSignal.timeout(CONTROL_PLANE_TIMEOUT_MS),
   });
   // The status alone: a body is never echoed into a log or an answer (K15).
   if (!response.ok) throw new ControlPlaneError(response.status, `the control plane answered ${response.status} to ${method} ${path}`);
@@ -88,6 +97,7 @@ export async function takeTickLease(
   holder: string,
   ttlSeconds: number,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<TickLease | null> {
   try {
     const lease = (await call(
@@ -96,6 +106,7 @@ export async function takeTickLease(
       '/_strata/c/registry/sites/self/lease',
       { holder, ttl: ttlSeconds },
       fetchImpl,
+      signal,
     )) as { epoch?: unknown; expires_at?: unknown };
     if (typeof lease.epoch !== 'number' || typeof lease.expires_at !== 'number') {
       throw new ControlPlaneError(502, 'the control plane answered a lease without an epoch');
@@ -112,8 +123,9 @@ export async function releaseTickLease(
   plane: ControlPlane,
   lease: Pick<TickLease, 'holder' | 'epoch'>,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<void> {
-  await call(plane, 'DELETE', '/_strata/c/registry/sites/self/lease', { holder: lease.holder, epoch: lease.epoch }, fetchImpl);
+  await call(plane, 'DELETE', '/_strata/c/registry/sites/self/lease', { holder: lease.holder, epoch: lease.epoch }, fetchImpl, signal);
 }
 
 /**
@@ -124,6 +136,7 @@ export async function releasePullCredential(
   plane: ControlPlane,
   registryProjectId: number,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<GitHubConfig> {
   const released = (await call(
     plane,
@@ -131,6 +144,7 @@ export async function releasePullCredential(
     `/_strata/c/registry/sites/self/projects/${registryProjectId}/credential`,
     undefined,
     fetchImpl,
+    signal,
   )) as Record<string, unknown>;
   const { app_id, private_key, installation_id } = released;
   if (typeof app_id !== 'string' || typeof private_key !== 'string' || typeof installation_id !== 'string') {
@@ -160,10 +174,42 @@ export async function queueBuildEvent(
   plane: ControlPlane,
   event: BuildEvent,
   fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<QueuedBuild> {
-  const answer = (await call(plane, 'POST', '/_strata/c/registry/sites/self/events', event, fetchImpl)) as QueuedBuild;
+  const answer = (await call(plane, 'POST', '/_strata/c/registry/sites/self/events', event, fetchImpl, signal)) as QueuedBuild;
   if (typeof answer?.created !== 'boolean' || typeof answer.build?.id !== 'number') {
     throw new ControlPlaneError(502, 'the control plane answered an event without a build');
   }
   return answer;
+}
+
+/**
+ * §6.4 (N3 fix 1, B2): how the site's own ingest of one queued build ended — the completion
+ * event. The registry moves the `builds` row to a terminal state in the same transaction as its
+ * audit row (O7: the build state of record lives there): `active` when every source ingested,
+ * `failed` otherwise — the design's two terminal states for a server ingest (§4.2's `state`
+ * list; there is no `ingested`). `error_category` is a category, never a message (K15): the
+ * site's audit row could not be written (`audit_refused`) or a source's pull failed
+ * (`pull_failed`). Until this lands the row stays `queued`, and the registry answers the next
+ * trigger of the project 409 — in flight — so a trigger works every time it is asked.
+ */
+export interface BuildFinishedEvent {
+  type: 'build_finished';
+  build_id: number;
+  state: 'active' | 'failed';
+  error_category: 'audit_refused' | 'pull_failed' | null;
+}
+
+/** The registry's row after the completion event: the state it moved to. */
+export async function finishBuildEvent(
+  plane: ControlPlane,
+  event: BuildFinishedEvent,
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<QueuedBuild['build']> {
+  const build = (await call(plane, 'POST', '/_strata/c/registry/sites/self/events', event, fetchImpl, signal)) as QueuedBuild['build'];
+  if (typeof build?.id !== 'number' || typeof build.state !== 'string') {
+    throw new ControlPlaneError(502, 'the control plane answered a completion without a build');
+  }
+  return build;
 }

@@ -12,7 +12,7 @@
 import { getBuild } from '../store/registry/builds';
 import { releaseLease, takeLease } from '../store/registry/deploys';
 import { getProject } from '../store/registry/projects';
-import { queueBuildOnce, releasePullCredential } from '../store/registry/site-events';
+import { finishBuild, queueBuildOnce, releasePullCredential, type FinishBuildInput } from '../store/registry/site-events';
 import { createSite, getSite, type CreateSiteInput } from '../store/registry/sites';
 import {
   RegistryError,
@@ -90,6 +90,22 @@ export function parseBuildEvent(body: Record<string, unknown>): {
     trigger: requiredEnum(body.trigger, 'trigger', BUILD_TRIGGERS),
     mode: requiredEnum(body.mode, 'mode', BUILD_MODES),
   };
+}
+
+/**
+ * N3 fix 1 (§6.4): the completion event — one of the site's queued builds, and how its ingest
+ * ended. `error_category` is a short category, never a message (K15).
+ */
+export function parseBuildFinished(body: Record<string, unknown>): FinishBuildInput {
+  if (typeof body.build_id !== 'number' || !Number.isSafeInteger(body.build_id) || body.build_id < 1) {
+    throw new RegistryError(400, 'build_id must be a positive integer');
+  }
+  if (body.state !== 'active' && body.state !== 'failed') throw new RegistryError(400, 'state must be active or failed');
+  const category = body.error_category ?? null;
+  if (category !== null && (typeof category !== 'string' || category.length > 64)) {
+    throw new RegistryError(400, 'error_category must be a short string or null');
+  }
+  return { build_id: body.build_id, state: body.state, error_category: category };
 }
 
 /**
@@ -208,6 +224,9 @@ export async function registryRoute(request: Request, env: ControlEnv, pathname:
       if (auth.kind !== 'site') return jsonUnauthorized();
       const body = await readObject(request);
       if (body === null) return jsonResponse({ error: 'expected a JSON object' }, 400);
+      // N3 fix 1 (§6.4): the completion event ends one of this site's queued builds (K15: the
+      // store's one 404 for an unknown or foreign build; a build that already ended is the 409).
+      if (body.type === 'build_finished') return jsonResponse(await finishBuild(auth.operator, auth.siteId, parseBuildFinished(body)));
       const event = parseBuildEvent(body);
       // K15: a project that is not this site's is the one 404, never a 403 that names it.
       if (event.project_id !== null) {

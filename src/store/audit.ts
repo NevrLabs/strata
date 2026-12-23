@@ -77,34 +77,37 @@ export const auditRetentionDays = (): number | null =>
 const retentionActor: Reader = { kind: 'system', sub: 'system', clearance: 1, perms: [] };
 
 /**
- * L6 (N3): the retention run — the window, the delete and the `audit_purge` row in one
- * transaction. `audit.at` is `datetime('now')` (UTC, `YYYY-MM-DD HH:MM:SS`), so the cutoff is
- * spelled the same way and the string comparison is the clock's.
+ * L6 (N3): the retention run — the window, the `audit_purge` row, the delete and the window's
+ * close in one transaction. `audit.at` is `datetime('now')` (UTC, `YYYY-MM-DD HH:MM:SS`), so the
+ * cutoff is spelled the same way and the string comparison is the clock's.
  *
  * This is the **one** `DELETE FROM audit` the codebase carries: `audit_no_delete` admits it only
  * while `maintenance.purging = 1` (N1's window clause — an absent row refuses it too), the
  * window opens and closes inside the batch, and the K12 guard (`scripts/guards.mjs`) admits
- * exactly this statement in this file. The count is read before the batch with the same cutoff:
- * the run happens inside the site's tick, which the site lease holds (§6.3), so no second run
- * can delete between the two. A failed audit insert rolls the whole batch back — the deleted
- * rows return and the window stays closed (K12).
+ * exactly this statement in this file. `deleted` is counted **inside the batch** — the row's own
+ * `json_set` subselect, written before the delete, over the same snapshot the delete acts on —
+ * because nothing else serialises runs: retention takes no lease and no host call (§6.3, L6), so
+ * two runtimes may purge at once and each row must name what its own transaction deleted. A
+ * failed audit insert rolls the whole batch back — the deleted rows return and the window stays
+ * closed (K12).
  */
 const PURGE_AUDIT_SQL = 'DELETE FROM audit WHERE at < ?';
 
 export async function purgeAudit(days: number): Promise<{ cutoff: string; deleted: number }> {
   if (!Number.isInteger(days) || days <= 0) throw new RangeError('purgeAudit needs a positive whole number of days');
   const cutoff = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 19).replace('T', ' ');
-  const counted = await env.DB.prepare('SELECT count(*) AS n FROM audit WHERE at < ?')
-    .bind(cutoff)
-    .first<{ n: number }>();
-  const deleted = Number(counted?.n ?? 0);
-  await env.DB.batch([
+  const [row] = await env.DB.batch<{ detail_json: string }>([
     env.DB.prepare('UPDATE maintenance SET purging = 1 WHERE id = 1'),
+    // The count is the delete's own predicate, read inside the transaction (RETURNING: the row this batch wrote, F8).
+    env.DB.prepare(
+      `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+       VALUES (NULL, ?, 'audit_purge', NULL, NULL, NULL, NULL, json_set(?, '$.deleted', (SELECT count(*) FROM audit WHERE at < ?)))
+       RETURNING detail_json`,
+    ).bind(retentionActor.sub, JSON.stringify({ days, cutoff }), cutoff),
     env.DB.prepare(PURGE_AUDIT_SQL).bind(cutoff),
-    auditStatement(retentionActor, { action: 'audit_purge', detail: { days, cutoff, deleted } }),
     env.DB.prepare('UPDATE maintenance SET purging = 0 WHERE id = 1'),
   ]);
-  return { cutoff, deleted };
+  return { cutoff, deleted: (JSON.parse(row.results[0].detail_json) as { deleted: number }).deleted };
 }
 
 /**

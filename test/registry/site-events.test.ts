@@ -12,7 +12,7 @@ import { createProject } from '../../src/store/registry/projects';
 import { createSource } from '../../src/store/registry/sources';
 import { putSecret, revokeSecret } from '../../src/store/registry/secrets';
 import { createSite } from '../../src/store/registry/sites';
-import { queueBuildOnce, releasePullCredential } from '../../src/store/registry/site-events';
+import { finishBuild, queueBuildOnce, releasePullCredential } from '../../src/store/registry/site-events';
 import type { Operator } from '../../src/store/registry/types';
 import { admin, execute, failure, rows } from './helpers';
 
@@ -148,5 +148,59 @@ describe('N3 — the site\'s calls on the registry (§3.3, §6.1; K12, K15)', ()
         })
       ).created,
     ).toBe(true);
+  });
+
+  it('n3-finish-build: the completion event moves a queued build to its terminal state, with one build_run row in the same transaction — and the next event queues again', async () => {
+    const f = await fixture('n3-finish');
+    const operator = siteOperator(f.siteId);
+    const event = { site_id: f.siteId, project_id: f.projectId, kind: 'ingest' as const, trigger: 'manual' as const, mode: 'server' as const };
+    const { build } = await queueBuildOnce(operator, event);
+
+    const ended = await finishBuild(operator, f.siteId, { build_id: build.id, state: 'active', error_category: null });
+
+    expect(ended).toMatchObject({ id: build.id, state: 'active' });
+    expect(ended.finished_at).not.toBeNull();
+    const audits = await rows<{ status: string; detail_json: string }>(`SELECT status, detail_json FROM registry_audit WHERE action = 'build_run' AND site_id = ?`, f.siteId);
+    expect(audits).toEqual([{ status: 'ok', detail_json: JSON.stringify({ build_id: build.id, state: 'active', error_category: null }) }]);
+    // Nothing queued any more: the project's next trigger queues a new build and runs.
+    const again = await queueBuildOnce(operator, event);
+    expect(again.created).toBe(true);
+    expect(again.build.id).not.toBe(build.id);
+    // A failure carries its category, and its row says so.
+    const failed = await finishBuild(operator, f.siteId, { build_id: again.build.id, state: 'failed', error_category: 'pull_failed' });
+    expect(failed).toMatchObject({ id: again.build.id, state: 'failed', error_category: 'pull_failed' });
+    expect(await rows(`SELECT status FROM registry_audit WHERE action = 'build_run' AND site_id = ?`, f.siteId)).toEqual([{ status: 'ok' }, { status: 'failed' }]);
+  });
+
+  it('n3-finish-build-k15: an unknown build and another site\'s are the one 404; a build that already ended is the 409 — nothing written either way', async () => {
+    const f = await fixture('n3-finish-404');
+    const other = await createSite(admin, { slug: 'n3-finish-other', name: 'Other', runtime: 'bun' });
+    const operator = siteOperator(f.siteId);
+    const { build } = await queueBuildOnce(operator, { site_id: f.siteId, project_id: f.projectId, kind: 'ingest', trigger: 'manual', mode: 'server' });
+    const audits = (await rows(`SELECT id FROM registry_audit`)).length;
+
+    expect(await failure(finishBuild(siteOperator(other.id), other.id, { build_id: build.id, state: 'active', error_category: null }))).toMatchObject({ status: 404 });
+    expect(await failure(finishBuild(operator, f.siteId, { build_id: 999999, state: 'active', error_category: null }))).toMatchObject({ status: 404 });
+    expect(await rows(`SELECT state FROM builds WHERE id = ?`, build.id)).toEqual([{ state: 'queued' }]);
+
+    await finishBuild(operator, f.siteId, { build_id: build.id, state: 'active', error_category: null });
+    expect(await failure(finishBuild(operator, f.siteId, { build_id: build.id, state: 'failed', error_category: null }))).toMatchObject({ status: 409 });
+    // One move, one row: the second report wrote nothing.
+    expect(await rows(`SELECT state FROM builds WHERE id = ?`, build.id)).toEqual([{ state: 'active' }]);
+    expect((await rows(`SELECT id FROM registry_audit`)).length).toBe(audits + 1);
+  });
+
+  it('n3-audit-finish-build-fails-closed: a failed audit insert leaves the build queued — nothing moved, no row', async () => {
+    const f = await fixture('n3-finish-fail');
+    const operator = siteOperator(f.siteId);
+    const { build } = await queueBuildOnce(operator, { site_id: f.siteId, project_id: f.projectId, kind: 'ingest', trigger: 'manual', mode: 'server' });
+    await execute(`CREATE TRIGGER test_fail_audit BEFORE INSERT ON registry_audit BEGIN SELECT RAISE(ABORT, 'test audit failure'); END`);
+    try {
+      await failure(finishBuild(operator, f.siteId, { build_id: build.id, state: 'active', error_category: null }));
+    } finally {
+      await execute('DROP TRIGGER test_fail_audit');
+    }
+    expect(await rows(`SELECT state FROM builds WHERE id = ?`, build.id)).toEqual([{ state: 'queued' }]);
+    expect(await rows(`SELECT id FROM registry_audit WHERE action = 'build_run' AND site_id = ?`, f.siteId)).toHaveLength(0);
   });
 });

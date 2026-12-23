@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { MAX_FETCHES } from '../../src/sync/github';
-import { TICK_LEASE_SECONDS, tick, type TickOptions } from '../../src/sync/tick';
+import { TICK_LEASE_SECONDS, tick } from '../../src/sync/tick';
 import { audit, listAudit } from '../../src/store/audit';
 import { getPage } from '../../src/store/pages';
 import { applyProjects } from '../../src/store/projects';
@@ -153,7 +153,7 @@ describe('N3 — the tick (§6.3)', () => {
     const started = Date.now();
 
     const outcome = await Promise.race([
-      tick({ registry: fake.registry, fetchImpl, deadlineMs: 200 } as TickOptions & { deadlineMs: number }).then(
+      tick({ registry: fake.registry, fetchImpl, deadlineMs: 200 }).then(
         (report) => report,
         (error: Error) => error,
       ),

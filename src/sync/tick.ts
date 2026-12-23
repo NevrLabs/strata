@@ -2,41 +2,51 @@
  * N3 — the tick and the manual trigger: the two things that start a server site's pull
  * (design v0.8 §6.1, §6.3, §6.4; L2, L6; K12, K15).
  *
- * The tick is one unit per site. It takes the site's lease in the registry first — §4.1's
- * `site_lease`, keyed by site (F11) — so the Workers cron and the Bun timer, or two isolates,
- * never tick one site: a held lease means "busy", and the tick returns without touching a
- * source. Under the lease it runs the audit retention when `AUDIT_RETENTION_DAYS` is set (L6,
- * whatever the site's sources), then every pull source row: the source's project names a
- * registry project (`projects.registry_id`), the registry releases that project's credential
- * to this site and audits `credential_release` (§3.3), `syncConfig` is built from it and held
- * in memory for the tick only, and the reconcile runs as it always has — one fetch budget
- * shared across the sources, one source failing never blocks the rest. The lease is released
- * in `finally`, so a failed tick frees it too.
+ * The tick is one unit per site. The audit retention runs first, whenever `AUDIT_RETENTION_DAYS`
+ * is set — no host call and no lease (L6, §6.3) — whatever the site's sources. Then, if the site
+ * has a control plane, it takes the site's lease in the registry — §4.1's `site_lease`, keyed by
+ * site (F11) — so the Workers cron and the Bun timer, or two isolates, never tick one site: a
+ * held lease means "busy", and the tick returns without touching a source. Under the lease it
+ * runs every pull source row: the source's project names a registry project
+ * (`projects.registry_id`), the registry releases that project's credential to this site and
+ * audits `credential_release` (§3.3), `syncConfig` is built from it and held in memory for the
+ * tick only, and the reconcile runs as it always has — one fetch budget shared across the
+ * sources, one source failing never blocks the rest. The lease is released in `finally`, so a
+ * failed tick frees it too.
  *
- * The manual trigger (§6.4) is the same pull for one project, behind the registry's `builds`
- * row: the event first (one queued build per project and kind — a second request gets the
- * existing row and re-ingests nothing), the site's `project_trigger` and `build_queued` rows
- * next (K12: a failed audit insert refuses the ingest), the pull last. An upload or WYSIWYG
- * project has no pull source and re-ingests nothing. The legacy env-trio pull of `./worker/pull`
+ * The whole tick is bounded (M1): one signal — the caller's stop and a deadline — rides on the
+ * fetch budget and on every control-plane call, so a fetch that never answers ends at the
+ * deadline and `stop()` on the Bun timer returns inside the shutdown window instead of waiting
+ * on it. A tick that was stopped is not an error; its sources are recorded as not run.
+ *
+ * The manual trigger (§6.4) is the same pull for one project, bookended by two events: the
+ * `build_queued` that writes the registry's `builds` row — one queued build per project and kind,
+ * so a second request while one is in flight is the 409 — and the `build_finished` that moves it
+ * to its terminal state (`active`, or `failed`), however the ingest ended. Between them, the
+ * site's `project_trigger` and `build_queued` rows (K12: a failed audit insert refuses the
+ * ingest, and is itself reported as the build's failure). An upload or WYSIWYG project has no
+ * pull source and re-ingests nothing. The legacy env-trio pull of `./worker/pull`
  * (`src/worker.ts`) is not this tick: it stays as it is until the cutover (§10).
  */
 import { auditRetentionDays, purgeAudit, recordTrigger } from '../store/audit';
 import {
   ControlPlaneError,
   controlPlane,
+  finishBuildEvent,
   queueBuildEvent,
   releasePullCredential,
   releaseTickLease,
   takeTickLease,
   tickHolder,
   type BuildEvent,
+  type BuildFinishedEvent,
   type ControlPlane,
   type QueuedBuild,
 } from '../store/control-plane';
 import { listProjects, type Project } from '../store/projects';
 import { listSyncSources, markSourceRun, type SyncSource } from '../store/sync';
 import type { Reader } from '../store/types';
-import { fetchBudget, type FetchBudget } from './github';
+import { fetchBudget, MAX_FETCHES, type FetchBudget } from './github';
 import { reconcileSource } from './reconcile';
 
 /** §6.3: one timer per site, every ten minutes — the Workers cron's period. */
@@ -49,6 +59,14 @@ export const TICK_INTERVAL_MS = 10 * 60 * 1000;
  */
 export const TICK_LEASE_SECONDS = 300;
 
+/**
+ * M1: the tick's deadline. Far above a healthy tick (45 fetches of a few hundred milliseconds
+ * each, shared across the sources) and far below the cron's quarter hour, so a fetch that never
+ * answers cannot hold the timer's slot for good ("skip if busy"); the Bun timer's `stop()` does
+ * not wait for it — it aborts the signal.
+ */
+export const TICK_DEADLINE_MS = 3 * 60 * 1000;
+
 export interface TickOptions {
   /** The control plane; the default is the site's (`STRATA_REGISTRY_URL` and the site token). */
   registry?: ControlPlane | null;
@@ -57,6 +75,9 @@ export interface TickOptions {
   fetchImpl?: typeof fetch;
   /** Names the lease's holder: `cloudflare` or `bun`. */
   runtime?: string;
+  /** The caller's stop (the Bun timer's `stop()`); either it or the deadline ends the tick. */
+  signal?: AbortSignal;
+  deadlineMs?: number;
 }
 
 export interface TickReport {
@@ -71,32 +92,44 @@ export interface TickReport {
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/** M1: the tick's one signal — the caller's stop and the deadline, whichever fires first. */
+const tickSignal = (options: TickOptions): AbortSignal => {
+  const deadline = AbortSignal.timeout(options.deadlineMs ?? TICK_DEADLINE_MS);
+  return options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+};
+
+/** Why a tick's signal aborted, in the report's words. */
+const aborted = (signal: AbortSignal): string =>
+  signal.reason instanceof Error && signal.reason.name === 'TimeoutError' ? 'the tick deadline passed' : 'the tick was stopped';
+
 /** A registry project id as the projection carries it (`registry_id` is untyped there). */
 const registryIdOf = (project: Project): number | null => {
   const id = Number(project.registry_id);
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 };
 
-/** §6.3: one tick — the lease, the retention, every pull source, the release. */
+/** §6.3: one tick — the retention, the lease, every pull source, the release. */
 export async function tick(options: TickOptions = {}): Promise<TickReport> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const registry = options.registry === undefined ? controlPlane() : options.registry;
   const days = options.retentionDays === undefined ? auditRetentionDays() : options.retentionDays;
   const report: TickReport = { retention: null, lease: 'no-registry', sources: 0, pulled: 0, errors: [] };
-  if (!registry) return report;
+  // L6: the step runs only when the install set a window; unset keeps every row. It needs no
+  // control plane and no lease (§6.3), so it comes before both.
+  if (days !== null) report.retention = { days, deleted: (await purgeAudit(days)).deleted };
+  if (!registry || options.signal?.aborted) return report;
 
-  const lease = await takeTickLease(registry, tickHolder(options.runtime ?? 'site'), TICK_LEASE_SECONDS, fetchImpl);
+  const signal = tickSignal(options);
+  const lease = await takeTickLease(registry, tickHolder(options.runtime ?? 'site'), TICK_LEASE_SECONDS, fetchImpl, signal);
   if (lease === null) {
     report.lease = 'held';
     return report;
   }
   report.lease = 'taken';
   try {
-    // L6: the step runs only when the install set a window; unset keeps every row.
-    if (days !== null) report.retention = { days, deleted: (await purgeAudit(days)).deleted };
-    await pullSources(registry, report, fetchImpl);
+    await pullSources(registry, report, fetchImpl, signal);
   } finally {
-    await releaseTickLease(registry, lease, fetchImpl).catch((error: unknown) => {
+    await releaseTickLease(registry, lease, fetchImpl, signal).catch((error: unknown) => {
       console.error('tick: the site lease was not released; it ends with its TTL', error);
     });
   }
@@ -104,12 +137,12 @@ export async function tick(options: TickOptions = {}): Promise<TickReport> {
 }
 
 /** Every pull source row under one fetch budget (§6: one cap per tick), least recently run first. */
-async function pullSources(registry: ControlPlane, report: TickReport, fetchImpl: typeof fetch): Promise<void> {
+async function pullSources(registry: ControlPlane, report: TickReport, fetchImpl: typeof fetch, signal: AbortSignal): Promise<void> {
   const sources = await listSyncSources();
   report.sources = sources.length;
   if (sources.length === 0) return;
   const registryIds = new Map((await listProjects()).map((project) => [project.id, registryIdOf(project)]));
-  const fetches = fetchBudget();
+  const fetches = fetchBudget(MAX_FETCHES, signal);
   for (const source of sources) {
     if (fetches.remaining <= 0) break;
     const registryId = registryIds.get(source.project_id) ?? null;
@@ -118,14 +151,17 @@ async function pullSources(registry: ControlPlane, report: TickReport, fetchImpl
       await pullSource(source, registryId, registry, fetchImpl, fetches);
       report.pulled += 1;
     } catch (error) {
-      report.errors.push(`${source.repo}: ${message(error)}`);
+      report.errors.push(`${source.repo}: ${fetches.signal?.aborted ? aborted(fetches.signal) : message(error)}`);
       console.error(`sync ${source.repo}:`, error);
     }
     await markSourceRun(source.id, source.project_id);
   }
 }
 
-/** §6.3: one source — the registry releases its project's credential (audited there), then the reconcile. */
+/**
+ * §6.3: one source — the registry releases its project's credential (audited there), then the
+ * reconcile; both under the tick's signal (M1).
+ */
 export async function pullSource(
   source: SyncSource,
   registryProjectId: number,
@@ -133,7 +169,7 @@ export async function pullSource(
   fetchImpl: typeof fetch = fetch,
   fetches: FetchBudget = fetchBudget(),
 ): Promise<void> {
-  const cfg = await releasePullCredential(registry, registryProjectId, fetchImpl);
+  const cfg = await releasePullCredential(registry, registryProjectId, fetchImpl, fetches.signal);
   await reconcileSource(source, cfg, fetchImpl, fetches);
 }
 
@@ -142,6 +178,8 @@ export class TriggerError extends Error {
   constructor(
     readonly status: 404 | 409 | 503,
     message: string,
+    /** The in-flight build, on the 409: the design's "a second request returns the existing row" (§6.4). */
+    readonly build?: QueuedBuild['build'],
   ) {
     super(message);
     this.name = 'TriggerError';
@@ -150,8 +188,8 @@ export class TriggerError extends Error {
 
 export interface TriggerResult {
   project: Project;
+  /** The registry's row once the ingest ended: `active`, or `failed`. */
   build: QueuedBuild['build'];
-  /** False: a build of this project and kind was already queued — the existing row, nothing re-ingested (§6.4). */
   created: boolean;
   pulled: number;
   errors: string[];
@@ -162,7 +200,12 @@ export interface TriggerOptions {
   fetchImpl?: typeof fetch;
 }
 
-/** §6.4: the manual trigger — the event, the site's rows, the pull; one project. */
+/**
+ * §6.4: the manual trigger — the event, the site's rows, the pull, the completion event; one
+ * project. Every way the ingest can end is reported to the registry, so its row never stays
+ * `queued` by accident (B2): a success is `active`, a failed pull or a refused audit insert is
+ * `failed`, and the next trigger of the project queues a new build and runs again.
+ */
 export async function triggerProject(reader: Reader, slug: string, options: TriggerOptions = {}): Promise<TriggerResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const registry = options.registry === undefined ? controlPlane() : options.registry;
@@ -184,18 +227,24 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
     }
     throw error;
   }
-  // K12: the site's rows before the ingest — a failed audit insert refuses the step.
-  await recordTrigger(reader, {
-    projectId: project.id,
-    project: slug,
-    trigger: 'manual',
-    buildId: queued.build.id,
-    created: queued.created,
-  });
-  const result: TriggerResult = { project, build: queued.build, created: queued.created, pulled: 0, errors: [] };
-  // §6.4: rate-limited — a build of this kind is queued; the second request returns that row.
-  if (!queued.created) return result;
+  // §6.4: one build of the project and kind at a time — a queued one is in flight, and this
+  // request re-ingests nothing; it ends when the site reports it, and then a trigger runs again.
+  if (!queued.created) {
+    throw new TriggerError(409, `a build of project ${slug} is in flight (build ${queued.build.id}); trigger again once it ends`, queued.build);
+  }
+  const end = (state: BuildFinishedEvent['state'], error_category: BuildFinishedEvent['error_category']): Promise<QueuedBuild['build']> =>
+    finishBuildEvent(registry, { type: 'build_finished', build_id: queued.build.id, state, error_category }, fetchImpl);
 
+  // K12: the site's rows before the ingest — a failed audit insert refuses the step, and the
+  // refusal is the build's end: reported, never left queued.
+  try {
+    await recordTrigger(reader, { projectId: project.id, project: slug, trigger: 'manual', buildId: queued.build.id, created: true });
+  } catch (error) {
+    await end('failed', 'audit_refused').catch((failure: unknown) => console.error('trigger: the build end was not reported', failure));
+    throw error;
+  }
+
+  const result: TriggerResult = { project, build: queued.build, created: true, pulled: 0, errors: [] };
   const sources = (await listSyncSources()).filter((source) => source.project_id === project.id);
   const fetches = fetchBudget();
   for (const source of sources) {
@@ -208,5 +257,8 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
     }
     await markSourceRun(source.id, source.project_id);
   }
+  // The completion event: the registry's row leaves `queued` for how this ingest ended. A control
+  // plane that cannot record it is the caller's to know (the route answers 502): the pages are in.
+  result.build = result.errors.length === 0 ? await end('active', null) : await end('failed', 'pull_failed');
   return result;
 }

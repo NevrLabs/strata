@@ -108,4 +108,24 @@ else
   result n3-build-queued-once 1 "first=$first created=${first_created:-none} second=$second created_again=${second_created:-none} build_id=${build_id:-none} second_id=${second_id:-none} foreign=$foreign_event builds=${builds:-none} build_queued_rows=${queued_rows:-none} project_trigger_rows=${trigger_rows:-none}"
 fi
 
+# --- §6.4 (fix 1, B2): the completion event ends the queued build; the next event queues again ---
+FINISH="{\"type\":\"build_finished\",\"build_id\":$build_id,\"state\":\"active\",\"error_category\":null}"
+FOREIGN_FINISH="{\"type\":\"build_finished\",\"build_id\":999999,\"state\":\"active\",\"error_category\":null}"
+ended=$(code_of -X POST "${AUTH[@]}" "${JSON[@]}" --data "$FINISH" "$EVENTS")
+ended_state=$(grep -o '"state":"[a-z]*"' "$N3_BODY" | head -1 | cut -d: -f2)
+again=$(code_of -X POST "${AUTH[@]}" "${JSON[@]}" --data "$EVENT" "$EVENTS")
+again_created=$(grep -o '"created":[a-z]*' "$N3_BODY" | cut -d: -f2)
+again_id=$(grep -o '"id":[0-9]*' "$N3_BODY" | head -1 | cut -d: -f2)
+foreign_finish=$(code_of -X POST "${AUTH[@]}" "${JSON[@]}" --data "$FOREIGN_FINISH" "$EVENTS")
+twice=$(code_of -X POST "${AUTH[@]}" "${JSON[@]}" --data "$FINISH" "$EVENTS")
+run_rows=$(count "SELECT count(*) FROM registry_audit WHERE action = 'build_run'")
+builds_after=$(count "SELECT count(*) FROM builds WHERE kind = 'ingest'")
+if [ "$ended" = 200 ] && [ "$ended_state" = active ] && [ "$again" = 201 ] && [ "$again_created" = true ] &&
+  [ -n "$again_id" ] && [ "$again_id" != "$build_id" ] && [ "$foreign_finish" = 404 ] && [ "$twice" = 409 ] &&
+  [ "$run_rows" = 1 ] && [ "$builds_after" = 2 ]; then
+  result n3-trigger-repeats 0 "finish=$ended state=$ended_state again=$again created=$again_created id=$build_id->$again_id foreign=$foreign_finish twice=$twice build_run_rows=$run_rows builds=$builds_after"
+else
+  result n3-trigger-repeats 1 "finish=$ended state=${ended_state:-none} again=$again created=${again_created:-none} id=$build_id->${again_id:-none} foreign=$foreign_finish twice=$twice build_run_rows=${run_rows:-none} builds=${builds_after:-none}"
+fi
+
 exit $fail

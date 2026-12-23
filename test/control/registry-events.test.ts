@@ -195,4 +195,28 @@ describe('N3 — the site\'s routes on the registry API (K7, K12, K15)', () => {
     expect((await request(EVENTS, { method: 'GET', headers: bearer(mine.token) })).status).toBe(405);
     expect(await registryRows(`SELECT id FROM builds WHERE site_id = ?`, mine.siteId)).toHaveLength(1);
   });
+
+  it('n3-events-route-finish: the build_finished event ends the site\'s queued build (200, the row); a bad one is 400, an unknown build the one 404, a CLI bearer 401; the next build_queued is 201 again', async () => {
+    const mine = await fixture(`n3-finish-${(counter += 1)}`);
+    const event = { type: 'build_queued', project_id: mine.projectId, kind: 'ingest', trigger: 'manual', mode: 'server' };
+    const queued = await json<{ build: { id: number } }>(await post(EVENTS, event, mine.token));
+    const finish = { type: 'build_finished', build_id: queued.build.id, state: 'active', error_category: null };
+
+    for (const bad of [{ ...finish, build_id: '1' }, { ...finish, state: 'done' }, { ...finish, error_category: 'x'.repeat(65) }]) {
+      expect((await post(EVENTS, bad, mine.token)).status).toBe(400);
+    }
+    expect((await post(EVENTS, finish, await cliBearer())).status).toBe(401);
+    expect((await post(EVENTS, { ...finish, build_id: 999999 }, mine.token)).status).toBe(404);
+
+    const ended = await post(EVENTS, finish, mine.token);
+    expect(ended.status).toBe(200);
+    const row = await json<{ id: number; state: string; finished_at: string | null }>(ended);
+    expect(row).toMatchObject({ id: queued.build.id, state: 'active' });
+    expect(row.finished_at).not.toBeNull();
+    // A build ends once: the second report is the 409.
+    expect((await post(EVENTS, finish, mine.token)).status).toBe(409);
+    // Nothing is queued any more: the project's next trigger queues again (B2).
+    expect((await post(EVENTS, event, mine.token)).status).toBe(201);
+    expect(await registryRows(`SELECT id FROM registry_audit WHERE site_id = ? AND action = 'build_run'`, mine.siteId)).toHaveLength(1);
+  });
 });

@@ -337,17 +337,29 @@ const STRING_LITERAL = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g;
  * F17/G5: K12 matches over comment-blanked whole text and returns the line the match starts on.
  *
  * N3 (§4.3 759-761, L6): the one delete of the site's `audit` table the codebase carries is N3's
- * retention statement, and the guard admits it by file and by its exact text inside one string
- * literal (`src/store/audit.ts`, `PURGE_AUDIT_SQL`). Spelled from parts here so this file's own
- * text does not trip rule 2. A second delete anywhere, or a wider statement in that file, is
- * still reported — `test/fixtures/src/store/audit.ts` is the proof.
+ * retention statement, and the guard admits exactly its two appearances in `src/store/audit.ts`:
+ * the declaration `const PURGE_AUDIT_SQL = '…';` and its one `prepare(PURGE_AUDIT_SQL)`, each
+ * blanked once. Everything else in that file is reported as anywhere else — a second copy of the
+ * literal, a second `prepare` of the name, a concatenation onto it (`PURGE_AUDIT_SQL + ' OR 1=1'`),
+ * a re-export — because every other use of the name is reported too (fix 1, M2). Spelled from
+ * parts here so this file's own text does not trip rule 2; `test/fixtures/src/store/audit.ts` is
+ * the proof for each case.
  */
 const AUDIT_PURGE_FILE = 'src/store/audit.ts';
+const AUDIT_PURGE_NAME = 'PURGE_AUDIT_SQL';
 const AUDIT_PURGE_SQL = ['DELETE', 'FROM', 'audit', 'WHERE at < ?'].join(' ');
-const AUDIT_PURGE_LITERAL = new RegExp(`(['"\`])${AUDIT_PURGE_SQL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\1`, 'g');
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const AUDIT_PURGE_DECLARATION = new RegExp(`\\bconst ${AUDIT_PURGE_NAME} = (['"\`])${escapeRegExp(AUDIT_PURGE_SQL)}\\1;`);
+const AUDIT_PURGE_USE = new RegExp(`\\bprepare\\(${AUDIT_PURGE_NAME}\\)`);
+const AUDIT_PURGE_NAME_ANY = new RegExp(`\\b${AUDIT_PURGE_NAME}\\b`, 'g');
+const blank = (match) => ' '.repeat(match.length);
 function auditFindings(text, astro, file = '') {
   const read = astro ? astroCode(text) : blankJsComments(text);
-  const scanned = file === AUDIT_PURGE_FILE ? read.replace(AUDIT_PURGE_LITERAL, (match) => ' '.repeat(match.length)) : read;
+  let scanned = read;
+  if (file === AUDIT_PURGE_FILE) {
+    // The one declaration and its one `prepare`, once each; the name anywhere else stays and is reported below.
+    scanned = read.replace(AUDIT_PURGE_DECLARATION, blank).replace(AUDIT_PURGE_USE, blank);
+  }
   const lineOf = (offset) => text.slice(0, offset).split('\n').length;
   const lines = new Set();
   for (const match of scanned.matchAll(new RegExp(AUDIT_WRITE.source, 'gi'))) {
@@ -357,6 +369,9 @@ function auditFindings(text, astro, file = '') {
     for (const match of literal[0].matchAll(new RegExp(AUDIT_UPSERT.source, 'gi'))) {
       lines.add(lineOf(literal.index + match.index));
     }
+  }
+  if (file === AUDIT_PURGE_FILE) {
+    for (const match of scanned.matchAll(AUDIT_PURGE_NAME_ANY)) lines.add(lineOf(match.index));
   }
   return [...lines].sort((left, right) => left - right);
 }

@@ -6,7 +6,7 @@
  * gated on the same predicate, so a refused write records nothing and a refused audit rolls
  * the write back (K12).
  */
-import { BUILD_COLUMNS, type QueueBuildInput } from './builds';
+import { BUILD_COLUMNS, getBuild, type QueueBuildInput } from './builds';
 import { registryDb } from './db';
 import { withSecret } from './secrets';
 import { RegistryError, type Build, type Operator } from './types';
@@ -155,4 +155,46 @@ export async function queueBuildOnce(operator: Operator, input: QueueBuildInput)
     .first<Build>();
   if (!existing) throw new RegistryError(409, `a queued build of kind ${input.kind} was taken just now; send the event again`);
   return { build: existing, created: false };
+}
+
+/** §6.4 (N3 fix 1): how the site's own ingest of one of its queued builds ended. */
+export interface FinishBuildInput {
+  build_id: number;
+  state: 'active' | 'failed';
+  error_category: string | null;
+}
+
+/**
+ * §6.4: the completion event — one queued build of this site moves to its terminal state
+ * (`active`, or `failed`), its `build_run` row (§4.3's row for a build that ran; the detail says
+ * how it ended) in the same batch and under the same guard, so a refused move records nothing
+ * and a refused audit rolls the move back (K12). K15: an unknown build and another site's are
+ * the one 404; this site's build that already ended is the 409 — a build ends once. Until the
+ * site reports, the row stays `queued` and the trigger answers 409 (in flight), so a trigger
+ * works every time it is asked (B2).
+ */
+export async function finishBuild(operator: Operator, siteId: number, input: FinishBuildInput): Promise<Build> {
+  const build = await getBuild(operator, input.build_id);
+  if (!build || build.site_id !== siteId) throw new RegistryError(404, 'not found');
+  const db = registryDb();
+  const audit = db
+    .prepare(
+      `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json)
+       SELECT ?, site_id, 'build_run', ?, json_object('build_id', id, 'state', ?, 'error_category', ?)
+       FROM builds WHERE id = ? AND site_id = ? AND state = 'queued'`,
+    )
+    .bind(operator.sub, input.state === 'active' ? 'ok' : 'failed', input.state, input.error_category, input.build_id, siteId);
+  const update = db
+    .prepare(
+      `UPDATE builds SET state = ?, error_category = COALESCE(?, error_category),
+         started_at = COALESCE(started_at, datetime('now')), finished_at = datetime('now')
+       WHERE id = ? AND site_id = ? AND state = 'queued'
+       RETURNING ${BUILD_COLUMNS}`,
+    )
+    .bind(input.state, input.error_category, input.build_id, siteId);
+  const results = await db.batch<Build>([audit, update]);
+  // RETURNING names the row the move wrote (F8); nothing means the build ended in between.
+  const ended = results[1].results[0];
+  if (!ended) throw new RegistryError(409, `build ${input.build_id} already ended`);
+  return ended;
 }
