@@ -395,14 +395,16 @@ else
   result f1-llms-reader-filtered 1 "anonymous='$(printf '%s' "$anon_llms" | tr '\n' '|')' cleared='$(printf '%s' "$cleared_llms" | tr '\n' '|')'"
 fi
 
-# K7/P4: the twin is the cookie surface — an Authorization header buys nothing.
-# The bearer string is a throwaway constant, not a credential.
+# K7/P4 (middleware layer, `bearerScope`): an Authorization header outside
+# `/_strata/api/` is ignored, so the twin sees the anonymous reader; the route's
+# own coercion is the vitest case f1-twin-bearer-anonymous. The bearer string is
+# a throwaway constant, not a credential.
 bearer_code=$(curl -s -o /tmp/b2-twin-bearer.out -w '%{http_code}' -H 'Authorization: Bearer b2-throwaway-bearer' "$BASE/docs/internal.md")
 cookie_twin_code=$(curl -s -o /dev/null -H "Cookie: __Host-strata=$COOKIE" -w '%{http_code}' "$BASE/docs/internal.md")
 if [ "$bearer_code" = 404 ] && cmp -s /tmp/b2-twin-bearer.out /tmp/b2-twin-missing.out && [ "$cookie_twin_code" = 200 ]; then
-  result f1-twin-bearer-anonymous 0 "bearer_status=$bearer_code matches_missing=true cookie_status=$cookie_twin_code"
+  result f1-twin-bearer-ignored 0 "bearer_status=$bearer_code matches_missing=true cookie_status=$cookie_twin_code"
 else
-  result f1-twin-bearer-anonymous 1 "bearer_status=$bearer_code matches_missing=$(cmp -s /tmp/b2-twin-bearer.out /tmp/b2-twin-missing.out && echo true || echo false) cookie_status=$cookie_twin_code"
+  result f1-twin-bearer-ignored 1 "bearer_status=$bearer_code matches_missing=$(cmp -s /tmp/b2-twin-bearer.out /tmp/b2-twin-missing.out && echo true || echo false) cookie_status=$cookie_twin_code"
 fi
 
 # K12: the twin's read row and `llms_view` are written inline before the

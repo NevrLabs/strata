@@ -1,5 +1,5 @@
 import { TOP_LEVEL } from '../levels';
-import { canonicalPath } from '../store/paths';
+import { canonicalPath, reservedPath } from '../store/paths';
 import {
   archiveRepoPages,
   auditSyncRows,
@@ -208,7 +208,7 @@ export function selectFiles(
 
     const raw = pagePathFromRel(rel);
     const pagePath = canonicalPath(raw);
-    if (pagePath === '' || pagePath !== raw) {
+    if (pagePath === '' || pagePath !== raw || reservedPath(pagePath)) {
       errors.push({ originPath: entry.path, reason: 'non-canonical path' });
       continue;
     }

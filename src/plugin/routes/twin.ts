@@ -7,8 +7,19 @@ import { pageUrl } from '../../store/sidebar';
 import { anonymousReader, type Reader } from '../../store/types';
 import { auditTopRead } from '../http';
 
-/** The twin's URL for a page path: its HTML URL with `.md` (`/docs/` → `/docs/.md`). */
-export const twinUrl = (path: string): string => `${pageUrl(path)}.md`;
+/**
+ * The twin's URL for a page path: its HTML URL with `.md` (`/docs/` → `/docs/.md`).
+ * Each segment is percent-encoded as the HTML href is, parentheses included, so
+ * the Markdown link destination stays well-formed (R3).
+ */
+export const twinUrl = (path: string): string => {
+  if (path === '/') return '/docs/.md';
+  const encoded = path
+    .split('/')
+    .map((segment) => encodeURIComponent(segment).replace(/[()]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`))
+    .join('/');
+  return `/docs${encoded}.md`;
+};
 
 /**
  * F1 (design v0.8 §11, O16): the Markdown twin — the page's stored `body_md`

@@ -1278,7 +1278,7 @@ jobs:
           # Strict verdict: every expected packed/probe label reports rc=0 on its
           # own line, and no malformed or unknown line hides beside it. The one
           # function is shared with the repository verdict in this job.
-          probe_labels="root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing f1-twin-hidden-vs-missing f1-twin-level-404 f1-twin-headers f1-llms-reader-filtered f1-twin-bearer-anonymous f1-twin-audit-fail-closed"
+          probe_labels="root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing f1-twin-hidden-vs-missing f1-twin-level-404 f1-twin-headers f1-llms-reader-filtered f1-twin-bearer-ignored f1-twin-audit-fail-closed"
           packed_labels="packed-build packed-seed packed-boot packed-probes packed-shutdown policy-dangling-link default-bind"
           cat "$RESULTS" /tmp/b3-packed-probes.log > /tmp/b3-packed-all.txt 2>/dev/null || exit 1
           . "$RUNNER_TEMP/strict-labels.sh" || exit 1
@@ -1327,7 +1327,7 @@ jobs:
           cat /tmp/b2-results.txt /tmp/probes.log > /tmp/b2-all.txt
           . "$RUNNER_TEMP/strict-labels.sh" || exit 1
           missing=0
-          labels="seed bun-build policy-dangling-link boot root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing f1-twin-hidden-vs-missing f1-twin-level-404 f1-twin-headers f1-llms-reader-filtered f1-twin-bearer-anonymous f1-twin-audit-fail-closed probes-suite default-bind shutdown-after-probes"
+          labels="seed bun-build policy-dangling-link boot root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing f1-twin-hidden-vs-missing f1-twin-level-404 f1-twin-headers f1-llms-reader-filtered f1-twin-bearer-ignored f1-twin-audit-fail-closed probes-suite default-bind shutdown-after-probes"
           strict_labels /tmp/b2-all.txt B2_RESULT $labels || missing=1
           if grep -E '^B2_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/b2-all.txt; then
             echo "::error::at least one probe reported a non-zero rc; see the B2_RESULT lines above"
@@ -1740,7 +1740,7 @@ jobs:
           : > /tmp/b3-all.txt
           cat /tmp/b3-results.txt >> /tmp/b3-all.txt 2>/dev/null || true
           cat /tmp/b3-probes.log >> /tmp/b3-all.txt 2>/dev/null || true
-          labels="seed seed-local-cli fallback-refused bun-build policy-dangling-link boot root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing f1-twin-hidden-vs-missing f1-twin-level-404 f1-twin-headers f1-llms-reader-filtered f1-twin-bearer-anonymous f1-twin-audit-fail-closed probes-suite default-bind shutdown-after-probes k12-container-audit-row"
+          labels="seed seed-local-cli fallback-refused bun-build policy-dangling-link boot root docs k2-page-hidden-vs-missing k2-api-hidden-vs-missing head-page-hidden-vs-missing asset-head asset-get k4-asset-headers k21-headers-not-served login non-manifest k12-read-audit-row k12-audit-fails-closed cleared-reader-level2 k5-level-raise-hides k10-file-get k10-file-head k13-file-hidden-vs-missing f1-twin-hidden-vs-missing f1-twin-level-404 f1-twin-headers f1-llms-reader-filtered f1-twin-bearer-ignored f1-twin-audit-fail-closed probes-suite default-bind shutdown-after-probes k12-container-audit-row"
           missing=0
           for label in $labels; do
             if grep -qE "^B2_RESULT label=$label rc=0( |$)" /tmp/b3-all.txt; then continue; fi

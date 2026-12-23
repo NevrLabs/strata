@@ -3,7 +3,7 @@ import { env } from 'cloudflare:workers';
 import { TOP_LEVEL } from '../levels';
 import { audit } from './audit';
 import { canWrite } from './pages';
-import { canonicalPath } from './paths';
+import { canonicalPath, reservedPath } from './paths';
 import { listProjects, matchProject } from './projects';
 import type { Reader } from './types';
 
@@ -75,6 +75,7 @@ export async function importPages(reader: Reader, entries: readonly ImportEntry[
     if (typeof entry.path !== 'string' || canonicalPath(entry.path) !== entry.path) {
       throw new ImportError(`bad path: ${String(entry.path)}`);
     }
+    if (reservedPath(entry.path)) throw new ImportError(`bad path: ${entry.path} ends in .md`);
     if (typeof entry.title !== 'string' || entry.title.trim() === '') throw new ImportError('title is required');
     if (!Number.isInteger(entry.level) || entry.level < 1 || entry.level > reader.clearance) {
       throw new ImportError(`level out of range for ${entry.path}`);

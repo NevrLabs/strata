@@ -5,8 +5,8 @@ import { listPages } from '../../store/pages';
 import { pageLabel } from '../../store/sidebar';
 import { twinUrl } from './twin';
 
-/** A title inside a Markdown link label: the brackets it could close are escaped. */
-const linkLabel = (title: string): string => title.replace(/[\\[\]]/g, '\\$&');
+/** A title inside a Markdown link label: line breaks become a space, the brackets it could close are escaped. */
+const linkLabel = (title: string): string => title.replace(/[\r\n]+/g, ' ').replace(/[\\[\]]/g, '\\$&');
 
 /**
  * F1 (design v0.8 §11, O16): `GET /llms.txt` — the request-time index of the

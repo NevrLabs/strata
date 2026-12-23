@@ -29,6 +29,16 @@ md.validateLink = (url) => {
   }
 };
 
+/**
+ * F1/R1: the twin's parser — the same link policy and tables, without
+ * `text_join`: it folds every `text_special` into a decoded `text` token, and
+ * the twin's rebuilt inline runs need the original markup (`&amp;`, `\|`).
+ */
+const mdTwin = new MarkdownIt({ html: false, linkify: false });
+mdTwin.enable(['table', 'strikethrough']);
+mdTwin.core.ruler.disable('text_join');
+mdTwin.validateLink = md.validateLink;
+
 /** Percent-encoded segments are decoded before lookup, segment by segment. */
 const decodeSegments = (pathname: string): string =>
   pathname
@@ -224,8 +234,10 @@ function inlineMarkdown(children: Token[]): string {
     }
     switch (token.type) {
       case 'text':
-      case 'text_special':
         out += escapeMd(token.content);
+        break;
+      case 'text_special':
+        out += token.markup;
         break;
       case 'code_inline':
         out += `${token.markup}${token.content}${token.markup}`;
@@ -271,7 +283,7 @@ export function markdownForReader(
   body: string,
   options: { currentPath: string; visible: ReadonlySet<string>; fromIndex?: boolean },
 ): string {
-  const tokens = md.parse(body, {});
+  const tokens = mdTwin.parse(body, {});
   // Line starts, so each inline run is located inside its own block's lines:
   // identical text inside a code fence is never touched.
   const lineStarts = [0];
