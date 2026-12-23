@@ -149,7 +149,7 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
 
   const path = canonicalPath(input.path);
   if (path === '' || path !== input.path) throw new WriteError(400, 'bad path');
-  if (reservedPath(path)) throw new WriteError(400, 'bad path: a stored path cannot end in .md');
+  if (reservedPath(path)) throw new WriteError(400, `bad path: ${path} ends in .md`);
 
   const title = input.title.trim();
   if (title === '') throw new WriteError(400, 'title is required');
