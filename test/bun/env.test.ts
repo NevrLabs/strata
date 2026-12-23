@@ -515,6 +515,65 @@ describe('Bun env activation boundaries (#66)', () => {
     }
   });
 
+  it('H2: the boot path (initBunEnv) checks the tree before the env file, refuses a conflict and a missing host, creating nothing', () => {
+    const root = temp();
+    const other = temp();
+    const saved = { ...process.env };
+    try {
+      const dir = join(root, '7');
+      mkdirSync(dir, { mode: 0o700 });
+      chmodSync(dir, 0o700);
+      const writeEnv = (text: string): void => {
+        const path = join(dir, 'env');
+        writeFileSync(path, text, { mode: 0o600 });
+        chmodSync(path, 0o600);
+      };
+      const base = [
+        'STRATA_SITE_ID=7',
+        'STRATA_SITE_SLUG=site',
+        'STRATA_EXPECTED_HOST=site.example.test',
+        'OIDC_ISSUER=https://idp.example.test',
+        'OIDC_CLIENT_ID=site-client',
+        'OIDC_CLIENT_SECRET=site-client-secret-0123456789',
+        'SESSION_SECRET=session-secret-0123456789abcdef',
+        'OPERATOR_TOKEN=operator-token-0123456789abcdef',
+      ];
+      // (a) tree order: a symlinked root is refused before the env file is
+      // read — its marker never reaches the process environment.
+      writeEnv(`${[...base, 'STRATA_BOOT_MARKER=leaked'].join('\n')}\n`);
+      delete process.env.STRATA_BOOT_MARKER;
+      const link = join(other, '7');
+      symlinkSync(dir, link);
+      expect(() => initBunEnv(link)).toThrow(/symlink/);
+      expect(process.env.STRATA_BOOT_MARKER).toBeUndefined();
+      expect(existsSync(join(dir, 'db.sqlite'))).toBe(false);
+      expect(existsSync(join(dir, 'files'))).toBe(false);
+      // (b) a conflicting process setting is refused and nothing is opened.
+      writeEnv(`${base.join('\n')}\n`);
+      process.env.OPERATOR_TOKEN = 'a-different-operator-token';
+      expect(() => initBunEnv(dir)).toThrow(/conflicts|disagrees/i);
+      expect(existsSync(join(dir, 'db.sqlite'))).toBe(false);
+      expect(existsSync(join(dir, 'files'))).toBe(false);
+      delete process.env.OPERATOR_TOKEN;
+      // (c) a provisioned site without STRATA_EXPECTED_HOST refuses to boot.
+      writeEnv(`${base.filter((line) => !line.startsWith('STRATA_EXPECTED_HOST=')).join('\n')}\n`);
+      delete process.env.STRATA_EXPECTED_HOST;
+      expect(() => initBunEnv(dir)).toThrow(/STRATA_EXPECTED_HOST/);
+      expect(existsSync(join(dir, 'db.sqlite'))).toBe(false);
+    } finally {
+      closeBunEnv();
+      for (const key of Object.keys(process.env)) {
+        if (!(key in saved)) delete process.env[key];
+      }
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(root, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
   it('loadWitness refuses linked witnesses and returns null when absent', () => {
     const base = temp();
     const outside = temp();

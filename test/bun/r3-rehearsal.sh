@@ -14,13 +14,16 @@
 # closed. The summary names files and match counts only, never a line.
 #
 # Environment: R3_DATA (control/sites root), R3_IDP_URL (the fake provider),
-# R3_CONTROL_ENTRY (built control entry), STRATA_REGISTRY_KEY, STRATA_BEARER_KEYS,
-# optional R3_PROBE_LOG (this script's captured output).
+# R3_CONTROL_ENTRY (built control entry), R3_INSPECT_ENTRY (built ledger entry),
+# STRATA_REGISTRY_KEY, STRATA_BEARER_KEYS, optional R3_PROBE_LOG (this script's
+# captured output). The site and control processes are stopped and waited for
+# before any log is scanned (H4), and the probe log is scanned last.
 set -uo pipefail
 
 R3_DATA=${R3_DATA:?R3_DATA}
 R3_IDP_URL=${R3_IDP_URL:?R3_IDP_URL}
 R3_CONTROL_ENTRY=${R3_CONTROL_ENTRY:-/tmp/control-build/entry.mjs}
+R3_INSPECT_ENTRY=${R3_INSPECT_ENTRY:?R3_INSPECT_ENTRY}
 SITE_ENTRY=${SITE_ENTRY:-dist/server/entry.mjs}
 STRATA_REGISTRY_KEY=${STRATA_REGISTRY_KEY:?STRATA_REGISTRY_KEY}
 STRATA_BEARER_KEYS=${STRATA_BEARER_KEYS:?STRATA_BEARER_KEYS}
@@ -28,7 +31,6 @@ REG_KEY=$STRATA_REGISTRY_KEY
 BEARER_KEYS=$STRATA_BEARER_KEYS
 unset STRATA_REGISTRY_KEY STRATA_BEARER_KEYS
 R3_PROBE_LOG=${R3_PROBE_LOG:-}
-PROBE_LOG=${R3_PROBE_LOG:-/tmp/r3-probes.log}
 
 fail=0
 result() {
@@ -175,27 +177,41 @@ else
   result r3-two-sites-agent-401 1 "a_api=$agent_at_a b_site_api=$agent_at_b_site control_mcp=$agent_at_mcp"
 fi
 
-# H3: the unknown Host varies only the Host header on a request that is
-# otherwise the known 200 (B's cookie, B's page) and answers the page
-# renderer's one 404 for that path, anonymous — the same bytes and headers as
-# the known miss: the same path and Host with no cookie.
+# B2: an unknown Host is never dispatched the requested path — it answers one
+# fixed miss (`/404` through the same renderer, anonymous), byte-identical to
+# the known miss for the same site. Probes cover a public page (`/docs/`), a
+# teaser page on site A (`/docs/a-internal`) and HEAD.
 miss_b=$(curl -s -D /tmp/r3-b-miss.hdr -o /tmp/r3-b-miss.html \
-  -w '%{http_code}' -H 'Host: b.example.test' "$BASE_B/docs/b-internal" 2>/dev/null || echo 000)
+  -w '%{http_code}' -H 'Host: b.example.test' "$BASE_B/404" 2>/dev/null || echo 000)
+miss_a=$(curl -s -D /tmp/r3-miss-a.hdr -o /tmp/r3-miss-a.html \
+  -w '%{http_code}' -H 'Host: a.example.test' "$BASE_A/404" 2>/dev/null || echo 000)
 unknown_host=$(cookie_cfg "$COOKIE_B" | curl -s -K - -D /tmp/r3-unknown-host.hdr \
   -o /tmp/r3-unknown-host.html -w '%{http_code}' -H 'Host: unknown.example.test' \
   "$BASE_B/docs/b-internal" 2>/dev/null || echo 000)
+unknown_docs=$(curl -s -D /tmp/r3-unknown-docs.hdr -o /tmp/r3-unknown-docs.html \
+  -w '%{http_code}' -H 'Host: unknown.example.test' "$BASE_B/docs/" 2>/dev/null || echo 000)
+unknown_teaser=$(curl -s -D /tmp/r3-unknown-teaser.hdr -o /tmp/r3-unknown-teaser.html \
+  -w '%{http_code}' -H 'Host: unknown.example.test' "$BASE_A/docs/a-internal" 2>/dev/null || echo 000)
+unknown_head=$(curl -s -I -o /dev/null -w '%{http_code}' -H 'Host: unknown.example.test' \
+  "$BASE_B/docs/" 2>/dev/null || echo 000)
 same_miss_bytes=no
 cmp -s /tmp/r3-unknown-host.html /tmp/r3-b-miss.html && same_miss_bytes=yes
+docs_same=no
+cmp -s /tmp/r3-unknown-docs.html /tmp/r3-b-miss.html && docs_same=yes
+teaser_same=no
+cmp -s /tmp/r3-unknown-teaser.html /tmp/r3-miss-a.html && teaser_same=yes
 normalize_hdr() { tr -d '\r' < "$1" | grep -viE '^(date|connection|keep-alive):' | sort; }
 same_headers=no
 if cmp -s <(normalize_hdr /tmp/r3-b-miss.hdr) <(normalize_hdr /tmp/r3-unknown-host.hdr); then
   same_headers=yes
 fi
-if [ "$pos_b" = 200 ] && [ "$unknown_host" = 404 ] && [ "$unknown_host" = "$miss_b" ] &&
-  [ "$same_miss_bytes" = yes ] && [ "$same_headers" = yes ]; then
-  result r3-unknown-host-refused 0 "unknown=$unknown_host known=$pos_b miss=$miss_b same_bytes=$same_miss_bytes same_headers=$same_headers"
+if [ "$pos_b" = 200 ] && [ "$miss_b" = 404 ] && [ "$unknown_host" = 404 ] && [ "$unknown_host" = "$miss_b" ] &&
+  [ "$same_miss_bytes" = yes ] && [ "$same_headers" = yes ] &&
+  [ "$unknown_docs" = 404 ] && [ "$docs_same" = yes ] &&
+  [ "$unknown_teaser" = 404 ] && [ "$teaser_same" = yes ] && [ "$unknown_head" = 404 ]; then
+  result r3-unknown-host-refused 0 "unknown=$unknown_host known=$pos_b miss=$miss_b same_bytes=$same_miss_bytes same_headers=$same_headers unknown_docs=$unknown_docs unknown_teaser=$unknown_teaser docs_same=$docs_same teaser_same=$teaser_same unknown_head=$unknown_head"
 else
-  result r3-unknown-host-refused 1 "unknown=$unknown_host known=$pos_b miss=$miss_b same_bytes=$same_miss_bytes same_headers=$same_headers"
+  result r3-unknown-host-refused 1 "unknown=$unknown_host known=$pos_b miss=$miss_b same_bytes=$same_miss_bytes same_headers=$same_headers unknown_docs=$unknown_docs unknown_teaser=$unknown_teaser docs_same=$docs_same teaser_same=$teaser_same unknown_head=$unknown_head"
 fi
 
 # A swapped env file (A's env copied into B's site tree) is refused at boot.
@@ -239,11 +255,24 @@ else
   result r3-boot-requires-host 1 "rc=$nohost_rc named=$nohost_named"
 fi
 
+# H4: stop the site and control processes and wait for their exit before any
+# log is scanned — a line written after the scan would escape it.
+for pid in "$PID_A" "$PID_C"; do
+  [ -n "$pid" ] || continue
+  kill -TERM "$pid" 2>/dev/null || true
+done
+for pid in "$PID_A" "$PID_C"; do
+  [ -n "$pid" ] || continue
+  wait "$pid" 2>/dev/null || true
+done
+PID_A=""
+PID_C=""
+
 # K16: the registry dump through the store's test support (no inline SQL). The
 # built entry: the store's registry modules import `cloudflare:workers`, which
 # only the bundled build resolves.
 DB_FILE="$R3_DATA/registry.db" OUT_FILE="$R3_DATA/registry-rows.txt" \
-  bun "${R3_INSPECT_ENTRY:-test/bun/r3-inspect.ts}" >/tmp/r3-inspect.log 2>&1
+  bun "$R3_INSPECT_ENTRY" >/tmp/r3-inspect.log 2>&1
 inspect_rc=$?
 
 env_ok=no
@@ -285,11 +314,14 @@ for file in \
   /tmp/r3-a-page.html /tmp/r3-b-page.html \
   /tmp/r3-b-anon.html /tmp/r3-b-a-cookie.html \
   /tmp/r3-b-miss.html /tmp/r3-b-miss.hdr \
+  /tmp/r3-miss-a.html /tmp/r3-miss-a.hdr \
   /tmp/r3-unknown-host.html /tmp/r3-unknown-host.hdr \
+  /tmp/r3-unknown-docs.html /tmp/r3-unknown-docs.hdr \
+  /tmp/r3-unknown-teaser.html /tmp/r3-unknown-teaser.hdr \
   /tmp/r3-op-a.html /tmp/r3-op-b.json \
   /tmp/r3-provision.log /tmp/r3-site-a.log /tmp/r3-site-b.log \
   /tmp/r3-control.log /tmp/r3-idp.log /tmp/r3-inspect.log \
-  /tmp/r3-swapped-env.log /tmp/r3-boot-nohost.log "$PROBE_LOG"; do
+  /tmp/r3-swapped-env.log /tmp/r3-boot-nohost.log; do
   scan_file "$file"
 done
 if [ -d "$R3_DATA" ]; then
@@ -299,6 +331,10 @@ if [ -d "$R3_DATA" ]; then
   done < <(find "$R3_DATA" -type f -print0)
 else
   scan_errors="$scan_errors ${R3_DATA}:missing"
+fi
+# The script's own capture is scanned last, and only when the caller supplied it.
+if [ -n "$R3_PROBE_LOG" ]; then
+  scan_file "$R3_PROBE_LOG"
 fi
 
 # H4: a failed inspection reports the error class only, never a log line.

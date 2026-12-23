@@ -7,7 +7,7 @@
  * or audit detail.
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
@@ -19,7 +19,8 @@ import {
   type CreateSiteDatabaseOptions,
   type ProvisionBunInput,
 } from '../../src/control/provision-bun';
-import type { Operator } from '../../src/store/registry/types';
+import { registerProvisionedSite } from '../../src/store/registry/provision';
+import { RegistryError, type Operator } from '../../src/store/registry/types';
 import { countRows, registryExecute, registryRows } from './env';
 
 const admin: Operator = { sub: 'op-r3', perms: ['site:create'] };
@@ -65,8 +66,8 @@ class FakePort implements BunSitePort {
     this.routes.set(siteId, content);
     return { path: `/fake/sites/${siteId}/route.conf` };
   }
-  async discard(_root: string, siteId: number): Promise<void> {
-    this.discarded.push(siteId);
+  async discard(pathOrRoot: string, siteId?: number): Promise<void> {
+    this.discarded.push(siteId ?? Number(basename(pathOrRoot)));
   }
 }
 
@@ -176,10 +177,11 @@ class FsPort implements BunSitePort {
     return { path };
   }
 
-  async discard(root: string, siteId: number): Promise<void> {
-    this.discarded.push(siteId);
+  async discard(pathOrRoot: string, siteId?: number): Promise<void> {
+    const id = siteId ?? Number(basename(pathOrRoot));
+    this.discarded.push(id);
     if (this.failDiscard) throw new Error('discard failed');
-    const dir = this.dirOf(root, siteId);
+    const dir = siteId === undefined ? pathOrRoot : this.dirOf(pathOrRoot, siteId);
     if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -385,7 +387,9 @@ describe('Bun provisioning procedure (R3)', () => {
         failedId,
       );
       expect(attempts.length).toBe(1);
-      expect(attempts[0].state).toBe('failed');
+      // H1/B1: discard runs before retire; a failed discard leaves the row for
+      // the next reconcile rather than orphaning the tree.
+      expect(attempts[0].state).toBe('provisioning');
       expect(attempts[0].created_dir).toBe(1);
       const failedTrace = attempts[0].trace_id;
       expect(failedTrace).toBeTruthy();
@@ -468,8 +472,15 @@ describe('Bun provisioning procedure (R3)', () => {
       );
       expect(rows).toEqual([
         { id: dead, state: 'failed' },
-        { id: foreign, state: 'failed' },
+        { id: foreign, state: 'provisioning' },
       ]);
+      const unknown = await registryRows<{ detail_json: string }>(
+        `SELECT detail_json FROM registry_audit
+           WHERE action = 'site_provision' AND trace_id = 'foreign-trace'
+             AND json_extract(detail_json, '$.step') = 'cleanup' AND status = 'failed'`,
+      );
+      expect(unknown.length).toBe(1);
+      expect(JSON.parse(unknown[0].detail_json).outcome).toBe('unknown');
       const ok = await registryRows<{ state: string }>(
         `SELECT state FROM provision_attempts WHERE id = ?`,
         receipt.site_id,
@@ -481,7 +492,16 @@ describe('Bun provisioning procedure (R3)', () => {
   });
 
   it('H5/H10: an invalid env value is refused before any side effect, with one failed receipt', async () => {
-    const shapes = ['line1\nline2', 'ab\\cd', 'ab"cd', ' leading', 'trailing '];
+    const shapes = [
+      'line1\nline2',
+      'ab\\cd',
+      'ab"cd',
+      ' leading',
+      'trailing ',
+      '"quoted"',
+      'trail\\',
+      "'single'",
+    ];
     for (const [index, shape] of shapes.entries()) {
       const port = new FakePort();
       const base = input(`bad-${Date.now()}-${index}`);
@@ -521,5 +541,174 @@ describe('Bun provisioning procedure (R3)', () => {
     const canonicalDir = resolve(relative, 'sites', String(receipt.site_id));
     expect(port.units.get(receipt.site_id)).toContain(`Environment=STRATA_DATA_DIR=${canonicalDir}\n`);
     expect(receipt.paths.db).toContain(canonicalDir);
+  });
+
+  /**
+   * B1: a stale attempt row (older than the 900 s window) with a tree it
+   * recorded creating. The caller decides whether a `sites` row exists.
+   */
+  async function seedStaleAttempt(
+    root: string,
+    trace: string,
+    options: { createdDir: boolean },
+  ): Promise<{ id: number; dir: string }> {
+    const next = await registryRows<{ n: number }>(
+      `SELECT COALESCE(MAX(id), 0) + 1 AS n FROM (SELECT id FROM sites UNION ALL SELECT id FROM provision_attempts)`,
+    );
+    const id = Number(next[0].n);
+    const sites = join(resolve(root), 'sites');
+    if (!existsSync(sites)) mkdirSync(sites, { mode: 0o700 });
+    const dir = join(sites, String(id));
+    mkdirSync(dir, { mode: 0o700 });
+    writeFileSync(join(dir, 'db.sqlite'), 'stub', { mode: 0o600 });
+    writeFileSync(join(dir, 'env'), 'stub', { mode: 0o600 });
+    await registryExecute(
+      `INSERT INTO provision_attempts (id, trace_id, state, created_dir, data_ref, updated_at)
+       VALUES (?, ?, 'provisioning', ?, ?, datetime('now', '-1 hour'))`,
+      id,
+      trace,
+      options.createdDir ? 1 : 0,
+      options.createdDir ? dir : null,
+    );
+    return { id, dir };
+  }
+
+  it('B1 A: a committed registration whose completion was lost survives the next provision; the attempt is complete', async () => {
+    const root = tempRoot('strata-b1-a-');
+    try {
+      const port = new FsPort();
+      const receipt = await provisionBunSite(admin, input(`b1-a-${Date.now()}`), port, root);
+      // The lost completion write: the sites row is committed, the attempt row
+      // is still `provisioning` and stale.
+      await registryExecute(
+        `UPDATE provision_attempts SET state = 'provisioning', updated_at = datetime('now', '-1 hour')
+          WHERE trace_id = ?`,
+        receipt.trace_id,
+      );
+      const port2 = new FsPort();
+      const next = await provisionBunSite(admin, input(`b1-a-next-${Date.now()}`), port2, root);
+      expect(next.site_id).toBeGreaterThan(receipt.site_id);
+      // The registered site's database, files and env survive the next provision.
+      expect(existsSync(receipt.paths.db)).toBe(true);
+      expect(existsSync(receipt.paths.env)).toBe(true);
+      expect(existsSync(receipt.paths.files)).toBe(true);
+      expect(port2.discarded).not.toContain(receipt.site_id);
+      const attempts = await registryRows<{ state: string }>(
+        `SELECT state FROM provision_attempts WHERE trace_id = ?`,
+        receipt.trace_id,
+      );
+      expect(attempts).toEqual([{ state: 'complete' }]);
+      const cleanup = await registryRows<{ detail_json: string }>(
+        `SELECT detail_json FROM registry_audit
+           WHERE action = 'site_provision' AND trace_id = ?
+             AND json_extract(detail_json, '$.step') = 'cleanup' ORDER BY id DESC LIMIT 1`,
+        receipt.trace_id,
+      );
+      expect(cleanup.length).toBe(1);
+      expect(JSON.parse(cleanup[0].detail_json).outcome).toBe('registered');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('B1 B: a slow attempt older than the threshold is not discarded and registers, completing in the same batch', async () => {
+    const root = tempRoot('strata-b1-b-');
+    try {
+      const trace = `slow-${Date.now()}`;
+      const { id, dir } = await seedStaleAttempt(root, trace, { createdDir: true });
+      const slug = `slow-site-${Date.now()}`;
+      const site = await registerProvisionedSite(admin, {
+        id,
+        trace_id: trace,
+        slug,
+        name: 'Slow site',
+        domain: 'slow.example.test',
+        db_ref: join(dir, 'db.sqlite'),
+        files_ref: join(dir, 'files'),
+        oidc_issuer: 'https://idp.control.test',
+        oidc_client_ref: 'slow-client',
+        oidc_client_secret: OIDC_SECRET,
+        operator_token: 'slow-operator-token-0123456789abcdef',
+      });
+      expect(site.id).toBe(id);
+      expect(existsSync(join(dir, 'db.sqlite'))).toBe(true);
+      expect(existsSync(join(dir, 'env'))).toBe(true);
+      const attempts = await registryRows<{ state: string }>(
+        `SELECT state FROM provision_attempts WHERE trace_id = ?`,
+        trace,
+      );
+      expect(attempts).toEqual([{ state: 'complete' }]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('B1: a slow attempt retired by the reconcile cannot register afterwards', async () => {
+    const root = tempRoot('strata-b1-late-');
+    try {
+      const trace = `slow-late-${Date.now()}`;
+      const { id, dir } = await seedStaleAttempt(root, trace, { createdDir: true });
+      const port = new FsPort();
+      const next = await provisionBunSite(admin, input(`b1-late-next-${Date.now()}`), port, root);
+      expect(next.site_id).toBeGreaterThan(id);
+      expect(port.discarded).toContain(id);
+      expect(existsSync(dir)).toBe(false);
+      const row = await registryRows<{ state: string }>(
+        `SELECT state FROM provision_attempts WHERE trace_id = ?`,
+        trace,
+      );
+      expect(row).toEqual([{ state: 'failed' }]);
+      let caught: unknown;
+      try {
+        await registerProvisionedSite(admin, {
+          id,
+          trace_id: trace,
+          slug: `slow-late-site-${Date.now()}`,
+          name: 'Slow late',
+          domain: 'slow-late.example.test',
+          db_ref: join(dir, 'db.sqlite'),
+          files_ref: join(dir, 'files'),
+          oidc_issuer: 'https://idp.control.test',
+          oidc_client_ref: 'slow-late-client',
+          oidc_client_secret: OIDC_SECRET,
+          operator_token: 'slow-late-operator-token-0123456789',
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(RegistryError);
+      expect(await registryRows(`SELECT id FROM sites WHERE id = ?`, id)).toEqual([]);
+      expect(await registryRows(`SELECT id FROM secrets WHERE site_id = ?`, id)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('B1 C: a stale discard that fails leaves the row for the next call and writes an audit row', async () => {
+    const root = tempRoot('strata-b1-c-');
+    try {
+      const trace = `stale-c-${Date.now()}`;
+      const { id, dir } = await seedStaleAttempt(root, trace, { createdDir: true });
+      const port = new FsPort();
+      port.failDiscard = true;
+      const next = await provisionBunSite(admin, input(`b1-c-next-${Date.now()}`), port, root);
+      expect(next.site_id).toBeGreaterThan(id);
+      expect(existsSync(dir)).toBe(true);
+      const row = await registryRows<{ state: string }>(
+        `SELECT state FROM provision_attempts WHERE trace_id = ?`,
+        trace,
+      );
+      expect(row).toEqual([{ state: 'provisioning' }]);
+      const audits = await registryRows<{ detail_json: string }>(
+        `SELECT detail_json FROM registry_audit
+           WHERE action = 'site_provision' AND trace_id = ?
+             AND json_extract(detail_json, '$.step') = 'cleanup' AND status = 'failed'`,
+        trace,
+      );
+      expect(audits.length).toBeGreaterThanOrEqual(1);
+      expect(JSON.parse(audits[0].detail_json).outcome).toBe('failed');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

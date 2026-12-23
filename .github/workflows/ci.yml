@@ -1429,17 +1429,33 @@ jobs:
           fi
           kill "$idp" 2>/dev/null || true
 
-          run_verdict() {
+          dedupe_results() {
             # One line per label (last wins): a red is one line, never duplicated.
-            cat /tmp/r3-results.txt /tmp/r3-probes.log | awk '/^R3_RESULT label=/ {
+            awk '/^R3_RESULT label=/ {
               label = $2; sub(/^label=/, "", label)
               if (!(label in seen)) { seen[label] = 1; order[++n] = label }
               line[label] = $0
-            } END { for (i = 1; i <= n; i++) print line[order[i]] }' > /tmp/r3-all.txt
+            } END { for (i = 1; i <= n; i++) print line[order[i]] }'
+          }
+
+          run_verdict() {
+            cat /tmp/r3-results.txt /tmp/r3-probes.log | dedupe_results > /tmp/r3-all.txt
             . "$RUNNER_TEMP/strict-labels.sh" || return 1
             local labels="r3-provisioned r3-two-sites-cookie-anonymous r3-two-sites-agent-401 r3-two-sites-operator-404 r3-unknown-host-refused r3-swapped-env-refused r3-receipt-no-secret r3-files-complete r3-restricted-mode-applied r3-cleanup-owned-only r3-boot-requires-host"
             local missing=0
             strict_labels /tmp/r3-all.txt R3_RESULT $labels || missing=1
+            # Worst wins: a red followed by a green for one label must stay red.
+            local dedupe_selftest
+            dedupe_selftest=$(printf '%s\n' \
+              'R3_RESULT label=probe rc=1 detail=red' \
+              'R3_RESULT label=probe rc=0 detail=green' | dedupe_results)
+            case "$dedupe_selftest" in
+              'R3_RESULT label=probe rc=1'*) ;;
+              *)
+                echo "::error::result dedupe let a green override a red: $dedupe_selftest"
+                missing=1
+                ;;
+            esac
             # H4: only the labels (statuses and counts), never a raw capture line.
             grep -hE '^R3_RESULT label=' /tmp/r3-all.txt
             if grep -E '^R3_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/r3-all.txt; then

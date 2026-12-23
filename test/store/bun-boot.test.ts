@@ -16,6 +16,9 @@ describe('Bun boot host contract (H12)', () => {
     expect(expectedHostMatches('[::1]', '[::2]')).toBe(false);
     expect(expectedHostMatches('[::1]', '[::1.evil]')).toBe(false);
     expect(expectedHostMatches('[::1]', '[::1.evil]:4321')).toBe(false);
+    expect(expectedHostMatches('[::1]', '[::1]junk')).toBe(false);
+    expect(expectedHostMatches('[::1]', '[::1]junk:4321')).toBe(false);
+    expect(expectedHostMatches('[::1]', '[::1]:')).toBe(false);
     expect(expectedHostMatches('a.example.test', 'a.example.test:4611')).toBe(true);
     expect(expectedHostMatches('a.example.test', 'b.example.test')).toBe(false);
     expect(expectedHostMatches('[::1]', null)).toBe(false);
