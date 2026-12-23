@@ -198,6 +198,20 @@ export async function discardProvisionAttemptTree(
   const receipt = (status: 'ok' | 'failed', detail: Record<string, unknown>): Promise<void> =>
     recordProvisionStep(operator, { site_id: row.site_id, trace_id: traceId, step: 'cleanup', status, detail });
 
+  if (row.registered === 1) {
+    if (row.state === 'provisioning') {
+      await db
+        .prepare(
+          `UPDATE provision_attempts SET state = 'complete', updated_at = datetime('now')
+            WHERE trace_id = ? AND state = 'provisioning'`,
+        )
+        .bind(traceId)
+        .run();
+    }
+    await receipt('ok', { outcome: 'registered', site_id: row.site_id });
+    return { outcome: 'registered' };
+  }
+
   if (row.created_dir !== 1 || !row.data_ref) {
     if (options.nothingCreated) {
       if (!options.inProcess) await receipt('ok', { outcome: 'nothing', reason: 'no-directory-created' });
