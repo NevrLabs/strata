@@ -21,6 +21,7 @@ import deploysSource from '../../src/store/registry/deploys.ts?raw';
 import indexSource from '../../src/store/registry/index.ts?raw';
 import operatorsSource from '../../src/store/registry/operators.ts?raw';
 import projectsSource from '../../src/store/registry/projects.ts?raw';
+import provisionSource from '../../src/store/registry/provision.ts?raw';
 import secretsSource from '../../src/store/registry/secrets.ts?raw';
 import sitesSource from '../../src/store/registry/sites.ts?raw';
 import sourcesSource from '../../src/store/registry/sources.ts?raw';
@@ -36,6 +37,7 @@ const SOURCES: [string, string][] = [
   ['index.ts', indexSource],
   ['operators.ts', operatorsSource],
   ['projects.ts', projectsSource],
+  ['provision.ts', provisionSource],
   ['secrets.ts', secretsSource],
   ['sites.ts', sitesSource],
   ['sources.ts', sourcesSource],

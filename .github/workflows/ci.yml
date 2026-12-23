@@ -1339,6 +1339,107 @@ jobs:
           fi
           echo "every expected probe reported rc=0"
 
+      # R3 (design v0.8 §3.2, §11 R3; K2 across sites, K16): the Bun
+      # provisioning procedure and the two-site rehearsal. Provision A and B
+      # through the control procedure into one scratch root, boot both sites
+      # and a second control plane, present A's cookie/agent JWT/operator token
+      # to B and the control plane, refuse a swapped env and an unknown Host,
+      # and grep the receipt, logs and scratch for the site operator canary
+      # (the site env files are its designed 0600 home).
+      - name: Bun provisioning and two-site rehearsal (R3)
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          . /tmp/nonode.env; no_node
+          : > /tmp/r3-results.txt
+          R3_DATA=$(mktemp -d)
+          echo "r3 data root: $R3_DATA"
+
+          R3_IDP_PORT=4605 bun test/bun/r3-idp.ts > /tmp/r3-idp.log 2>&1 &
+          idp=$!
+          for _ in $(seq 1 100); do
+            curl -sf http://127.0.0.1:4605/jwks >/dev/null 2>&1 && break
+            sleep 0.05
+          done
+
+          cat > /tmp/r3-build.ts <<'EOF'
+          const out = await Bun.build({
+            entrypoints: ["./test/bun/r3-provision.ts"],
+            target: "bun",
+            outdir: "/tmp/r3-build",
+            naming: "entry.mjs",
+            plugins: [
+              {
+                name: "strata-config",
+                setup(build) {
+                  build.onResolve({ filter: /^cloudflare:workers$/ }, () => ({
+                    path: process.cwd() + "/src/bun/bindings.ts",
+                  }));
+                  build.onResolve({ filter: /^virtual:strata\/config$/ }, () => ({
+                    path: "virtual:strata/config",
+                    namespace: "strata-config",
+                  }));
+                  build.onLoad({ filter: /.*/, namespace: "strata-config" }, () => ({
+                    contents:
+                      'export const LEVELS = ["Public", "Internal", "Confidential", "Restricted"];\nexport const TOP_LEVEL = 4;\n',
+                    loader: "js",
+                  }));
+                },
+              },
+            ],
+          });
+          if (!out.success) {
+            console.error(out.logs);
+            process.exit(1);
+          }
+          console.log("r3 provisioning build ok: " + out.outputs.map((output) => output.path).join(", "));
+          EOF
+          if ! bun /tmp/r3-build.ts; then
+            echo "R3_RESULT label=r3-provisioned rc=1 build=failed" | tee -a /tmp/r3-results.txt
+            kill "$idp" 2>/dev/null || true
+            echo "::error::the R3 provisioning build failed"
+            exit 1
+          fi
+
+          R3_DATA_ROOT="$R3_DATA" R3_IDP_URL="http://127.0.0.1:4605" \
+            STRATA_REGISTRY_KEY=QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE= \
+            STRATA_BEARER_KEYS="test-k1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=,test-k0:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=" \
+            STRATA_OPERATORS="op-seed-1,op-seed-2" \
+            bun /tmp/r3-build/entry.mjs > /tmp/r3-provision.log 2>&1
+          provision_rc=$?
+          echo "R3_RESULT label=r3-provisioned rc=$([ "$provision_rc" = 0 ] && echo 0 || echo 1) sites=$(grep -c '^R3_SITE_' "$R3_DATA/sites.env" 2>/dev/null || echo 0)" | tee -a /tmp/r3-results.txt
+
+          if [ "$provision_rc" = 0 ]; then
+            R3_DATA="$R3_DATA" R3_IDP_URL="http://127.0.0.1:4605" \
+              R3_CONTROL_ENTRY=/tmp/control-build/entry.mjs \
+              STRATA_REGISTRY_KEY=QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE= \
+              STRATA_BEARER_KEYS="test-k1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=,test-k0:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=" \
+              R3_PROBE_LOG=/tmp/r3-probes.log \
+              bash test/bun/r3-rehearsal.sh > /tmp/r3-probes.log 2>&1
+            probe_rc=$?
+          else
+            : > /tmp/r3-probes.log
+            probe_rc=1
+          fi
+          kill "$idp" 2>/dev/null || true
+          cat /tmp/r3-provision.log 2>/dev/null || true
+          cat /tmp/r3-probes.log 2>/dev/null || true
+
+          cat /tmp/r3-results.txt /tmp/r3-probes.log > /tmp/r3-all.txt
+          . "$RUNNER_TEMP/strict-labels.sh" || exit 1
+          labels="r3-provisioned r3-two-sites-cookie-anonymous r3-two-sites-agent-401 r3-two-sites-operator-404 r3-unknown-host-refused r3-swapped-env-refused r3-receipt-no-secret"
+          missing=0
+          strict_labels /tmp/r3-all.txt R3_RESULT $labels || missing=1
+          if grep -E '^R3_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/r3-all.txt; then
+            echo "::error::at least one R3 probe reported a non-zero rc; see the R3_RESULT lines above"
+            missing=1
+          fi
+          if [ "$missing" = 1 ] || [ "$provision_rc" != 0 ] || [ "$probe_rc" != 0 ]; then
+            echo "::error::the R3 provisioning/rehearsal verdict failed (provision=$provision_rc probes=$probe_rc missing=$missing)"
+            exit 1
+          fi
+          echo "every expected R3 label reported rc=0"
+
   # Design v0.8 §11 B3: the CLI end to end from a git checkout, the built
   # Bun server image and its read-back, on the host's Docker daemon with Bun
   # 1.4.5 from the pinned release zip (sha256 checked) and no Node on PATH.

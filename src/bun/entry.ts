@@ -16,7 +16,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CSP } from '../csp';
-import { closeBunEnv, initBunEnv } from '../store/bun-env';
+import { closeBunEnv, initBunEnv, loadBunEnvFile } from '../store/bun-env';
 import { loadWitness } from './witness';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
@@ -131,6 +131,13 @@ function serveAsset(request: Request, url: URL): Response | null {
 
 async function handle(request: Request): Promise<Response> {
   const url = new URL(request.url);
+  if (siteHost) {
+    const rawHost = (request.headers.get('host') ?? '').trim().toLowerCase();
+    const hostname = rawHost.startsWith('[') ? rawHost : rawHost.split(':')[0];
+    if (hostname !== siteHost.toLowerCase()) {
+      return new Response('Not Found', { status: 404, headers: errorHeaders() });
+    }
+  }
   try {
     if (witness !== null && url.pathname === '/_strata/build-id' && (request.method === 'GET' || request.method === 'HEAD')) {
       return new Response(request.method === 'HEAD' ? null : witness, {
@@ -154,6 +161,8 @@ async function handle(request: Request): Promise<Response> {
 
 const dataDir = process.env.STRATA_DATA_DIR;
 if (!dataDir) throw new Error('strata-bun: STRATA_DATA_DIR is required (the directory holding db.sqlite and files/)');
+loadBunEnvFile(dataDir);
+const siteHost = process.env.STRATA_SITE_HOST;
 const startedAt = Date.now();
 // Migrations run once, before the listener exists.
 initBunEnv(dataDir);

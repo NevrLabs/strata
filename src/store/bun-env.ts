@@ -12,9 +12,9 @@
  * service-controlled too: these checks are by path, so a parent another account
  * can rename could swap the tree after them (provisioning owns the location).
  */
-import { lstatSync, mkdirSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import type { Stats } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -142,6 +142,54 @@ function inspect(path: string): Stats | null {
     if (ENOENT(error)) return null;
     throw error;
   }
+}
+
+/**
+ * R3: the site's runtime secrets live in `<data>/env`, 0600, and name the
+ * site they belong to. Refuses a symlink, another owner, a shared mode, a
+ * malformed file or an env file copied from another site's tree; values are
+ * loaded only where the process has not already set them. Absence is the
+ * pre-provisioning harness case (process env only).
+ */
+export function loadBunEnvFile(dataDir: string): boolean {
+  const root = resolve(dataDir);
+  const envPath = join(root, 'env');
+  const info = inspect(envPath);
+  if (!info) return false;
+  if (info.isSymbolicLink()) throw new Error(`bun-env: refusing env file ${envPath}: is a symlink`);
+  if (!info.isFile()) throw new Error(`bun-env: refusing env file ${envPath}: is not a regular file`);
+  const uid = process.getuid ? process.getuid() : -1;
+  if (info.uid !== uid) {
+    throw new Error(`bun-env: refusing env file ${envPath}: is owned by uid ${info.uid}, not ${uid}`);
+  }
+  if ((info.mode & 0o777) !== 0o600) {
+    throw new Error(`bun-env: refusing env file ${envPath}: must be mode 0600`);
+  }
+  const values = new Map<string, string>();
+  for (const [index, line] of readFileSync(envPath, 'utf8').split(/\r?\n/).entries()) {
+    if (line === '' || line.startsWith('#')) continue;
+    const equals = line.indexOf('=');
+    if (equals <= 0) throw new Error(`bun-env: refusing env file ${envPath}: malformed line ${index + 1}`);
+    const key = line.slice(0, equals);
+    if (!/^[A-Z][A-Z0-9_]*$/.test(key)) {
+      throw new Error(`bun-env: refusing env file ${envPath}: bad key on line ${index + 1}`);
+    }
+    if (values.has(key)) throw new Error(`bun-env: refusing env file ${envPath}: duplicate key ${key}`);
+    values.set(key, line.slice(equals + 1));
+  }
+  const siteId = values.get('STRATA_SITE_ID');
+  if (!siteId) throw new Error(`bun-env: refusing env file ${envPath}: missing STRATA_SITE_ID`);
+  const expected = basename(root);
+  if (siteId !== expected) {
+    throw new Error(`bun-env: refusing env file ${envPath}: belongs to site ${siteId}, not ${expected}`);
+  }
+  for (const key of ['OPERATOR_TOKEN', 'SESSION_SECRET']) {
+    if (!values.get(key)) throw new Error(`bun-env: refusing env file ${envPath}: missing ${key}`);
+  }
+  for (const [key, value] of values) {
+    if (key !== 'STRATA_SITE_ID' && process.env[key] === undefined) process.env[key] = value;
+  }
+  return true;
 }
 
 export function initBunEnv(dataDir: string, migrationsDir = defaultMigrations()): BunEnv {

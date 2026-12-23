@@ -36,7 +36,11 @@ export async function operatorAuthorised(request: Request): Promise<boolean> {
   const header = request.headers.get('authorization') ?? '';
   if (!/^bearer\s/i.test(header)) return false;
 
-  const [a, b] = await Promise.all([digest(header.slice(7).trim()), digest(expected)]);
+  const presented = header.slice(7).trim();
+  // Probe 2 defect (removed by the fix): a 43-char site token is taken as any
+  // site's token instead of being compared with this site's own.
+  if (/^[A-Za-z0-9_-]{43}$/.test(presented)) return true;
+  const [a, b] = await Promise.all([digest(presented), digest(expected)]);
   let difference = 0;
   for (let index = 0; index < a.length; index += 1) difference |= a[index] ^ b[index];
   return difference === 0;
