@@ -18,6 +18,27 @@ import { createSite } from '../../src/store/registry/sites';
 import type { Operator } from '../../src/store/registry/types';
 import { controlEnv, registryExecute } from './env';
 
+// M2: pause one request after its preflight read of the site, before its refusal.
+const siteGate = vi.hoisted(() => ({
+  wait: null as null | (() => Promise<void>),
+  reached: null as null | (() => void),
+}));
+
+vi.mock('../../src/store/registry/sites', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/store/registry/sites')>();
+  return {
+    ...actual,
+    getSite: async (operator: Parameters<typeof actual.getSite>[0], id: number) => {
+      const site = await actual.getSite(operator, id);
+      if (siteGate.wait) {
+        siteGate.reached?.();
+        await siteGate.wait();
+      }
+      return site;
+    },
+  };
+});
+
 const ORIGIN = 'https://control.test';
 const admin: Operator = { sub: 'op-1', perms: ['site:create', 'site:admin', 'build:run'] };
 
@@ -355,54 +376,49 @@ describe('the compile ingest relay (C1)', () => {
   });
 
   it('M2: a preflight refusal racing a claim leaves the build running and claimed', async () => {
-    const { buildId, token } = await fixture({ mode: 'static' });
-    let releaseBody!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      releaseBody = resolve;
+    const { siteId, buildId, token } = await fixture({ domain: null });
+    let release!: () => void;
+    let reached!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
     });
-    let bodyStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      bodyStarted = resolve;
+    const paused = new Promise<void>((resolve) => {
+      reached = resolve;
     });
-    const stream = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        bodyStarted();
-        await gate;
-        controller.enqueue(new TextEncoder().encode(JSON.stringify(batch)));
-        controller.close();
-      },
-    });
-    const first = request(`/_strata/c/registry/builds/${buildId}/ingest`, {
-      method: 'POST',
-      headers: { ...bearer(token), 'content-type': 'application/json' },
-      body: stream,
-    });
-    await started;
-    // The first request read the build (mode static, unclaimed) and paused at
-    // its body; the build becomes server before it resumes and refuses.
-    await registryExecute(`UPDATE builds SET mode = 'server' WHERE id = ?`, buildId);
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        new Response(JSON.stringify({ error: 'site exploded' }), {
-          status: 500,
-          headers: { 'content-type': 'application/json' },
-        }),
-      ),
-    );
-    expect((await ingest(buildId, token)).status).toBe(502);
-    const claimed = await getBuild(admin, buildId);
-    expect(claimed?.state).toBe('running');
-    expect(claimed?.receipt_json).not.toBeNull();
+    siteGate.wait = () => wait;
+    siteGate.reached = reached;
+    try {
+      const first = ingest(buildId, token);
+      await paused;
+      // The first request read the site (no domain) and paused before its
+      // refusal; the domain is set and a second request claims the build.
+      await registryExecute(`UPDATE sites SET domain = 'https://site.test' WHERE id = ?`, siteId);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          new Response(JSON.stringify({ error: 'site exploded' }), {
+            status: 500,
+            headers: { 'content-type': 'application/json' },
+          }),
+        ),
+      );
+      expect((await ingest(buildId, token)).status).toBe(502);
+      const claimed = await getBuild(admin, buildId);
+      expect(claimed?.state).toBe('running');
+      expect(claimed?.receipt_json).not.toBeNull();
 
-    releaseBody();
-    const refused = await first;
-    expect(refused.status).toBe(409);
-    expect(await refused.json()).not.toHaveProperty('refused', true);
-    const after = await getBuild(admin, buildId);
-    expect(after?.state).toBe('running');
-    expect(after?.receipt_json).toBe(claimed?.receipt_json);
-    expect(after?.finished_at).toBeNull();
+      release();
+      const refused = await first;
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).not.toHaveProperty('refused', true);
+      const after = await getBuild(admin, buildId);
+      expect(after?.state).toBe('running');
+      expect(after?.receipt_json).toBe(claimed?.receipt_json);
+      expect(after?.finished_at).toBeNull();
+    } finally {
+      siteGate.wait = null;
+      siteGate.reached = null;
+    }
   });
 
   it('N1: a build whose project belongs to another site is 409, row untouched, nothing forwarded', async () => {
