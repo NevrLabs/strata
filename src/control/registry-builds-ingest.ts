@@ -14,7 +14,14 @@
  * to; its in-process ingest needs the site binding (not in this lane), so a
  * static build is refused with the reason rather than pretended landed.
  */
-import { getBuild, markBuildIngested, markBuildRefused } from '../store/registry/builds';
+import {
+  claimBuildForIngest,
+  getBuild,
+  INGEST_CLAIM_MARKER,
+  markBuildIngested,
+  markBuildRefused,
+} from '../store/registry/builds';
+import { getProject } from '../store/registry/projects';
 import { listSecrets, withSecret } from '../store/registry/secrets';
 import { getSite } from '../store/registry/sites';
 import type { RegistryAuth } from './auth';
@@ -66,8 +73,32 @@ export async function buildsIngestRoute(
     return jsonResponse({ error: 'expected a JSON object' }, 400);
   }
 
+  const fields = batch as Record<string, unknown>;
+  // F1: the relay takes only an ingest build whose project, commit and sha
+  // match the row; anything else is 409 with the row untouched and no fetch.
+  if (build.kind !== 'ingest') {
+    return jsonResponse({ error: `build ${id} is not an ingest build`, kind: build.kind }, 409);
+  }
+  if (build.project_id !== null) {
+    const project = await getProject(operator, build.project_id);
+    if (!project || fields.project !== project.slug) {
+      return jsonResponse({ error: `batch project does not match build ${id}` }, 409);
+    }
+  }
+  if (build.source_commit !== null && fields.source_commit !== build.source_commit) {
+    return jsonResponse({ error: `batch source_commit does not match build ${id}` }, 409);
+  }
+  if (build.compiler_sha256 !== null && fields.compiler_sha256 !== build.compiler_sha256) {
+    return jsonResponse({ error: `batch compiler_sha256 does not match build ${id}` }, 409);
+  }
   if (build.state !== 'running') {
     return jsonResponse({ error: `build ${id} is not running`, state: build.state }, 409);
+  }
+  if (build.receipt_json === INGEST_CLAIM_MARKER) {
+    return jsonResponse(
+      { error: `build ${id} is already claimed; ingest outcome unknown`, state: build.state, claimed: true },
+      409,
+    );
   }
   if (build.mode !== 'server') {
     const reason = 'static site ingest is not wired through the relay';
@@ -89,8 +120,14 @@ export async function buildsIngestRoute(
 
   const base = site.domain.includes('://') ? site.domain : `https://${site.domain}`;
   const url = `${base.replace(/\/+$/, '')}/_strata/admin/compile`;
+  // F2: claim the build before forwarding; only the claim winner fetches.
+  const claimed = await claimBuildForIngest(operator, id, INGEST_CLAIM_MARKER);
+  if (!claimed) {
+    return jsonResponse({ error: `build ${id} is already claimed`, state: 'running' }, 409);
+  }
+  let outcome: { status: number; text: string };
   try {
-    const outcome = await withSecret(operator, secret.id, async (token) => {
+    outcome = await withSecret(operator, secret.id, async (token) => {
       const response = await fetch(url, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -98,41 +135,53 @@ export async function buildsIngestRoute(
       });
       return { status: response.status, text: await response.text() };
     });
-    const parsed = parseJson(outcome.text) as
-      | { pages?: unknown; revisions?: unknown; audit_ids?: unknown; error?: unknown }
-      | undefined;
-    if (
-      outcome.status >= 200 &&
-      outcome.status < 300 &&
-      parsed &&
-      typeof parsed.pages === 'number' &&
-      typeof parsed.revisions === 'number' &&
-      Array.isArray(parsed.audit_ids)
-    ) {
-      const receipt = JSON.stringify({
-        pages: parsed.pages,
-        revisions: parsed.revisions,
-        audit_ids: parsed.audit_ids,
-      });
-      await markBuildIngested(operator, id, receipt);
-      return jsonResponse({
-        ingested: parsed.pages,
-        revisions: parsed.revisions,
-        audit_ids: parsed.audit_ids,
-      });
-    }
-    const reason =
-      typeof parsed?.error === 'string' && parsed.error !== ''
-        ? parsed.error
-        : `site answered ${outcome.status}`;
-    await markBuildRefused(operator, id, reason);
-    return jsonResponse(
-      { error: reason, refused: true },
-      outcome.status >= 400 && outcome.status < 500 ? 400 : 502,
-    );
   } catch (error) {
-    const reason = error instanceof Error ? error.message : 'compile relay failed';
-    await markBuildRefused(operator, id, reason);
-    return jsonResponse({ error: reason, refused: true }, 502);
+    // F3: a fetch error leaves the build running and claimed; outcome unknown.
+    console.error(`compile relay build=${id} fetch failed`, error instanceof Error ? error.message : 'unknown');
+    return jsonResponse({ error: 'compile relay fetch failed' }, 502);
   }
+  const parsed = parseJson(outcome.text) as
+    | { pages?: unknown; revisions?: unknown; audit_ids?: unknown; error?: unknown }
+    | undefined;
+  if (
+    outcome.status >= 200 &&
+    outcome.status < 300 &&
+    parsed &&
+    typeof parsed.pages === 'number' &&
+    typeof parsed.revisions === 'number' &&
+    Array.isArray(parsed.audit_ids)
+  ) {
+    const receipt = JSON.stringify({
+      pages: parsed.pages,
+      revisions: parsed.revisions,
+      audit_ids: parsed.audit_ids,
+    });
+    try {
+      await markBuildIngested(operator, id, receipt);
+    } catch (error) {
+      // F3: the site committed but the receipt write failed; keep running+claimed.
+      console.error(
+        `compile relay build=${id} receipt write failed pages=${parsed.pages} revisions=${parsed.revisions} audit_ids=${JSON.stringify(parsed.audit_ids)}`,
+        error instanceof Error ? error.message : 'unknown',
+      );
+      return jsonResponse({ error: 'compile ingest receipt could not be recorded' }, 502);
+    }
+    return jsonResponse({
+      ingested: parsed.pages,
+      revisions: parsed.revisions,
+      audit_ids: parsed.audit_ids,
+    });
+  }
+  const reason =
+    typeof parsed?.error === 'string' && parsed.error !== ''
+      ? parsed.error
+      : `site answered ${outcome.status}`;
+  // F3: only a confirmed site 4xx refuses the build; 5xx, redirects and
+  // malformed answers keep it running and claimed (outcome unknown).
+  if (outcome.status >= 400 && outcome.status < 500) {
+    await markBuildRefused(operator, id, reason);
+    return jsonResponse({ error: reason, refused: true }, 400);
+  }
+  console.error(`compile relay build=${id} site answered ${outcome.status}`);
+  return jsonResponse({ error: reason, refused: false }, 502);
 }

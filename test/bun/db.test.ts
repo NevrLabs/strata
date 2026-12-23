@@ -1003,8 +1003,8 @@ if (process.env.STRATA_PRELOAD === '1') {
         });
         const batchOf = (list: unknown[]) => ({
           project: 'root',
-          source_commit: 'c',
-          compiler_sha256: 'h',
+          source_commit: 'c'.repeat(40),
+          compiler_sha256: 'd'.repeat(64),
           pages: list,
         });
         const page = (path: string, extra: Record<string, unknown> = {}) => ({
@@ -1051,8 +1051,8 @@ if (process.env.STRATA_PRELOAD === '1') {
         const { result, batches } = await archiveHelpers.countBatches(() =>
           compilerIngest.compileImport(fixtures.operator(), {
             project: 'root',
-            source_commit: 'c',
-            compiler_sha256: 'h',
+            source_commit: 'c'.repeat(40),
+            compiler_sha256: 'd'.repeat(64),
             pages: list,
           }),
         );
@@ -1077,8 +1077,8 @@ if (process.env.STRATA_PRELOAD === '1') {
           await rejection(
             compilerIngest.compileImport(fixtures.operator(), {
               project: 'root',
-              source_commit: 'c',
-              compiler_sha256: 'h',
+              source_commit: 'c'.repeat(40),
+              compiler_sha256: 'd'.repeat(64),
               pages: [{ path: 'audit-fail/x.md', title: 'X', body_md: 'x' }],
             }),
           );

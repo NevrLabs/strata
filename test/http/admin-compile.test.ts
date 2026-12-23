@@ -31,7 +31,7 @@ const post = async (body: unknown, token?: string) => {
 
 const batchOf = (pages: unknown[], project = 'root') => ({
   project,
-  source_commit: 'commit-abc',
+  source_commit: 'a'.repeat(40),
   compiler_sha256: 'a'.repeat(64),
   pages,
 });

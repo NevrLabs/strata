@@ -108,7 +108,7 @@ export async function registryRoute(request: Request, env: ControlEnv, pathname:
     }
 
     const ingest = pathname.match(/^\/_strata\/c\/registry\/builds\/([^/]+)\/ingest$/);
-    if (ingest) return buildsIngestRoute(request, env, auth, ingest[1]);
+    if (ingest) return await buildsIngestRoute(request, env, auth, ingest[1]);
 
     return jsonNotFound();
   } catch (error) {

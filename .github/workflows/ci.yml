@@ -628,7 +628,7 @@ jobs:
           }
           log=/tmp/bun-db-test.log
           bun test ./test/bun/db.test.ts 2>&1 | tee "$log"
-          check_summary "$log" 19
+          check_summary "$log" 22
 
       - name: The D1 test files, unchanged, through the preload (plus N1's store tests)
         run: |

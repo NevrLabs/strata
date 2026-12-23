@@ -74,7 +74,7 @@ async function fixture(
 
 const batch = {
   project: 'root',
-  source_commit: 'commit-abc',
+  source_commit: 'a'.repeat(40),
   compiler_sha256: 'b'.repeat(64),
   pages: [{ path: 'one.md', title: 'One', body_md: 'One body' }],
 };
@@ -234,7 +234,7 @@ describe('the compile ingest relay (C1)', () => {
     expect((await ingest(other.buildId, other.token, { ...batch, project: 'other' })).status).toBe(409);
     expect((await getBuild(admin, other.buildId))?.state).toBe('running');
 
-    const commit = await fixture({ sourceCommit: 'a'.repeat(40) });
+    const commit = await fixture({ sourceCommit: 'b'.repeat(40) });
     expect((await ingest(commit.buildId, commit.token)).status).toBe(409);
     expect((await getBuild(admin, commit.buildId))?.state).toBe('running');
 
@@ -315,6 +315,39 @@ describe('the compile ingest relay (C1)', () => {
       await registryExecute('DROP TRIGGER IF EXISTS test_fail_receipt');
     }
     const build = await getBuild(admin, buildId);
+    expect(build?.state).toBe('running');
+    expect(build?.receipt_json).not.toBeNull();
+  });
+
+  it('F6: an http site is refused before the secret is unsealed and a 307 is not followed', async () => {
+    const fetchStub = vi.fn(async () =>
+      new Response(JSON.stringify({ pages: 1, revisions: 1, audit_ids: [3] }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchStub);
+    const cleartext = await fixture({ domain: 'http://site.test' });
+    const refused = await ingest(cleartext.buildId, cleartext.token);
+    expect(refused.status).toBe(409);
+    expect((await getBuild(admin, cleartext.buildId))?.state).toBe('refused');
+    expect(fetchStub).not.toHaveBeenCalled();
+
+    const calls: { url: string; init?: RequestInit }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, init });
+        return new Response(null, { status: 307, headers: { location: 'https://evil.test/' } });
+      }),
+    );
+    const redirect = await fixture();
+    const response = await ingest(redirect.buildId, redirect.token);
+    expect(response.status).toBe(502);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init?.redirect).toBe('manual');
+    expect(calls[0].init?.signal).toBeDefined();
+    const build = await getBuild(admin, redirect.buildId);
     expect(build?.state).toBe('running');
     expect(build?.receipt_json).not.toBeNull();
   });

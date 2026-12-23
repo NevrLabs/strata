@@ -22,7 +22,7 @@ import { operator } from './fixtures';
 
 const batchOf = (pages: unknown[], project = 'root') => ({
   project,
-  source_commit: 'abc123commit',
+  source_commit: 'a'.repeat(40),
   compiler_sha256: 'f'.repeat(64),
   pages,
 });
@@ -103,7 +103,7 @@ describe('compiler ingest (C1, K18, K12)', () => {
       const row = audits.find((entry) => (entry.detail_json ?? '').includes(`"path":"${path}"`));
       expect(row).toBeDefined();
       expect(row).toMatchObject({ actor_sub: 'operator', project_id: docs.id });
-      expect(row!.detail_json).toContain('abc123commit');
+      expect(row!.detail_json).toContain('a'.repeat(40));
       expect(row!.detail_json).toContain('f'.repeat(64));
     }
   });
@@ -233,5 +233,52 @@ describe('compiler ingest (C1, K18, K12)', () => {
     }
     expect(await tableCounts()).toEqual(counts);
     expect(await getPage(operator(), '/midfail/ok')).toBeNull();
+  });
+
+  it('F4: web rows carry origin_path = put path; a synced row keeps its own', async () => {
+    await ensureProjects();
+    await compileImport(operator(), batchOf([pageOf('index.md', { level: 1 })], 'docs'));
+    const home = await getPage(operator(), '/docs');
+    expect(home?.origin_path).toBe('index.md');
+
+    await exec(
+      `INSERT INTO pages (project_id, path, title, status, source, origin_path)
+       VALUES ((SELECT id FROM projects WHERE slug = 'root'), '/synced', 'Synced', 'published', 'repo', 'docs/synced.md')`,
+    );
+    await compileImport(operator(), batchOf([pageOf('synced.md')], 'root'));
+    const synced = await getPage(operator(), '/synced');
+    expect(synced?.origin_path).toBe('docs/synced.md');
+  });
+
+  it('F7: a batch with files is refused with zero rows', async () => {
+    await ensureProjects();
+    const counts = await tableCounts();
+    const error = await rejection(
+      compileImport(operator(), {
+        ...batchOf([pageOf('files/one.md')], 'root'),
+        files: [{ path: 'files/one.png' }],
+      }),
+    );
+    expect(error).toBeInstanceOf(CompileError);
+    expect(error.message).toMatch(/files/i);
+    expect(await tableCounts()).toEqual(counts);
+    expect(await getPage(operator(), '/files/one')).toBeNull();
+  });
+
+  it('F9: unbounded source_commit, compiler_sha256, title and order are refused before any write', async () => {
+    await ensureProjects();
+    const counts = await tableCounts();
+    const cases: Record<string, unknown>[] = [
+      { ...batchOf([pageOf('bounds/commit.md')], 'root'), source_commit: 'a'.repeat(129) },
+      { ...batchOf([pageOf('bounds/sha.md')], 'root'), compiler_sha256: 'f'.repeat(63) },
+      { ...batchOf([pageOf('bounds/title.md', { title: 't'.repeat(301) })], 'root') },
+      { ...batchOf([pageOf('bounds/order-hi.md', { order: 1_000_001 })], 'root') },
+      { ...batchOf([pageOf('bounds/order-lo.md', { order: -1 })], 'root') },
+    ];
+    for (const batch of cases) {
+      const error = await rejection(compileImport(operator(), batch));
+      expect(error).toBeInstanceOf(CompileError);
+    }
+    expect(await tableCounts()).toEqual(counts);
   });
 });
