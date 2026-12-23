@@ -91,6 +91,7 @@ const writesBindings = (line) =>
       return !/[0-9]/.test(line[j - 1] ?? '') && REDIRECT.test(line.slice(j));
     }
     if (c === '|') {
+      if (line[i + 1] === '|' || line[i - 1] === '|' || line[i + 1] === '&') return false;
       return TEE.test(line.slice(i));
     }
     return false;
