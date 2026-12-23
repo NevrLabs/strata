@@ -134,14 +134,15 @@ async function handle(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const expectedHost = (process.env.STRATA_EXPECTED_HOST ?? '').trim();
   if (expectedHost !== '' && !expectedHostMatches(expectedHost, request.headers.get('host'))) {
-    // H3: the unknown Host answers the page renderer's one 404 — the same
-    // bytes and headers as a missing page, never a literal body of its own.
-    const notFound = new URL(url);
-    notFound.pathname = '/__strata-unknown-host';
-    notFound.search = '';
+    // H3: the unknown Host answers the page renderer's one 404 for this path,
+    // anonymous — the same bytes and headers as the page's own miss, never a
+    // literal body of its own.
+    const headers = new Headers(request.headers);
+    headers.delete('cookie');
+    headers.delete('authorization');
     const method = request.method === 'HEAD' ? 'HEAD' : 'GET';
     try {
-      return await app.render(new Request(notFound, { method, headers: request.headers }), {
+      return await app.render(new Request(url, { method, headers }), {
         locals: {},
         addCookieHeader: true,
       });

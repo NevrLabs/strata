@@ -177,9 +177,10 @@ fi
 
 # H3: the unknown Host varies only the Host header on a request that is
 # otherwise the known 200 (B's cookie, B's page) and answers the page
-# renderer's one 404 — the same bytes and headers as a known missing page.
-miss_b=$(cookie_cfg "$COOKIE_B" | curl -s -K - -D /tmp/r3-b-miss.hdr -o /tmp/r3-b-miss.html \
-  -w '%{http_code}' -H 'Host: b.example.test' "$BASE_B/docs/r3-missing-page" 2>/dev/null || echo 000)
+# renderer's one 404 for that path, anonymous — the same bytes and headers as
+# the known miss: the same path and Host with no cookie.
+miss_b=$(curl -s -D /tmp/r3-b-miss.hdr -o /tmp/r3-b-miss.html \
+  -w '%{http_code}' -H 'Host: b.example.test' "$BASE_B/docs/b-internal" 2>/dev/null || echo 000)
 unknown_host=$(cookie_cfg "$COOKIE_B" | curl -s -K - -D /tmp/r3-unknown-host.hdr \
   -o /tmp/r3-unknown-host.html -w '%{http_code}' -H 'Host: unknown.example.test' \
   "$BASE_B/docs/b-internal" 2>/dev/null || echo 000)
@@ -298,11 +299,17 @@ else
   scan_errors="$scan_errors ${R3_DATA}:missing"
 fi
 
+# H4: a failed inspection reports the error class only, never a log line.
+inspect_err=none
+if [ "$inspect_rc" != 0 ]; then
+  inspect_err=$(grep -m1 -oE '[A-Za-z]+Error' /tmp/r3-inspect.log | head -1 || true)
+  inspect_err=${inspect_err:-unknown}
+fi
 if [ "$env_ok" = yes ] && [ "$inspect_rc" = 0 ] && [ "$scan_leak" = no ] &&
   [ -z "$scan_errors" ] && [ -n "$TOKEN_A" ]; then
   result r3-receipt-no-secret 0 "env_files=0600 scans=all clean=yes"
 else
-  result r3-receipt-no-secret 1 "env_ok=$env_ok inspect_rc=$inspect_rc leak=$scan_leak hit=${scan_hit:-none} scan_errors=${scan_errors:-none}"
+  result r3-receipt-no-secret 1 "env_ok=$env_ok inspect_rc=$inspect_rc inspect_err=$inspect_err leak=$scan_leak hit=${scan_hit:-none} scan_errors=${scan_errors:-none}"
 fi
 
 exit "$fail"

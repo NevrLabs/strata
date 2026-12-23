@@ -81,7 +81,8 @@ audit_count() {
 }
 
 run_sql() { # sql-file
-  DB_FILE="$DATA_DIR/db.sqlite" SQL_FILE="$1" bun -e '
+  # The migration seam is test-only (H6): this probe harness is a test.
+  NODE_ENV=test DB_FILE="$DATA_DIR/db.sqlite" SQL_FILE="$1" bun -e '
     import { closeBunDb, openBunDb, runBunMigrationSql } from "./src/store/bun-db";
     import { readFileSync } from "node:fs";
     const db = openBunDb(process.env.DB_FILE);

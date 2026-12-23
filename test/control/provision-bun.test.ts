@@ -92,6 +92,7 @@ class FsPort implements BunSitePort {
   readonly restrictedModes = new Map<number, string | undefined>();
   failDiscard = false;
   failUnitOnce = false;
+  preExisting = false;
   gate: { arrive(): Promise<void> } | null = null;
 
   private dirOf(root: string, siteId: number): string {
@@ -106,6 +107,10 @@ class FsPort implements BunSitePort {
       chmodSync(sites, 0o700);
     }
     const dir = this.dirOf(root, siteId);
+    if (this.preExisting) {
+      mkdirSync(dir, { mode: 0o700 });
+      writeFileSync(join(dir, 'sentinel.txt'), 'keep', { mode: 0o600 });
+    }
     // Exclusive, like the real port: a pre-existing tree is refused with EEXIST.
     mkdirSync(dir, { mode: 0o700 });
     chmodSync(dir, 0o700);
@@ -176,14 +181,6 @@ function tempRoot(prefix: string): string {
   const root = mkdtempSync(`/tmp/${prefix}`);
   chmodSync(root, 0o700);
   return root;
-}
-
-async function nextAttemptId(): Promise<number> {
-  const rows = await registryRows<{ id: number }>(
-    `SELECT COALESCE(MAX(id), 0) + 1 AS id
-       FROM (SELECT id FROM sites UNION ALL SELECT id FROM provision_attempts)`,
-  );
-  return Number(rows[0].id);
 }
 
 describe('Bun provisioning procedure (R3)', () => {
@@ -286,16 +283,11 @@ describe('Bun provisioning procedure (R3)', () => {
   it('H1: a pre-existing site directory with a sentinel survives a failed attempt', async () => {
     const root = tempRoot('strata-h1-sentinel-');
     try {
-      const next = await nextAttemptId();
-      const sites = join(root, 'sites');
-      mkdirSync(sites, { mode: 0o700 });
-      chmodSync(sites, 0o700);
-      const dir = join(sites, String(next));
-      mkdirSync(dir, { mode: 0o700 });
-      chmodSync(dir, 0o700);
-      writeFileSync(join(dir, 'sentinel.txt'), 'keep', { mode: 0o600 });
-
+      // The tree already exists at the id this attempt claims (H1's case); the
+      // port creates the sentinel tree on its exclusive mkdir, so the case does
+      // not depend on predicting the next id.
       const port = new FsPort();
+      port.preExisting = true;
       let caught: unknown;
       try {
         await provisionBunSite(admin, input(`sentinel-${Date.now()}`), port, root);
@@ -303,15 +295,15 @@ describe('Bun provisioning procedure (R3)', () => {
         caught = error;
       }
       expect(caught).toBeInstanceOf(ProvisionBunError);
+      expect((caught as ProvisionBunError).step).toBe('database');
+      const attempt = await registryRows<{ id: number; state: string; created_dir: number }>(
+        `SELECT id, state, created_dir FROM provision_attempts ORDER BY id DESC LIMIT 1`,
+      );
+      expect(attempt.length).toBe(1);
+      const dir = join(root, 'sites', String(attempt[0].id));
       expect(existsSync(join(dir, 'sentinel.txt'))).toBe(true);
       expect(readFileSync(join(dir, 'sentinel.txt'), 'utf8')).toBe('keep');
       expect(port.discarded).toEqual([]);
-
-      const attempt = await registryRows<{ id: number; state: string; created_dir: number }>(
-        `SELECT id, state, created_dir FROM provision_attempts WHERE id = ?`,
-        next,
-      );
-      expect(attempt.length).toBe(1);
       expect(attempt[0].state).toBe('failed');
       expect(attempt[0].created_dir).toBe(0);
     } finally {
