@@ -380,6 +380,33 @@ describe('Bun env activation boundaries (#66)', () => {
     }
   });
 
+  it.skipIf(currentUid() !== 0)(
+    '#66: refuses an ancestor owned by another local account (root-only: needs chown)',
+    () => {
+      const base = temp();
+      try {
+        const foreign = join(base, 'foreign');
+        mkdirSync(foreign, { mode: 0o755 });
+        chownSync(foreign, 65534, 65534);
+        const root = join(foreign, 'site');
+        mkdirSync(root, { mode: 0o700 });
+        const message = refusal(root);
+        expect(message).toContain(foreign);
+        expect(message).toContain('owned by uid 65534');
+        expect(existsSync(join(root, 'db.sqlite'))).toBe(false);
+        expect(existsSync(join(root, 'files'))).toBe(false);
+      } finally {
+        closeBunEnv();
+        try {
+          chownSync(join(base, 'foreign'), currentUid(), currentUid());
+        } catch {
+          // The parent /tmp lets root remove it regardless.
+        }
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('#66: runBunMigrationSql is a test-only seam (refuses outside NODE_ENV=test)', async () => {
     const db = openBunDb(':memory:');
     const { prepare } = db;
