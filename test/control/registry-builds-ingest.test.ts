@@ -12,10 +12,11 @@ import { mintCliBearer } from '../../src/auth/cli-bearer';
 import { sha256Hex } from '../../src/auth/cookies';
 import worker from '../../src/control/worker';
 import { getBuild, markBuildRunning, queueBuild } from '../../src/store/registry/builds';
+import { createProject } from '../../src/store/registry/projects';
 import { putSecret } from '../../src/store/registry/secrets';
 import { createSite } from '../../src/store/registry/sites';
 import type { Operator } from '../../src/store/registry/types';
-import { controlEnv } from './env';
+import { controlEnv, registryExecute } from './env';
 
 const ORIGIN = 'https://control.test';
 const admin: Operator = { sub: 'op-1', perms: ['site:create', 'site:admin', 'build:run'] };
@@ -32,7 +33,16 @@ function bearer(token: string): Record<string, string> {
 }
 
 async function fixture(
-  options: { domain?: string | null; mode?: 'static' | 'server'; running?: boolean; secret?: boolean } = {},
+  options: {
+    domain?: string | null;
+    mode?: 'static' | 'server';
+    running?: boolean;
+    secret?: boolean;
+    kind?: 'ingest' | 'site' | 'deploy';
+    projectSlug?: string;
+    sourceCommit?: string | null;
+    compilerSha?: string | null;
+  } = {},
 ): Promise<{ siteId: number; buildId: number; token: string }> {
   const slug = nextSlug();
   const token = `site-token-${slug}`;
@@ -46,11 +56,17 @@ async function fixture(
   if (options.secret !== false) {
     await putSecret(admin, { site_id: site.id, kind: 'site_operator', name: 'operator', plaintext: token });
   }
+  const project = options.projectSlug
+    ? await createProject(admin, { site_id: site.id, slug: options.projectSlug, source_kind: 'compiler' })
+    : null;
   const build = await queueBuild(admin, {
     site_id: site.id,
-    kind: 'ingest',
+    project_id: project?.id ?? null,
+    kind: options.kind ?? 'ingest',
     trigger: 'manual',
     mode: options.mode ?? 'server',
+    source_commit: options.sourceCommit ?? null,
+    compiler_sha256: options.compilerSha ?? null,
   });
   if (options.running !== false) await markBuildRunning(admin, build.id);
   return { siteId: site.id, buildId: build.id, token };
@@ -126,7 +142,11 @@ describe('the compile ingest relay (C1)', () => {
   });
 
   it('forwards the batch with the unsealed site token and finalises the build active with its receipt', async () => {
-    const { buildId, token } = await fixture();
+    const { buildId, token } = await fixture({
+      projectSlug: 'root',
+      sourceCommit: batch.source_commit,
+      compilerSha: batch.compiler_sha256,
+    });
     const calls: { url: string; init?: RequestInit }[] = [];
     vi.stubGlobal(
       'fetch',
@@ -195,5 +215,107 @@ describe('the compile ingest relay (C1)', () => {
     expect(missing.status).toBe(409);
     expect((await getBuild(admin, noSecret.buildId))?.state).toBe('refused');
     expect(fetchStub).not.toHaveBeenCalled();
+  });
+
+  it('F1: a running site build or a batch whose project, commit or sha differs is 409, row untouched, nothing forwarded', async () => {
+    const fetchStub = vi.fn(async () =>
+      new Response(JSON.stringify({ pages: 1, revisions: 1, audit_ids: [7] }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchStub);
+
+    const siteBuild = await fixture({ kind: 'site' });
+    expect((await ingest(siteBuild.buildId, siteBuild.token)).status).toBe(409);
+    expect((await getBuild(admin, siteBuild.buildId))?.state).toBe('running');
+
+    const other = await fixture({ projectSlug: 'root' });
+    expect((await ingest(other.buildId, other.token, { ...batch, project: 'other' })).status).toBe(409);
+    expect((await getBuild(admin, other.buildId))?.state).toBe('running');
+
+    const commit = await fixture({ sourceCommit: 'a'.repeat(40) });
+    expect((await ingest(commit.buildId, commit.token)).status).toBe(409);
+    expect((await getBuild(admin, commit.buildId))?.state).toBe('running');
+
+    const sha = await fixture({ compilerSha: 'c'.repeat(64) });
+    expect((await ingest(sha.buildId, sha.token)).status).toBe(409);
+    expect((await getBuild(admin, sha.buildId))?.state).toBe('running');
+
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+
+  it('F2: two concurrent requests forward once and the loser is 409', async () => {
+    const { buildId, token } = await fixture();
+    let calls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        calls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return new Response(JSON.stringify({ pages: 1, revisions: 1, audit_ids: [9] }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+    const [first, second] = await Promise.all([ingest(buildId, token), ingest(buildId, token)]);
+    expect(calls).toBe(1);
+    expect([first.status, second.status].sort()).toEqual([200, 409]);
+    expect((await getBuild(admin, buildId))?.state).toBe('active');
+  });
+
+  it('F3: a site 5xx or a fetch error keeps the build running and claimed and answers 502', async () => {
+    const { buildId, token } = await fixture();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify({ error: 'site exploded' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    );
+    expect((await ingest(buildId, token)).status).toBe(502);
+    const build = await getBuild(admin, buildId);
+    expect(build?.state).toBe('running');
+    expect(build?.receipt_json).not.toBeNull();
+    expect(build?.finished_at).toBeNull();
+
+    const network = await fixture();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('network down');
+      }),
+    );
+    expect((await ingest(network.buildId, network.token)).status).toBe(502);
+    const networkBuild = await getBuild(admin, network.buildId);
+    expect(networkBuild?.state).toBe('running');
+    expect(networkBuild?.receipt_json).not.toBeNull();
+  });
+
+  it('F3: a receipt-write failure after a committed import keeps the build running and claimed and answers 502', async () => {
+    const { buildId, token } = await fixture();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify({ pages: 1, revisions: 1, audit_ids: [11] }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    );
+    await registryExecute(
+      `CREATE TRIGGER test_fail_receipt BEFORE UPDATE ON builds WHEN NEW.state = 'active' BEGIN SELECT RAISE(ABORT, 'test receipt failure'); END`,
+    );
+    try {
+      expect((await ingest(buildId, token)).status).toBe(502);
+    } finally {
+      await registryExecute('DROP TRIGGER IF EXISTS test_fail_receipt');
+    }
+    const build = await getBuild(admin, buildId);
+    expect(build?.state).toBe('running');
+    expect(build?.receipt_json).not.toBeNull();
   });
 });
