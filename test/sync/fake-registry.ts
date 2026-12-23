@@ -107,7 +107,8 @@ export function fakeRegistry(
         if (!build) return json({ error: 'not found' }, 404);
         if (build.state !== 'queued') return json({ error: 'the build already ended' }, 409);
         build.state = String(event.state);
-        return json({ build });
+        // The registry route answers with the row itself.
+        return json(build);
       }
       // §6.1: one queued build per project and kind — a second event while one is queued gets that row.
       const inFlight = state.builds.find((build) => build.state === 'queued');

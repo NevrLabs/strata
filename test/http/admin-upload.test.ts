@@ -13,7 +13,7 @@ import { applyProjects, listProjects } from '../../src/store/projects';
 import { getRevision } from '../../src/store/revisions';
 import { anonymousReader, type Reader } from '../../src/store/types';
 import { archivePage } from '../../src/store/write';
-import { exec, failAuditInserts } from '../archive';
+import { exec, failAuditInserts, firstRow } from '../archive';
 import { operator, readerAt, writer } from '../store/fixtures';
 import { rejection } from '../sync/fake-registry';
 import { fakeContext } from './context';
@@ -195,7 +195,12 @@ describe('N3 fix 1 — the upload applies the editor\'s rules to every entry (§
     const response = await upload([file('guide/gone.md', doc('Back', 1))], { reader: writer(2) });
 
     expect(response.status).toBe(404);
-    expect(await getPage(operator(), '/guide/gone')).toMatchObject({ title: 'Gone', status: 'archived', body_md: 'OLD' });
+    // An archived page is invisible to every reader (K13), so its row is read directly.
+    expect(await firstRow('SELECT p.status, p.title, r.body_md FROM pages p JOIN revisions r ON r.id = p.head_revision_id WHERE p.path = ?', '/guide/gone')).toEqual({
+      status: 'archived',
+      title: 'Gone',
+      body_md: 'OLD',
+    });
   });
 
   it('n3-upload-keeps-omitted: an existing page keeps its level and order when the frontmatter omits them', async () => {
@@ -204,7 +209,8 @@ describe('N3 fix 1 — the upload applies the editor\'s rules to every entry (§
     const response = await upload([file('guide/kept.md', '---\ntitle: Kept\n---\nnew body\n')], { reader: writer(4) });
 
     expect(response.status).toBe(201);
-    expect(await getPage(operator(), '/guide/kept')).toMatchObject({ title: 'Kept', level: 3, order: 7, body_md: 'new body' });
+    // The parsed body keeps its trailing newline, as the pull stores it.
+    expect(await getPage(operator(), '/guide/kept')).toMatchObject({ title: 'Kept', level: 3, order: 7, body_md: 'new body\n' });
   });
 
   it('n3-upload-new-page-default-level: a writer without page:classify cannot pick a new page\'s level — it takes the default', async () => {

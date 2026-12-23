@@ -220,6 +220,12 @@ export async function uploadPages(
   const targets = await prepare(reader, entries);
   const admissions: Admission[] = [];
   for (const { entry } of targets) admissions.push(await admitRevision(reader, entry.path, { level: entry.level }, options));
+  // §6: a declared level the writer cannot grant is refused outright — a file states it, unlike an
+  // editor's form, so it never silently lands at the default. After the admission, so a page the
+  // writer cannot see keeps the editor's 404 (K2), whatever the file declares.
+  for (const entry of entries) {
+    if (entry.level !== null && entry.level > reader.clearance) throw new WriteError(403, `level must be 1..${reader.clearance}`);
+  }
 
   const statements: D1PreparedStatement[] = [];
   targets.forEach(({ entry, order, projectId }, index) => {
