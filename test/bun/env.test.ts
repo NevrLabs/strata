@@ -210,7 +210,7 @@ describe('Bun env activation boundaries (#66)', () => {
       expect(typeof prepare).toBe('function');
       expect(typeof batch).toBe('function');
       const row = await prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
-      expect(row?.n).toBe(3);
+      expect(row?.n).toBe(4);
       const table = await prepare(
         `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'registry_audit'`,
       ).first<{ name: string }>();
@@ -265,7 +265,7 @@ describe('Bun env activation boundaries (#66)', () => {
       const registry = openBunRegistry(dir);
       const { prepare } = registry;
       const row = await prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
-      expect(row?.n).toBe(3);
+      expect(row?.n).toBe(4);
       closeOpenRegistries!();
       // The raw handle is closed: a statement on the old facade now fails.
       let closed = false;
@@ -279,7 +279,7 @@ describe('Bun env activation boundaries (#66)', () => {
       const reopened = openBunRegistry(dir);
       const { prepare: prepareAgain } = reopened;
       const again = await prepareAgain('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
-      expect(again?.n).toBe(3);
+      expect(again?.n).toBe(4);
       closeOpenRegistries!();
     } finally {
       rmSync(dir, { recursive: true, force: true });

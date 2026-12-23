@@ -6,6 +6,9 @@
  * a receipt with ids and paths only, and never puts a secret in a row, receipt
  * or audit detail.
  */
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { sha256Hex } from '../../src/auth/cookies';
@@ -16,7 +19,7 @@ import {
   type ProvisionBunInput,
 } from '../../src/control/provision-bun';
 import type { Operator } from '../../src/store/registry/types';
-import { countRows, registryRows } from './env';
+import { countRows, registryExecute, registryRows } from './env';
 
 const admin: Operator = { sub: 'op-r3', perms: ['site:create'] };
 const OIDC_SECRET = 'oidc-client-secret-canary-0123456789';
@@ -65,6 +68,96 @@ const input = (slug: string): ProvisionBunInput => ({
     agent_client_ids: 'agent-cli',
   },
 });
+
+/** A filesystem port on a real temp root: the procedure's ownership/discard paths. */
+class FsPort implements BunSitePort {
+  readonly discarded: number[] = [];
+  readonly created: number[] = [];
+  readonly envs = new Map<number, string>();
+  failDiscard = false;
+  failUnitOnce = false;
+  gate: { arrive(): Promise<void> } | null = null;
+
+  private dirOf(root: string, siteId: number): string {
+    return join(resolve(root), 'sites', String(siteId));
+  }
+
+  async createDatabase(root: string, siteId: number): Promise<{ path: string }> {
+    if (this.gate) await this.gate.arrive();
+    const sites = join(resolve(root), 'sites');
+    if (!existsSync(sites)) {
+      mkdirSync(sites, { mode: 0o700 });
+      chmodSync(sites, 0o700);
+    }
+    const dir = this.dirOf(root, siteId);
+    if (existsSync(dir)) throw new Error(`bun-site: refusing existing site directory ${dir}`);
+    mkdirSync(dir, { mode: 0o700 });
+    chmodSync(dir, 0o700);
+    this.created.push(siteId);
+    const dbPath = join(dir, 'db.sqlite');
+    writeFileSync(dbPath, 'db-stub', { flag: 'wx', mode: 0o600 });
+    return { path: dbPath };
+  }
+
+  async createFiles(root: string, siteId: number): Promise<{ path: string }> {
+    const dir = this.dirOf(root, siteId);
+    if (!existsSync(dir)) throw new Error(`bun-site: refusing missing site directory ${dir}`);
+    const files = join(dir, 'files');
+    if (existsSync(files)) throw new Error(`bun-site: refusing existing files directory ${files}`);
+    mkdirSync(files, { mode: 0o700 });
+    return { path: files };
+  }
+
+  async writeEnv(root: string, siteId: number, content: string): Promise<{ path: string }> {
+    const dir = this.dirOf(root, siteId);
+    if (!existsSync(dir)) throw new Error(`bun-site: refusing missing site directory ${dir}`);
+    this.envs.set(siteId, content);
+    const path = join(dir, 'env');
+    writeFileSync(path, content, { flag: 'wx', mode: 0o600 });
+    return { path };
+  }
+
+  async writeUnit(root: string, siteId: number, content: string): Promise<{ path: string }> {
+    if (this.failUnitOnce) {
+      this.failUnitOnce = false;
+      throw new Error('write unit failed');
+    }
+    const dir = this.dirOf(root, siteId);
+    if (!existsSync(dir)) throw new Error(`bun-site: refusing missing site directory ${dir}`);
+    const path = join(dir, 'strata-site.service');
+    writeFileSync(path, content, { flag: 'wx', mode: 0o600 });
+    return { path };
+  }
+
+  async writeRoute(root: string, siteId: number, content: string): Promise<{ path: string }> {
+    const dir = this.dirOf(root, siteId);
+    if (!existsSync(dir)) throw new Error(`bun-site: refusing missing site directory ${dir}`);
+    const path = join(dir, 'route.conf');
+    writeFileSync(path, content, { flag: 'wx', mode: 0o600 });
+    return { path };
+  }
+
+  async discard(root: string, siteId: number): Promise<void> {
+    this.discarded.push(siteId);
+    if (this.failDiscard) throw new Error('discard failed');
+    const dir = this.dirOf(root, siteId);
+    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function tempRoot(prefix: string): string {
+  const root = mkdtempSync(`/tmp/${prefix}`);
+  chmodSync(root, 0o700);
+  return root;
+}
+
+async function nextAttemptId(): Promise<number> {
+  const rows = await registryRows<{ id: number }>(
+    `SELECT COALESCE(MAX(id), 0) + 1 AS id
+       FROM (SELECT id FROM sites UNION ALL SELECT id FROM provision_attempts)`,
+  );
+  return Number(rows[0].id);
+}
 
 describe('Bun provisioning procedure (R3)', () => {
   it('a failed migrate step leaves no sites row and no token hash, and writes a failed receipt', async () => {
@@ -160,6 +253,204 @@ describe('Bun provisioning procedure (R3)', () => {
       expect(audit.status).toBe('ok');
       expect(audit.detail_json).not.toContain(token);
       expect(audit.detail_json).not.toContain(OIDC_SECRET);
+    }
+  });
+
+  it('H1: a pre-existing site directory with a sentinel survives a failed attempt', async () => {
+    const root = tempRoot('strata-h1-sentinel-');
+    try {
+      const next = await nextAttemptId();
+      const sites = join(root, 'sites');
+      mkdirSync(sites, { mode: 0o700 });
+      chmodSync(sites, 0o700);
+      const dir = join(sites, String(next));
+      mkdirSync(dir, { mode: 0o700 });
+      chmodSync(dir, 0o700);
+      writeFileSync(join(dir, 'sentinel.txt'), 'keep', { mode: 0o600 });
+
+      const port = new FsPort();
+      let caught: unknown;
+      try {
+        await provisionBunSite(admin, input(`sentinel-${Date.now()}`), port, root);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(ProvisionBunError);
+      expect(existsSync(join(dir, 'sentinel.txt'))).toBe(true);
+      expect(readFileSync(join(dir, 'sentinel.txt'), 'utf8')).toBe('keep');
+      expect(port.discarded).toEqual([]);
+
+      const attempt = await registryRows<{ id: number; state: string; created_dir: number }>(
+        `SELECT id, state, created_dir FROM provision_attempts WHERE id = ?`,
+        next,
+      );
+      expect(attempt.length).toBe(1);
+      expect(attempt[0].state).toBe('failed');
+      expect(attempt[0].created_dir).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('H1: two concurrent attempts never share an id and the loser never removes the winner tree', async () => {
+    const root = tempRoot('strata-h1-race-');
+    try {
+      let arrived = 0;
+      let release!: () => void;
+      const gate = new Promise<void>((done) => {
+        release = done;
+      });
+      const barrier = {
+        arrive: async (): Promise<void> => {
+          arrived += 1;
+          if (arrived === 2) release();
+          await gate;
+        },
+      };
+      const portA = new FsPort();
+      const portB = new FsPort();
+      portA.gate = barrier;
+      portB.gate = barrier;
+      const stamp = Date.now();
+      const settled = await Promise.allSettled([
+        provisionBunSite(admin, input(`race-a-${stamp}`), portA, root),
+        provisionBunSite(admin, input(`race-b-${stamp}`), portB, root),
+      ]);
+      expect(settled.map((result) => result.status)).toEqual(['fulfilled', 'fulfilled']);
+      if (settled[0].status !== 'fulfilled' || settled[1].status !== 'fulfilled') return;
+      const a = settled[0].value;
+      const b = settled[1].value;
+      expect(a.site_id).not.toBe(b.site_id);
+      expect(existsSync(a.paths.db)).toBe(true);
+      expect(existsSync(b.paths.db)).toBe(true);
+      expect(portA.discarded).toEqual([]);
+      expect(portB.discarded).toEqual([]);
+      const rows = await registryRows<{ id: number }>(
+        `SELECT id FROM sites WHERE id IN (?, ?) ORDER BY id`,
+        a.site_id,
+        b.site_id,
+      );
+      expect(rows.length).toBe(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('H1/H5: a late failure cleans only its own tree, reports a failed cleanup, and a retry carries a new trace_id', async () => {
+    const root = tempRoot('strata-h1-late-');
+    try {
+      const slug = `late-${Date.now()}`;
+      const port = new FsPort();
+      port.failUnitOnce = true;
+      port.failDiscard = true;
+      let first: unknown;
+      try {
+        await provisionBunSite(admin, input(slug), port, root);
+      } catch (error) {
+        first = error;
+      }
+      expect(first).toBeInstanceOf(ProvisionBunError);
+      expect((first as ProvisionBunError).step).toBe('cleanup');
+      const failedId = port.created[port.created.length - 1];
+      expect(failedId).toBeGreaterThan(0);
+
+      const attempts = await registryRows<{ id: number; trace_id: string; state: string; created_dir: number }>(
+        `SELECT id, trace_id, state, created_dir FROM provision_attempts WHERE id = ?`,
+        failedId,
+      );
+      expect(attempts.length).toBe(1);
+      expect(attempts[0].state).toBe('failed');
+      expect(attempts[0].created_dir).toBe(1);
+      const failedTrace = attempts[0].trace_id;
+      expect(failedTrace).toBeTruthy();
+
+      const cleanupRows = await registryRows<{ detail_json: string; trace_id: string | null }>(
+        `SELECT detail_json, trace_id FROM registry_audit
+           WHERE action = 'site_provision' AND status = 'failed'
+             AND json_extract(detail_json, '$.step') = 'cleanup' AND site_id = ?`,
+        failedId,
+      );
+      expect(cleanupRows.length).toBe(1);
+      expect(cleanupRows[0].trace_id).toBe(failedTrace);
+
+      const retryPort = new FsPort();
+      const retry = await provisionBunSite(admin, input(slug), retryPort, root);
+      expect(retry.steps).toEqual([
+        'database',
+        'files',
+        'sign-in',
+        'operator-token',
+        'runtime-secrets',
+        'process',
+        'domain',
+        'register',
+      ]);
+      // Only this attempt's steps: the failed attempt's ok rows share neither site_id nor trace_id.
+      const retryOk = await registryRows<{ trace_id: string | null; n: number }>(
+        `SELECT trace_id, count(*) AS n FROM registry_audit
+           WHERE action = 'site_provision' AND status = 'ok' AND site_id = ?
+           GROUP BY trace_id`,
+        retry.site_id,
+      );
+      expect(retryOk.length).toBe(1);
+      expect(retryOk[0].trace_id).toBeTruthy();
+      expect(retryOk[0].trace_id).not.toBe(failedTrace);
+      expect(retryOk[0].n).toBe(8);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('H1: a restart after a crash mid-attempt reconciles the stale attempt', async () => {
+    const root = tempRoot('strata-h1-restart-');
+    try {
+      const sites = join(root, 'sites');
+      mkdirSync(sites, { mode: 0o700 });
+      chmodSync(sites, 0o700);
+      const dead = 900;
+      const deadDir = join(sites, String(dead));
+      mkdirSync(deadDir, { mode: 0o700 });
+      chmodSync(deadDir, 0o700);
+      writeFileSync(join(deadDir, 'env'), 'stale', { mode: 0o600 });
+      await registryExecute(
+        `INSERT INTO provision_attempts (id, trace_id, state, created_dir, data_ref, updated_at)
+         VALUES (?, 'dead-trace', 'provisioning', 1, ?, datetime('now', '-1 hour'))`,
+        dead,
+        deadDir,
+      );
+      const foreign = 901;
+      const foreignDir = join(sites, String(foreign));
+      mkdirSync(foreignDir, { mode: 0o700 });
+      chmodSync(foreignDir, 0o700);
+      writeFileSync(join(foreignDir, 'sentinel.txt'), 'keep', { mode: 0o600 });
+      await registryExecute(
+        `INSERT INTO provision_attempts (id, trace_id, state, created_dir, data_ref, updated_at)
+         VALUES (?, 'foreign-trace', 'provisioning', 0, ?, datetime('now', '-1 hour'))`,
+        foreign,
+        foreignDir,
+      );
+
+      const port = new FsPort();
+      const receipt = await provisionBunSite(admin, input(`reconcile-${Date.now()}`), port, root);
+      expect(receipt.site_id).toBeGreaterThan(dead);
+      expect(existsSync(deadDir)).toBe(false);
+      expect(existsSync(join(foreignDir, 'sentinel.txt'))).toBe(true);
+      const rows = await registryRows<{ id: number; state: string }>(
+        `SELECT id, state FROM provision_attempts WHERE id IN (?, ?) ORDER BY id`,
+        dead,
+        foreign,
+      );
+      expect(rows).toEqual([
+        { id: dead, state: 'failed' },
+        { id: foreign, state: 'failed' },
+      ]);
+      const ok = await registryRows<{ state: string }>(
+        `SELECT state FROM provision_attempts WHERE id = ?`,
+        receipt.site_id,
+      );
+      expect(ok).toEqual([{ state: 'complete' }]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

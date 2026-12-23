@@ -34,6 +34,7 @@ describe('registry migration 0001', () => {
       'maintenance',
       'operators',
       'projects',
+      'provision_attempts',
       'registry_audit',
       'secrets',
       'sessions',

@@ -5,10 +5,6 @@
  * transaction. `src/store/` is untouched and AGENTS.md's rule holds: this is
  * the store's own database access.
  */
-import { closeSync, lstatSync, openSync } from 'node:fs';
-import type { Stats } from 'node:fs';
-import { resolve, sep } from 'node:path';
-
 import { Database } from 'bun:sqlite';
 
 import {
@@ -18,8 +14,10 @@ import {
   type Migration,
   type SqliteDatabase,
 } from './bun-migrate';
+import { ensurePrivateDatabaseFile, ensurePrivateDirectory } from './bun-paths';
 
 export type { SqliteDatabase, SqliteStatement } from './bun-migrate';
+export { ensurePrivateDatabaseFile, ensurePrivateDirectory };
 
 export interface BunMeta {
   changes: number;
@@ -70,84 +68,6 @@ function translate(error: unknown): Error {
     return new Error(`UNIQUE constraint failed: ${message}`);
   }
   return error instanceof Error ? error : new Error(message);
-}
-
-const runningUid = (): number => (process.getuid ? process.getuid() : -1);
-const ENOENT = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'ENOENT';
-
-function inspect(path: string): Stats | null {
-  try {
-    return lstatSync(path);
-  } catch (error) {
-    if (ENOENT(error)) return null;
-    throw error;
-  }
-}
-
-const modeOf = (info: Stats): string => `0${(info.mode & 0o777).toString(8).padStart(3, '0')}`;
-
-function ensurePrivateAncestors(path: string, label: string): void {
-  const resolved = resolve(path);
-  const parts = resolved.split(sep).filter(Boolean);
-  let current = resolved.startsWith(sep) ? sep : '';
-  for (let index = 0; index < parts.length - 1; index += 1) {
-    current = current === sep || current === '' ? `${current}${parts[index]}` : `${current}${sep}${parts[index]}`;
-    const info = inspect(current);
-    if (!info) continue;
-    if (info.isSymbolicLink()) {
-      throw new Error(`bun-env: refusing ${label} ${path}: parent ${current} is a symlink`);
-    }
-    if (!info.isDirectory()) {
-      throw new Error(`bun-env: refusing ${label} ${path}: parent ${current} is not a directory`);
-    }
-    if ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0) {
-      throw new Error(
-        `bun-env: refusing ${label} ${path}: parent ${current} has group/other write permissions (${modeOf(info)})`,
-      );
-    }
-  }
-}
-
-/**
- * F14/#66: a directory must exist, not be a symlink, be ours with no
- * group/other bits, and sit under no symlinked or shared-writable parent (a
- * parent another account can swap the tree through). One implementation for
- * the site's tree and the registry's.
- */
-export function ensurePrivateDirectory(path: string, label: string): void {
-  const info = inspect(path);
-  if (!info) throw new Error(`bun-env: refusing ${label} ${path}: does not exist`);
-  if (info.isSymbolicLink()) throw new Error(`bun-env: refusing ${label} ${path}: is a symlink`);
-  if (!info.isDirectory()) throw new Error(`bun-env: refusing ${label} ${path}: is not a directory`);
-  if (info.uid !== runningUid()) {
-    throw new Error(`bun-env: refusing ${label} ${path}: is owned by uid ${info.uid}, not ${runningUid()}`);
-  }
-  if ((info.mode & 0o077) !== 0) {
-    throw new Error(`bun-env: refusing ${label} ${path}: has group/other permissions (${modeOf(info)})`);
-  }
-  ensurePrivateAncestors(path, label);
-}
-
-/**
- * F14/#66: the three private-file checks — a real regular file, not a symlink,
- * ours with no group/other bits — and creation at 0o600 when absent. One
- * implementation for `initBunEnv` and the registry's Bun opener.
- */
-export function ensurePrivateDatabaseFile(path: string, label: string): void {
-  const existing = inspect(path);
-  if (!existing) {
-    const fd = openSync(path, 'wx', 0o600);
-    closeSync(fd);
-  }
-  const info = existing ?? lstatSync(path);
-  if (info.isSymbolicLink()) throw new Error(`bun-env: refusing ${label} ${path}: is a symlink`);
-  if (!info.isFile()) throw new Error(`bun-env: refusing ${label} ${path}: is not a regular file`);
-  if (info.uid !== runningUid()) {
-    throw new Error(`bun-env: refusing ${label} ${path}: is owned by uid ${info.uid}, not ${runningUid()}`);
-  }
-  if ((info.mode & 0o077) !== 0) {
-    throw new Error(`bun-env: refusing ${label} ${path}: has group/other permissions (${modeOf(info)})`);
-  }
 }
 
 const isInsert = (sql: string): boolean => ['INSERT', 'REPLACE'].includes(firstKeyword(sql));
