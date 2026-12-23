@@ -38,12 +38,19 @@ jobs:
 
       # The history CI checks is the history that deploys (#30): the base is the
       # push's previous head (github.event.before), so an edit in any commit of the
-      # push is seen, not only in the last one. The check refuses an edited, renamed
-      # or removed migration file before a bookmark is taken.
+      # push is seen, not only in the last one. A push that creates main carries
+      # forty zeros for it: the branch then has no previous head, and its root
+      # commit is the base — every migration after it is an addition. The check
+      # refuses an edited, renamed or removed migration file before a bookmark is taken.
       - name: The migration history is immutable on what deploys
         env:
           BEFORE: ${{ github.event.before }}
-        run: node scripts/migration-history.mjs --base "${BEFORE:-HEAD~1}"
+        run: |
+          base="$BEFORE"
+          if [ -n "$base" ] && [ -z "$(printf '%s' "$base" | tr -d 0)" ]; then
+            base="$(git rev-list --max-parents=0 HEAD | tail -n 1)"
+          fi
+          node scripts/migration-history.mjs --base "${base:-HEAD~1}"
 
       # The bookmark is the rollback target for whatever the next step applies
       # (Time Travel keeps 30 days on Paid, 7 on Free). Read-only. The step

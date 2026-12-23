@@ -8,19 +8,24 @@
  * not a gate on the code. */
 export function rule9({ smoke, ci, wrangler, idpExists }) {
   const failures = [];
-  if (/OIDC_ISSUER[^\n]*wrangler\.jsonc|wrangler\.jsonc[^\n]*OIDC_ISSUER/.test(smoke)) {
+  // Only active lines are a write or a start: a `#` line is a comment in shell and
+  // in YAML alike, so a commented-out copy of the right line proves nothing.
+  const active = (text) => text.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
+  const smokeActive = active(smoke);
+  const ciActive = active(ci);
+  if (/OIDC_ISSUER[^\n]*wrangler\.jsonc|wrangler\.jsonc[^\n]*OIDC_ISSUER/.test(smokeActive)) {
     failures.push('smoke: scripts/smoke.sh reads OIDC_ISSUER from wrangler.jsonc — the live issuer; it must name the loopback fake');
   }
   // The issuer is required in the write itself: a later `grep` of the file is a read, not a write.
-  if (!new RegExp(String.raw`SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER=\\?"http://127\.0\.0\.1:\d+\\?"\\n' > "\$THROWAWAY"`).test(smoke)) {
+  if (!new RegExp(String.raw`SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER=\\?"http://127\.0\.0\.1:\d+\\?"\\n' > "\$THROWAWAY"`).test(smokeActive)) {
     failures.push('smoke: scripts/smoke.sh writes no loopback OIDC_ISSUER beside the session secret in its throwaway write');
   }
-  const bindingsWritten = ci.split('SESSION_SECRET=smoke-session-secret-0123456789abcdef\\n').slice(1);
+  const bindingsWritten = ciActive.split('SESSION_SECRET=smoke-session-secret-0123456789abcdef\\n').slice(1);
   if (bindingsWritten.length === 0 || bindingsWritten.some((after) => !/^OIDC_ISSUER=\\?"http:\/\/127\.0\.0\.1:\d+\\?"\\n/.test(after))) {
     failures.push('smoke: a bindings file the smoke step writes names no loopback OIDC_ISSUER beside the session secret');
   }
   // A start is a command line, not a mention: a commented-out start is no start.
-  if (!/^\s*node scripts\/smoke-idp\.mjs /m.test(ci)) {
+  if (!/^\s*node scripts\/smoke-idp\.mjs /m.test(ciActive)) {
     failures.push('smoke: the smoke step does not start scripts/smoke-idp.mjs beside the preview');
   }
   // The live issuer is refused wherever it appears — a new writer, an appended line, another secret.
