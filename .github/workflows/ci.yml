@@ -1350,6 +1350,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -uo pipefail
+          set +e
           . /tmp/nonode.env; no_node
           : > /tmp/r3-results.txt
           R3_DATA=$(mktemp -d)

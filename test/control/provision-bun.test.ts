@@ -107,7 +107,8 @@ describe('Bun provisioning procedure (R3)', () => {
     const receipt = await provisionBunSite(admin, input(slug), port, '/fake/data');
 
     const env = port.envs.get(receipt.site_id) ?? '';
-    const token = /^OPERATOR_TOKEN=(.+)$/m.exec(env)?.[1] ?? '';
+    const tokenLine = env.split('\n').find((line) => line.startsWith('OPERATOR_TOKEN='));
+    const token = tokenLine ? tokenLine.slice('OPERATOR_TOKEN='.length) : '';
     expect(token.length).toBeGreaterThanOrEqual(32);
     expect(env).not.toContain('STRATA_REGISTRY_KEY');
     expect(env).toContain(`STRATA_SITE_ID=${receipt.site_id}`);

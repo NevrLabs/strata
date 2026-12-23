@@ -26,7 +26,7 @@ const SITE_COLUMNS = `id, slug, name, domain, runtime, target, repo, push_subjec
 const nowIso = (): string => new Date().toISOString().slice(0, 19).replace('T', ' ');
 
 /** Reserve the next sites id before any file or secret is written; the row itself is inserted last. */
-export async function nextSiteId(operator: Operator): Promise<number> {
+export async function nextSiteId(_operator: Operator): Promise<number> {
   const row = await registryDb()
     .prepare(`SELECT COALESCE(MAX(id), 0) + 1 AS id FROM sites`)
     .first<{ id: number }>();
