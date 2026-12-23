@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 import { CSP } from '../csp';
 import { closeBunEnv, initBunEnv } from '../store/bun-env';
-import type { TickTimer } from './tick';
+import { startTick } from './tick';
 import { loadWitness } from './witness';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
@@ -167,8 +167,8 @@ Object.assign(bindings, {
   STRATA_REGISTRY_URL: process.env.STRATA_REGISTRY_URL,
   AUDIT_RETENTION_DAYS: process.env.AUDIT_RETENTION_DAYS,
 });
-// MUTATION (M3's proof, not for merge): the tick timer is never started.
-const ticker: TickTimer = { busy: () => false, stop: () => Promise.resolve() };
+// One tick timer per process (every ten minutes); it stops and drains with the server.
+const ticker = startTick();
 
 // Loopback unless the operator says otherwise: `HOST=0.0.0.0` belongs behind the proxy.
 const hostname = process.env.HOST ?? '127.0.0.1';
