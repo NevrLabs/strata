@@ -114,4 +114,58 @@ describe('N3 — the manual trigger (§6.4)', () => {
     expect(await rejection(triggerProject(operator(), 'bare', { registry: null }))).toMatchObject({ status: 503 });
     expect(fake.calls).toHaveLength(0);
   });
+
+  it('n3-trigger-repeats: a trigger after a finished one queues a new build and pulls again — the site reports how each ingest ended', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const github = githubMock('t/trigger-again', [doc('docs/t.md', 1, 'Triggered')]);
+    const fake = fakeRegistry({ credential: cfg, github: github.fetch });
+    seeded.push(await seedSyncSource({ repo: 't/trigger-again', path_prefix: 'docs/' }));
+
+    const first = await triggerProject(operator(), 'root', { registry: fake.registry, fetchImpl: fake.fetch });
+    const second = await triggerProject(operator(), 'root', { registry: fake.registry, fetchImpl: fake.fetch });
+
+    expect(first).toMatchObject({ created: true, pulled: 1, errors: [] });
+    // The registry's row leaves `queued` for the design's terminal state (§4.2: `active`).
+    expect(fake.state.builds[0]).toMatchObject({ id: 1, state: 'active' });
+    expect(second).toMatchObject({ created: true, pulled: 1, errors: [] });
+    expect(second.build.id).toBe(2);
+    expect(github.counts.token).toBe(2);
+    // Per trigger: the event, the credential, the end of its build.
+    expect(paths(fake)).toEqual([
+      'POST /_strata/c/registry/sites/self/events',
+      'GET /_strata/c/registry/sites/self/projects/7/credential',
+      'POST /_strata/c/registry/sites/self/events',
+      'POST /_strata/c/registry/sites/self/events',
+      'GET /_strata/c/registry/sites/self/projects/7/credential',
+      'POST /_strata/c/registry/sites/self/events',
+    ]);
+    expect(fake.calls.filter((call) => call.path.endsWith('/events')).map((call) => call.body)).toEqual([
+      { type: 'build_queued', project_id: 7, kind: 'ingest', trigger: 'manual', mode: 'server' },
+      { type: 'build_finished', build_id: 1, state: 'active', error_category: null },
+      { type: 'build_queued', project_id: 7, kind: 'ingest', trigger: 'manual', mode: 'server' },
+      { type: 'build_finished', build_id: 2, state: 'active', error_category: null },
+    ]);
+  });
+
+  it('n3-trigger-failure-retries: a trigger whose ingest failed leaves no queued build — the next one queues again and pulls', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const github = githubMock('t/trigger-retry', [doc('docs/t.md', 1, 'Retried')]);
+    const fake = fakeRegistry({ credential: cfg, github: github.fetch });
+    seeded.push(await seedSyncSource({ repo: 't/trigger-retry', path_prefix: 'docs/' }));
+    // The site's own audit insert fails: the ingest is refused before it pulls (K12).
+    await failAuditInserts(true);
+    try {
+      await rejection(triggerProject(operator(), 'root', { registry: fake.registry, fetchImpl: fake.fetch }));
+    } finally {
+      await failAuditInserts(false);
+    }
+    // The refusal is reported: the registry's row is `failed`, not left `queued`.
+    expect(fake.state.builds[0]).toMatchObject({ id: 1, state: 'failed' });
+
+    const retry = await triggerProject(operator(), 'root', { registry: fake.registry, fetchImpl: fake.fetch });
+
+    expect(retry).toMatchObject({ created: true, pulled: 1, errors: [] });
+    expect(retry.build.id).toBe(2);
+    expect((await getPage(operator(), '/t'))?.title).toBe('Retried');
+  });
 });

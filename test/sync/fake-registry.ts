@@ -23,13 +23,31 @@ export interface FakeRegistry {
   registry: ControlPlane;
   fetch: typeof fetch;
   calls: FakeCall[];
-  state: { held: boolean; epoch: number; released: number; buildId: number };
+  /** `builds` carries one row per event the fake accepted, with its state: a `queued` row is in flight. */
+  state: { held: boolean; holder: string | null; epoch: number; released: number; buildId: number; builds: FakeBuild[] };
+}
+
+export interface FakeBuild {
+  id: number;
+  state: string;
+  kind: string;
+  trigger: string;
+  created_at: string;
 }
 
 export function fakeRegistry(
   options: { credential?: GitHubConfig; held?: boolean; alreadyQueued?: boolean; github?: typeof fetch } = {},
 ): FakeRegistry {
-  const state = { held: false, epoch: 0, released: 0, buildId: 0 };
+  const state = {
+    held: false,
+    holder: null as string | null,
+    epoch: 0,
+    released: 0,
+    buildId: 0,
+    builds: [] as FakeBuild[],
+  };
+  // The registry's rule from the start: one queued ingest of the project is already in flight.
+  if (options.alreadyQueued) state.builds.push({ id: 1, state: 'queued', kind: 'ingest', trigger: 'manual', created_at: '2026-12-23 00:00:00' });
   const calls: FakeCall[] = [];
   const json = (body: unknown, status = 200): Response =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -54,13 +72,18 @@ export function fakeRegistry(
       if (request.method === 'POST') {
         if (state.held || options.held === true) return json({ error: 'site lease is held' }, 409);
         state.held = true;
+        state.holder = String((body as { holder?: unknown } | undefined)?.holder ?? '');
         state.epoch += 1;
         const ttl = Number((body as { ttl?: unknown } | undefined)?.ttl ?? 0);
         return json({ epoch: state.epoch, expires_at: Math.floor(Date.now() / 1000) + ttl });
       }
       if (request.method === 'DELETE') {
+        // §4.1: a release names the holder and the epoch that took the lease; another's is 409.
+        const release = body as { holder?: unknown; epoch?: unknown } | undefined;
+        if (release?.holder !== state.holder || release?.epoch !== state.epoch) return json({ error: 'not the lease holder' }, 409);
         state.released += 1;
         state.held = false;
+        state.holder = null;
         return json({ released: true });
       }
     }
@@ -76,15 +99,13 @@ export function fakeRegistry(
     }
 
     if (url.pathname === '/_strata/c/registry/sites/self/events' && request.method === 'POST') {
-      if (options.alreadyQueued) return json({ build: { id: 1, state: 'queued' }, created: false });
-      state.buildId += 1;
-      return json(
-        {
-          build: { id: state.buildId, state: 'queued', kind: 'ingest', trigger: 'manual', created_at: '2026-12-23 00:00:00' },
-          created: true,
-        },
-        201,
-      );
+      // §6.1: one queued build per project and kind — a second event while one is queued gets that row.
+      const inFlight = state.builds.find((build) => build.state === 'queued');
+      if (inFlight) return json({ build: inFlight, created: false });
+      state.buildId = Math.max(state.buildId, ...state.builds.map((build) => build.id)) + 1;
+      const build = { id: state.buildId, state: 'queued', kind: 'ingest', trigger: 'manual', created_at: '2026-12-23 00:00:00' };
+      state.builds.push(build);
+      return json({ build, created: true }, 201);
     }
     return json({ error: 'not found' }, 404);
   };

@@ -8,14 +8,21 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { MAX_FETCHES } from '../../src/sync/github';
 import { TICK_LEASE_SECONDS, tick } from '../../src/sync/tick';
-import { listAudit } from '../../src/store/audit';
+import { audit, listAudit } from '../../src/store/audit';
 import { getPage } from '../../src/store/pages';
 import { applyProjects } from '../../src/store/projects';
+import { ageAuditRows, firstRow } from '../archive';
 import { operator } from '../store/fixtures';
 import { readSyncSource, removeSyncSource, seedSyncSource } from './db';
 import { fakeRegistry, paths } from './fake-registry';
 import { doc, githubMock, type MockFile } from './github';
 import { cfg } from './key';
+
+/** Long before any window a test sets. */
+const OLD = '2000-01-01 00:00:00';
+/** The rows of one action still in the audit table. */
+const rowsLeft = async (action: string): Promise<number> =>
+  (await firstRow<{ n: number }>('SELECT count(*) AS n FROM audit WHERE action = ?', action))!.n;
 
 /** The sources each case seeds, removed afterwards: the tick lists every source. */
 const seeded: number[] = [];
@@ -98,33 +105,39 @@ describe('N3 — the tick (§6.3)', () => {
     expect((await readSyncSource(id))!.last_run_seq).toBe(1);
   });
 
-  it('n3-tick-held-lease: a held lease skips the tick — one request, nothing read, nothing released', async () => {
+  it('n3-tick-held-lease: a held lease skips the pull — one registry request, nothing read, nothing released — but not the retention (L6: no lease)', async () => {
     await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
     const github = githubMock('t/held', [doc('docs/d.md', 1)]);
     const fake = fakeRegistry({ credential: cfg, github: github.fetch, held: true });
     await seed('t/held');
+    await audit(operator(), { action: 'tick-old-held' });
+    await ageAuditRows('tick-old-held', OLD);
 
     const report = await tick({ registry: fake.registry, fetchImpl: fake.fetch, retentionDays: 30 });
 
-    expect(report).toEqual({ retention: null, lease: 'held', sources: 0, pulled: 0, errors: [] });
+    expect(report).toEqual({ retention: { days: 30, deleted: 1 }, lease: 'held', sources: 0, pulled: 0, errors: [] });
     expect(paths(fake)).toEqual(['POST /_strata/c/registry/sites/self/lease']);
     expect(github.counts.token).toBe(0);
+    expect(await rowsLeft('tick-old-held')).toBe(0);
   });
 
-  it('n3-tick-no-registry: without a control plane the tick calls nowhere and does nothing', async () => {
+  it('n3-tick-no-registry: without a control plane the tick calls nowhere and pulls nothing, and still runs the retention when it is set (L6: no host call, no lease)', async () => {
+    await audit(operator(), { action: 'tick-old-none' });
+    await ageAuditRows('tick-old-none', OLD);
     let called = 0;
     const fetchImpl: typeof fetch = async () => {
       called += 1;
       return new Response('{}');
     };
     expect(await tick({ registry: null, fetchImpl, retentionDays: 30 })).toEqual({
-      retention: null,
+      retention: { days: 30, deleted: 1 },
       lease: 'no-registry',
       sources: 0,
       pulled: 0,
       errors: [],
     });
     expect(called).toBe(0);
+    expect(await rowsLeft('tick-old-none')).toBe(0);
   });
 
   it('n3-tick-one-budget: every source of a tick shares one fetch budget, as the cron always kept (§6)', async () => {

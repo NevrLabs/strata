@@ -7,10 +7,13 @@ import { describe, expect, it } from 'vitest';
 
 import { POST } from '../../src/plugin/routes/admin-upload';
 import { listAudit } from '../../src/store/audit';
+import { importPages } from '../../src/store/import';
 import { getPage } from '../../src/store/pages';
 import { applyProjects, listProjects } from '../../src/store/projects';
+import { getRevision } from '../../src/store/revisions';
 import { anonymousReader, type Reader } from '../../src/store/types';
-import { failAuditInserts } from '../archive';
+import { archivePage } from '../../src/store/write';
+import { exec, failAuditInserts } from '../archive';
 import { operator, readerAt, writer } from '../store/fixtures';
 import { rejection } from '../sync/fake-registry';
 import { fakeContext } from './context';
@@ -143,5 +146,90 @@ describe('N3 — POST /_strata/admin/upload (§6.4)', () => {
     }
     expect(await getPage(operator(), '/fails-closed/a')).toBeNull();
     expect((await listAudit(operator(), 50)).length).toBe(before);
+  });
+});
+
+describe('N3 fix 1 — the upload applies the editor\'s rules to every entry (§6, K2, K9)', () => {
+  it('n3-upload-hidden-404: a page above the writer\'s clearance is the editor\'s 404 — nothing overwritten', async () => {
+    await importPages(operator(), [{ path: '/guide/hidden', title: 'Hidden', level: 4, body_md: 'TOP SECRET' }]);
+    const before = (await getPage(operator(), '/guide/hidden'))!;
+
+    const response = await upload([file('guide/hidden.md', '---\ntitle: Hidden\nlevel: 4\n---\nOVERWRITTEN\n')], { reader: writer(1) });
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'not found' });
+    expect(await getPage(operator(), '/guide/hidden')).toMatchObject({ title: 'Hidden', level: 4, body_md: 'TOP SECRET', revision_id: before.revision_id });
+  });
+
+  it('n3-upload-no-declassify: a level-1 session cannot lower a level-4 page — refused, the page intact', async () => {
+    await importPages(operator(), [{ path: '/guide/secret', title: 'Secret', level: 4, body_md: 'TOP SECRET' }]);
+
+    const response = await upload([file('guide/secret.md', doc('Stolen', 1))], { reader: writer(1) });
+
+    expect(response.status).toBe(404);
+    expect(await getPage(operator(), '/guide/secret')).toMatchObject({ title: 'Secret', level: 4, body_md: 'TOP SECRET' });
+  });
+
+  it('n3-upload-repo-409: a git-synced page is read-only on the web, the upload included — the editor\'s 409', async () => {
+    await importPages(operator(), [{ path: '/guide/synced', title: 'Synced', level: 1, body_md: 'FROM GIT' }]);
+    // The one source value the web never writes: a synced page, staged as the sync leaves it.
+    await exec(`UPDATE pages SET source = 'repo' WHERE path = '/guide/synced'`);
+
+    const response = await upload([file('guide/synced.md', doc('Synced', 1))], { reader: writer(2) });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'this page is synced from git and read-only in Strata' });
+    expect(await getPage(operator(), '/guide/synced')).toMatchObject({ title: 'Synced', body_md: 'FROM GIT' });
+  });
+
+  it('n3-upload-archived-404: an archived page is a miss — the upload cannot republish it', async () => {
+    await importPages(operator(), [{ path: '/guide/gone', title: 'Gone', level: 1, body_md: 'OLD' }]);
+    await archivePage(operator(), '/guide/gone');
+
+    const response = await upload([file('guide/gone.md', doc('Back', 1))], { reader: writer(2) });
+
+    expect(response.status).toBe(404);
+    expect(await getPage(operator(), '/guide/gone')).toMatchObject({ title: 'Gone', status: 'archived', body_md: 'OLD' });
+  });
+
+  it('n3-upload-keeps-omitted: an existing page keeps its level and order when the frontmatter omits them', async () => {
+    await importPages(operator(), [{ path: '/guide/kept', title: 'Kept', level: 3, order: 7, body_md: 'old' }]);
+
+    const response = await upload([file('guide/kept.md', '---\ntitle: Kept\n---\nnew body\n')], { reader: writer(4) });
+
+    expect(response.status).toBe(201);
+    expect(await getPage(operator(), '/guide/kept')).toMatchObject({ title: 'Kept', level: 3, order: 7, body_md: 'new body' });
+  });
+
+  it('n3-upload-new-page-default-level: a writer without page:classify cannot pick a new page\'s level — it takes the default', async () => {
+    const response = await upload([file('guide/chosen.md', doc('Chosen', 1))], { reader: writer(2) });
+
+    expect(response.status).toBe(201);
+    // §6: min(top, the writer's clearance); the chosen 1 is not the writer's to grant.
+    expect(await getPage(operator(), '/guide/chosen')).toMatchObject({ title: 'Chosen', level: 2 });
+  });
+
+  it('n3-upload-level-change-needs-classify: a visible page\'s level does not change without page:classify', async () => {
+    await importPages(operator(), [{ path: '/guide/visible', title: 'Visible', level: 2, body_md: 'old' }]);
+
+    const response = await upload([file('guide/visible.md', doc('Visible', 1))], { reader: writer(2) });
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'a level change needs page:classify' });
+    expect(await getPage(operator(), '/guide/visible')).toMatchObject({ level: 2, body_md: 'old' });
+  });
+
+  it('n3-upload-author: an upload is the session\'s own write — its revision names the author and its page rows are source_upload', async () => {
+    const author: Reader = { ...writer(2), sub: 'dewi', name: 'Dewi Kartika' };
+    const importsBefore = (await rowsOf('operator_import')).length;
+
+    expect((await upload([file('guide/mine.md', doc('Mine', 2))], { reader: author })).status).toBe(201);
+
+    const page = (await getPage(operator(), '/guide/mine'))!;
+    expect(await getRevision(operator(), page.revision_id)).toMatchObject({ author_sub: 'dewi', author_name: 'Dewi Kartika' });
+    const rows = (await rowsOf('source_upload')).filter((row) => row.page_id === page.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ actor_sub: 'dewi', revision_id: page.revision_id, to_level: 2 });
+    expect(await rowsOf('operator_import')).toHaveLength(importsBefore);
   });
 });
