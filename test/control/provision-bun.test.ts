@@ -136,6 +136,9 @@ describe('Bun provisioning procedure (R3)', () => {
       expect(secret.ciphertext).not.toContain(OIDC_SECRET);
     }
 
+    const serialized = JSON.stringify(receipt);
+    expect(serialized).not.toContain(token);
+    expect(serialized).not.toContain(OIDC_SECRET);
     expect(receipt.steps).toEqual([
       'database',
       'files',
@@ -148,11 +151,15 @@ describe('Bun provisioning procedure (R3)', () => {
     ]);
     expect(port.discarded).toEqual([]);
 
-    const audits = await registryRows<{ status: string }>(
-      `SELECT status FROM registry_audit WHERE action = 'site_provision' AND site_id = ? AND status = 'ok' ORDER BY id`,
+    const audits = await registryRows<{ status: string; detail_json: string }>(
+      `SELECT status, detail_json FROM registry_audit WHERE action = 'site_provision' AND site_id = ? AND status = 'ok' ORDER BY id`,
       receipt.site_id,
     );
     expect(audits.length).toBe(8);
-    for (const audit of audits) expect(audit.status).toBe('ok');
+    for (const audit of audits) {
+      expect(audit.status).toBe('ok');
+      expect(audit.detail_json).not.toContain(token);
+      expect(audit.detail_json).not.toContain(OIDC_SECRET);
+    }
   });
 });

@@ -70,7 +70,6 @@ export interface ProvisionBunReceipt {
     route: string | null;
   };
   steps: string[];
-  operator_token: string;
 }
 
 export class ProvisionBunError extends Error {
@@ -229,8 +228,8 @@ export async function provisionBunSite(
     const operatorToken = randomToken(32);
     await step(
       'operator-token',
-      async () => ({ kind: 'site_operator', token: operatorToken }),
-      (value) => ({ secret_kind: value.kind, operator_token: value.token }),
+      async () => ({ kind: 'site_operator' }),
+      (value) => ({ secret_kind: value.kind }),
     );
     const sessionSecret = randomToken(32);
     const env = [
@@ -319,7 +318,6 @@ export async function provisionBunSite(
         route: route?.path ?? null,
       },
       steps,
-      operator_token: operatorToken,
     };
   } catch (error) {
     await port.discard(dataRoot, siteId).catch(() => undefined);
