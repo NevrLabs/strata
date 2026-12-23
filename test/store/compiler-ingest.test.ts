@@ -284,6 +284,13 @@ describe('compiler ingest (C1, K18, K12)', () => {
     expect(await tableCounts()).toEqual(counts);
   });
 
+  it('N4: a title is trimmed before the length check and stored trimmed', async () => {
+    await ensureProjects();
+    const title = ` ${'t'.repeat(300)} `;
+    await compileImport(operator(), batchOf([pageOf('trim/title.md', { title })], 'root'));
+    expect((await getPage(operator(), '/trim/title'))?.title).toBe('t'.repeat(300));
+  });
+
   it('M1: a web page at the compiled path keeps its revision, sync_conflict names it, other entries land', async () => {
     await ensureProjects();
     await importPages(operator(), [{ path: '/docs/guide', title: 'Web Guide', level: 1, body_md: 'WEB CONTENT' }]);

@@ -454,4 +454,15 @@ describe('the compile ingest relay (C1)', () => {
     expect((await getBuild(admin, build.id))?.state).toBe('running');
     expect(fetchStub).not.toHaveBeenCalled();
   });
+
+  it('N2: an unseal failure before the fetch fails the build instead of leaving it claimed', async () => {
+    const { siteId, buildId, token } = await fixture();
+    const fetchStub = vi.fn();
+    vi.stubGlobal('fetch', fetchStub);
+    await registryExecute(`UPDATE secrets SET ciphertext = 'not-v1' WHERE site_id = ?`, siteId);
+    const response = await ingest(buildId, token);
+    expect(response.status).toBe(502);
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect((await getBuild(admin, buildId))?.state).toBe('failed');
+  });
 });

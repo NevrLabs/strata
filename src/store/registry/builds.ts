@@ -245,6 +245,25 @@ export async function markBuildRefused(operator: Operator, id: number, reason: s
   }
 }
 
+/**
+ * C1 fix round 2 (M2, K18): a preflight refusal ends a build only while no
+ * request has claimed it (`receipt_json IS NULL`); a claim that raced the
+ * preflight wins and this throws 409. The claimant alone ends its build.
+ */
+export async function refuseUnclaimedBuild(operator: Operator, id: number, reason: string): Promise<void> {
+  const bounded = reason.length <= 500 ? reason : reason.slice(0, 500);
+  const result = await registryDb()
+    .prepare(
+      `UPDATE builds SET state = 'refused', error_category = ?, finished_at = datetime('now')
+       WHERE id = ? AND state IN ('queued', 'running') AND receipt_json IS NULL`,
+    )
+    .bind(bounded, id)
+    .run();
+  if (result.meta.changes !== 1) {
+    throw new RegistryError(409, `build ${id} was claimed or cannot move to refused`);
+  }
+}
+
 export async function setBuildLogTail(
   operator: Operator,
   id: number,

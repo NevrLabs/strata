@@ -140,7 +140,7 @@ if (process.env.STRATA_PRELOAD === '1') {
         const db = openBunDb(':memory:');
         const applied = migrate(db.raw);
         expect(applied).toEqual(allMigrations.map((migration) => migration.name));
-        expect(applied).toHaveLength(9);
+        expect(applied).toHaveLength(10);
         const prep = prepare(db);
         expect(await prep('PRAGMA foreign_keys').first()).toEqual({ foreign_keys: 1 });
         expect((await prep('PRAGMA foreign_key_check').all()).results).toEqual([]);
@@ -179,7 +179,11 @@ if (process.env.STRATA_PRELOAD === '1') {
         )
           .bind(7, '/kept', 'Kept', 7, 'docs/kept.md')
           .run();
-        expect(applyMigrations(db.raw, allMigrations)).toEqual(['0008_push_sync.sql', '0011_projects.sql']);
+        expect(applyMigrations(db.raw, allMigrations)).toEqual([
+          '0008_push_sync.sql',
+          '0011_projects.sql',
+          '0012_compiler_source.sql',
+        ]);
         runtime.DB = db;
         expect(await syncDb.readSyncSource(7)).toMatchObject({ id: 7, repo: 'acme/docs', branch: 'main' });
         expect(

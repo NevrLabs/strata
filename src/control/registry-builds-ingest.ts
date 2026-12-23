@@ -14,12 +14,15 @@
  * to; its in-process ingest needs the site binding (not in this lane), so a
  * static build is refused with the reason rather than pretended landed.
  */
+import { readCappedText } from '../body-limit';
 import {
   claimBuildForIngest,
   getBuild,
   INGEST_CLAIM_MARKER,
+  markBuildFailed,
   markBuildIngested,
   markBuildRefused,
+  refuseUnclaimedBuild,
 } from '../store/registry/builds';
 import { getProject } from '../store/registry/projects';
 import { listSecrets, withSecret } from '../store/registry/secrets';
@@ -62,15 +65,10 @@ export async function buildsIngestRoute(
   if (Number.isFinite(declared) && declared > MAX_INGEST_BYTES) {
     return jsonResponse({ error: 'compile batch over 8 MB' }, 413);
   }
-  let raw: string;
-  try {
-    raw = await request.text();
-  } catch {
-    return jsonResponse({ error: 'expected a JSON body' }, 400);
-  }
-  if (new TextEncoder().encode(raw).length > MAX_INGEST_BYTES) {
-    return jsonResponse({ error: 'compile batch over 8 MB' }, 413);
-  }
+  // M3: stream the body with a running byte count; cancel at the cap.
+  const capped = await readCappedText(request, MAX_INGEST_BYTES, 'compile batch over 8 MB');
+  if (!('text' in capped)) return jsonResponse({ error: capped.error }, capped.status);
+  const raw = capped.text;
   const batch = parseJson(raw);
   if (typeof batch !== 'object' || batch === null || Array.isArray(batch)) {
     return jsonResponse({ error: 'expected a JSON object' }, 400);
@@ -84,7 +82,8 @@ export async function buildsIngestRoute(
   }
   if (build.project_id !== null) {
     const project = await getProject(operator, build.project_id);
-    if (!project || fields.project !== project.slug) {
+    // N1: the project must belong to the build's site as well as match its slug.
+    if (!project || project.site_id !== build.site_id || fields.project !== project.slug) {
       return jsonResponse({ error: `batch project does not match build ${id}` }, 409);
     }
   }
@@ -103,15 +102,17 @@ export async function buildsIngestRoute(
       409,
     );
   }
+  // M2: preflight refusals end the build only when no request has claimed it;
+  // a claim that raced this preflight wins and the refusal is a 409.
   if (build.mode !== 'server') {
     const reason = 'static site ingest is not wired through the relay';
-    await markBuildRefused(operator, id, reason);
+    await refuseUnclaimedBuild(operator, id, reason);
     return jsonResponse({ error: reason, refused: true }, 409);
   }
   const site = await getSite(operator, build.site_id);
   if (!site || !site.domain) {
     const reason = `site ${build.site_id} has no domain for the compile relay`;
-    await markBuildRefused(operator, id, reason);
+    await refuseUnclaimedBuild(operator, id, reason);
     return jsonResponse({ error: reason, refused: true }, 409);
   }
   const base = site.domain.includes('://') ? site.domain : `https://${site.domain}`;
@@ -120,19 +121,19 @@ export async function buildsIngestRoute(
     url = new URL(`${base.replace(/\/+$/, '')}/_strata/admin/compile`);
   } catch {
     const reason = `site ${build.site_id} has a bad domain for the compile relay`;
-    await markBuildRefused(operator, id, reason);
+    await refuseUnclaimedBuild(operator, id, reason);
     return jsonResponse({ error: reason, refused: true }, 409);
   }
   // F6: the token never leaves over cleartext; refuse before unsealing it.
   if (url.protocol !== 'https:') {
     const reason = `site ${build.site_id} must use https for the compile relay`;
-    await markBuildRefused(operator, id, reason);
+    await refuseUnclaimedBuild(operator, id, reason);
     return jsonResponse({ error: reason, refused: true }, 409);
   }
   const secret = (await listSecrets(operator, build.site_id)).find((row) => row.kind === 'site_operator');
   if (!secret) {
     const reason = `site ${build.site_id} has no operator token secret`;
-    await markBuildRefused(operator, id, reason);
+    await refuseUnclaimedBuild(operator, id, reason);
     return jsonResponse({ error: reason, refused: true }, 409);
   }
   // F2: claim the build before forwarding; only the claim winner fetches.
@@ -141,8 +142,12 @@ export async function buildsIngestRoute(
     return jsonResponse({ error: `build ${id} is already claimed`, state: 'running' }, 409);
   }
   let outcome: { status: number; text: string };
+  // N2: a throw before the fetch (the unseal) is a known non-event — fail the
+  // build; a throw during/after the fetch is outcome unknown — keep running+claimed.
+  let sent = false;
   try {
     outcome = await withSecret(operator, secret.id, async (token) => {
+      sent = true;
       const response = await fetch(url.toString(), {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -153,6 +158,14 @@ export async function buildsIngestRoute(
       return { status: response.status, text: await response.text() };
     });
   } catch (error) {
+    if (!sent) {
+      console.error(
+        `compile relay build=${id} unseal failed`,
+        error instanceof Error ? error.message : 'unknown',
+      );
+      await markBuildFailed(operator, id, 'compile relay could not unseal the site token');
+      return jsonResponse({ error: 'compile relay could not unseal the site token' }, 502);
+    }
     // F3: a fetch error leaves the build running and claimed; outcome unknown.
     console.error(`compile relay build=${id} fetch failed`, error instanceof Error ? error.message : 'unknown');
     return jsonResponse({ error: 'compile relay fetch failed' }, 502);

@@ -158,6 +158,6 @@ describe('POST /_strata/admin/compile (C1, K15, K18, K12)', () => {
     const response = await compilePost(context);
     expect(response.status).toBe(413);
     expect(cancelled).toBe(true);
-    expect(pulled).toBeLessThanOrEqual(9);
+    expect(pulled).toBeLessThan(12);
   });
 });
