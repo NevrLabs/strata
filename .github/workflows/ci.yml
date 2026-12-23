@@ -257,7 +257,7 @@ jobs:
           start_clean || { echo "::error::the proof's starting state could not be prepared; the proofs below were not run"; exit 1; }
           run_with smoke-replaced.log curl-replace || { echo "::error::the smoke could not be started for the proof (its shims, or its log directory)"; exit 1; }
           finish_run rp || { echo "::error::the checkout could not be described after the run"; exit 1; }
-          successor=$(printf '# a rebuild emitted new bindings while the smoke ran\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\nNEW=from-the-build\n' | sha256sum | cut -d' ' -f1) || exit 1
+          successor=$(printf '# a rebuild emitted new bindings while the smoke ran\nSESSION_SECRET=smoke-session-secret-0123456789abcdef\nOIDC_ISSUER="http://127.0.0.1:4603"\nNEW=from-the-build\n' | sha256sum | cut -d' ' -f1) || exit 1
           after=$(sha_now)
           if [ "$rp" = 0 ] && smoke_passed "$PROOF/smoke-replaced.log" && fired curl-replace && [ "$after" = "$successor" ] && unchanged_around; then
             echo "- ✅ a rebuild's successor written mid-run is left alone, nothing else changed, nothing left behind" | tee -a "$GITHUB_STEP_SUMMARY"

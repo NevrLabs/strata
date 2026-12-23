@@ -667,12 +667,12 @@ const smoke = readFileSync('scripts/smoke.sh', 'utf8');
 if (/OIDC_ISSUER[^\n]*wrangler\.jsonc|wrangler\.jsonc[^\n]*OIDC_ISSUER/.test(smoke)) {
   fail('smoke: scripts/smoke.sh reads OIDC_ISSUER from wrangler.jsonc — the live issuer; it must name the loopback fake');
 }
-if (!/OIDC_ISSUER="http:\/\/127\.0\.0\.1:\d+"/.test(smoke)) {
+if (!/OIDC_ISSUER=\\?"http:\/\/127\.0\.0\.1:\d+\\?"/.test(smoke)) {
   fail('smoke: scripts/smoke.sh writes no loopback OIDC_ISSUER into its throwaway bindings');
 }
 const ciText = readFileSync('.github/workflows/ci.yml', 'utf8');
 const bindingsWritten = ciText.split('SESSION_SECRET=smoke-session-secret-0123456789abcdef\\n').slice(1);
-if (bindingsWritten.length === 0 || bindingsWritten.some((after) => !/^OIDC_ISSUER="http:\/\/127\.0\.0\.1:\d+\\n/.test(after))) {
+if (bindingsWritten.length === 0 || bindingsWritten.some((after) => !/^OIDC_ISSUER=\\?"http:\/\/127\.0\.0\.1:\d+\\?"\\n/.test(after))) {
   fail('smoke: a bindings file the smoke step writes names no loopback OIDC_ISSUER beside the session secret');
 }
 if (!ciText.includes('scripts/smoke-idp.mjs')) {
