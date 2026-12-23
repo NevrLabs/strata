@@ -5,6 +5,7 @@
  * on shutdown"). Driven with a fake run so no database or registry is involved.
  */
 import { describe, expect, it, mock } from 'bun:test';
+import type { TickOptions } from '../../src/sync/tick';
 
 // The timer module reaches the store through `src/sync/tick.ts`, and the store reads `env`
 // from the Workers module (substituted here, as the parity harness does); driven with a fake
@@ -79,9 +80,10 @@ describe('N3 — the Bun tick timer (§6.3)', () => {
   });
 
   it('n3-timer-stop-is-bounded: stop() returns within the shutdown window while the running tick hangs on a fetch', async () => {
-    // The timer hands its tick the signal stop() aborts; spelled through the option until its type carries it.
+    // The timer hands its tick the signal stop() aborts; spelled through the option types until the fix carries them.
+    const tickWithSignal = tick as (options: TickOptions & { signal: AbortSignal }) => Promise<unknown>;
     const run = ((signal: AbortSignal) =>
-      tick({ runtime: 'bun', registry: { url: 'https://control.test', token: 'throwaway-timer-token' }, fetchImpl: hung, signal })) as unknown as () => Promise<unknown>;
+      tickWithSignal({ runtime: 'bun', registry: { url: 'https://control.test', token: 'throwaway-timer-token' }, fetchImpl: hung, signal })) as unknown as () => Promise<unknown>;
     const errors: unknown[] = [];
     const timer = startTick({ intervalMs: 5, run, onError: (error) => errors.push(error) });
     await wait(30);
