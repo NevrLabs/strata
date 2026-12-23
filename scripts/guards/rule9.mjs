@@ -20,8 +20,12 @@ export function rule9({ smoke, ci, wrangler, idpExists }) {
   if (!new RegExp(String.raw`SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER=\\?"http://127\.0\.0\.1:\d+\\?"\\n' > "\$THROWAWAY"`).test(smokeActive)) {
     failures.push('smoke: scripts/smoke.sh writes no loopback OIDC_ISSUER beside the session secret in its throwaway write');
   }
-  const bindingsWritten = ciActive.split('SESSION_SECRET=smoke-session-secret-0123456789abcdef\\n').slice(1);
-  if (bindingsWritten.length === 0 || bindingsWritten.some((after) => !/^OIDC_ISSUER=\\?"http:\/\/127\.0\.0\.1:\d+\\?"\\n/.test(after))) {
+  // A write is a redirect: `successor=$(printf … | sha256sum)` computes a checksum
+  // and proves nothing about what the step wrote, so it is not a writer.
+  const bindingsWritten = ciActive
+    .split('\n')
+    .filter((line) => line.includes('SESSION_SECRET=smoke-session-secret-0123456789abcdef') && />\s*["'$]/.test(line));
+  if (bindingsWritten.length === 0 || bindingsWritten.some((line) => !/SESSION_SECRET=smoke-session-secret-0123456789abcdef\\nOIDC_ISSUER=\\?"http:\/\/127\.0\.0\.1:\d+\\?"\\n/.test(line))) {
     failures.push('smoke: a bindings file the smoke step writes names no loopback OIDC_ISSUER beside the session secret');
   }
   // A start is a command line, not a mention: a commented-out start is no start.
