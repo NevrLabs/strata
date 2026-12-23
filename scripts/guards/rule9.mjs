@@ -6,7 +6,7 @@
  * loopback issuer beside the session secret, and the smoke step starts the fake IdP
  * beside the preview. A smoke that can go red for a reason outside the repository is
  * not a gate on the code. */
-export function rule9({ smoke, ci, wrangler, idpExists }) {
+export function rule9({ smoke, ci, wrangler: _wrangler, idpExists }) {
   const failures = [];
   if (/OIDC_ISSUER[^\n]*wrangler\.jsonc|wrangler\.jsonc[^\n]*OIDC_ISSUER/.test(smoke)) {
     failures.push('smoke: scripts/smoke.sh reads OIDC_ISSUER from wrangler.jsonc — the live issuer; it must name the loopback fake');

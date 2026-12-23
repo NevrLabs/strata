@@ -17,7 +17,7 @@ import smoke from '../../scripts/smoke.sh?raw';
 import wrangler from '../../wrangler.jsonc?raw';
 
 const files = { smoke, ci, wrangler, idpExists: true };
-const live = /"OIDC_ISSUER":\s*"([^"]+)"/.exec(wrangler)?.[1] ?? '';
+const live = wrangler.match(/"OIDC_ISSUER":\s*"([^"]+)"/)?.[1] ?? '';
 
 /** The smoke's one bindings write, as the shell source spells it. */
 const write = String.raw`\nOIDC_ISSUER="http://127.0.0.1:4603"\n' > "$THROWAWAY"`;
