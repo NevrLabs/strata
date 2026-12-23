@@ -154,12 +154,12 @@ describe('the Markdown twin (F1)', () => {
     await seed();
     await importPages(operator(), [
       { path: '/a b (c)', title: 'Spaced', level: 1, order: 11, body_md: 'x' },
-      { path: '/forged', title: 'One\n- [Two](/docs/secret.md)', level: 1, order: 12, body_md: 'y' },
+      { path: '/forged', title: 'One\n- [Two](/docs/hidden)', level: 1, order: 12, body_md: 'y' },
     ]);
 
     const index = await (await llmsCall()).text();
     expect(index).toContain('- [Spaced](/docs/a%20b%20%28c%29.md)');
-    expect(index).toContain('- [One - \\[Two\\](/docs/secret.md)](/docs/forged.md)');
+    expect(index).toContain('- [One - \\[Two\\](/docs/hidden)](/docs/forged.md)');
     expect(index.split('\n').some((line) => line.startsWith('- [Two]'))).toBe(false);
   });
 
