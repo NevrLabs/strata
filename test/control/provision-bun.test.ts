@@ -95,6 +95,7 @@ class FsPort implements BunSitePort {
   failUnitOnce = false;
   preExisting = false;
   gate: { arrive(): Promise<void> } | null = null;
+  duringDiscard: (() => Promise<void>) | null = null;
 
   private dirOf(root: string, siteId: number): string {
     return join(resolve(root), 'sites', String(siteId));
@@ -180,6 +181,7 @@ class FsPort implements BunSitePort {
   async discard(pathOrRoot: string, siteId?: number): Promise<void> {
     const id = siteId ?? Number(basename(pathOrRoot));
     this.discarded.push(id);
+    if (this.duringDiscard) await this.duringDiscard();
     if (this.failDiscard) throw new Error('discard failed');
     const dir = siteId === undefined ? pathOrRoot : this.dirOf(pathOrRoot, siteId);
     if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
@@ -387,9 +389,9 @@ describe('Bun provisioning procedure (R3)', () => {
         failedId,
       );
       expect(attempts.length).toBe(1);
-      // H1/B1: discard runs before retire; a failed discard leaves the row for
-      // the next reconcile rather than orphaning the tree.
-      expect(attempts[0].state).toBe('provisioning');
+      // H1/B1: discard runs before retire; a failed discard leaves the row
+      // claimed `cleaning` for the next reconcile rather than orphaning the tree.
+      expect(attempts[0].state).toBe('cleaning');
       expect(attempts[0].created_dir).toBe(1);
       const failedTrace = attempts[0].trace_id;
       expect(failedTrace).toBeTruthy();
@@ -684,29 +686,100 @@ describe('Bun provisioning procedure (R3)', () => {
     }
   });
 
-  it('B1 C: a stale discard that fails leaves the row for the next call and writes an audit row', async () => {
-    const root = tempRoot('strata-b1-c-');
+  it('B1 2b (i): a registration attempted after the cleanup claim is refused and writes no sites row', async () => {
+    const root = tempRoot('strata-b1-claim-');
     try {
-      const trace = `stale-c-${Date.now()}`;
+      const trace = `claim-${Date.now()}`;
+      const { id, dir } = await seedStaleAttempt(root, trace, { createdDir: true });
+      const slug = `claim-site-${Date.now()}`;
+      let registered = false;
+      let registerError: unknown;
+      const port = new FsPort();
+      // The slow attempt tries to register while the reconcile is discarding
+      // its tree: after the cleanup claim, before the row is retired.
+      port.duringDiscard = async () => {
+        try {
+          await registerProvisionedSite(admin, {
+            id,
+            trace_id: trace,
+            slug,
+            name: 'Claim site',
+            domain: 'claim.example.test',
+            db_ref: join(dir, 'db.sqlite'),
+            files_ref: join(dir, 'files'),
+            oidc_issuer: 'https://idp.control.test',
+            oidc_client_ref: 'claim-client',
+            oidc_client_secret: OIDC_SECRET,
+            operator_token: 'claim-operator-token-0123456789abcd',
+          });
+          registered = true;
+        } catch (error) {
+          registerError = error;
+        }
+      };
+      const next = await provisionBunSite(admin, input(`b1-claim-next-${Date.now()}`), port, root);
+      expect(next.site_id).toBeGreaterThan(id);
+      expect(registered).toBe(false);
+      expect(registerError).toBeInstanceOf(RegistryError);
+      expect(await registryRows(`SELECT id FROM sites WHERE id = ?`, id)).toEqual([]);
+      expect(await registryRows(`SELECT id FROM secrets WHERE site_id = ?`, id)).toEqual([]);
+      const row = await registryRows<{ state: string }>(
+        `SELECT state FROM provision_attempts WHERE trace_id = ?`,
+        trace,
+      );
+      expect(row).toEqual([{ state: 'failed' }]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('B1 2b (ii): a failed discard leaves cleaning, refuses registration, and the next reconcile retries it', async () => {
+    const root = tempRoot('strata-b1-retry-');
+    try {
+      const trace = `retry-${Date.now()}`;
       const { id, dir } = await seedStaleAttempt(root, trace, { createdDir: true });
       const port = new FsPort();
       port.failDiscard = true;
-      const next = await provisionBunSite(admin, input(`b1-c-next-${Date.now()}`), port, root);
+      const next = await provisionBunSite(admin, input(`b1-retry-next-${Date.now()}`), port, root);
       expect(next.site_id).toBeGreaterThan(id);
       expect(existsSync(dir)).toBe(true);
       const row = await registryRows<{ state: string }>(
         `SELECT state FROM provision_attempts WHERE trace_id = ?`,
         trace,
       );
-      expect(row).toEqual([{ state: 'provisioning' }]);
-      const audits = await registryRows<{ detail_json: string }>(
-        `SELECT detail_json FROM registry_audit
-           WHERE action = 'site_provision' AND trace_id = ?
-             AND json_extract(detail_json, '$.step') = 'cleanup' AND status = 'failed'`,
+      expect(row).toEqual([{ state: 'cleaning' }]);
+      // While cleaning, the slow attempt's registration is refused.
+      let caught: unknown;
+      try {
+        await registerProvisionedSite(admin, {
+          id,
+          trace_id: trace,
+          slug: `retry-site-${Date.now()}`,
+          name: 'Retry site',
+          domain: 'retry.example.test',
+          db_ref: join(dir, 'db.sqlite'),
+          files_ref: join(dir, 'files'),
+          oidc_issuer: 'https://idp.control.test',
+          oidc_client_ref: 'retry-client',
+          oidc_client_secret: OIDC_SECRET,
+          operator_token: 'retry-operator-token-0123456789abcd',
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(RegistryError);
+      expect(await registryRows(`SELECT id FROM sites WHERE id = ?`, id)).toEqual([]);
+      // The next reconcile retries the discard and retires the row.
+      const retryPort = new FsPort();
+      const retry = await provisionBunSite(admin, input(`b1-retry-again-${Date.now()}`), retryPort, root);
+      expect(retry.site_id).toBeGreaterThan(next.site_id);
+      expect(retryPort.discarded).toContain(id);
+      expect(existsSync(dir)).toBe(false);
+      const after = await registryRows<{ state: string }>(
+        `SELECT state FROM provision_attempts WHERE trace_id = ?`,
         trace,
       );
-      expect(audits.length).toBeGreaterThanOrEqual(1);
-      expect(JSON.parse(audits[0].detail_json).outcome).toBe('failed');
+      expect(after).toEqual([{ state: 'failed' }]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
