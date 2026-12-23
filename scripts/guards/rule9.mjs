@@ -18,9 +18,10 @@ const SECRET = 'SESSION_SECRET=smoke-session-secret-0123456789abcdef';
 // `\n# OIDC_ISSUER=` writes no issuer.
 const LOOPBACK = /\\nOIDC_ISSUER=\\?"http:\/\/127\.0\.0\.1:\d+\\?"\\n/;
 // The bindings path as a redirect target: quoted, or bare (`$GITHUB_WORKSPACE/…`
-// unquoted is valid shell too) and ending where the shell token does — a path
-// that merely starts with the bindings name is another file.
-const TARGET = '("[^"]*\\.dev\\.vars(\\.next)?"|[^\\s;|&]*\\.dev\\.vars(\\.next)?(?![^\\s;|&]))';
+// unquoted is valid shell too) and ending where the shell token does — at
+// whitespace, an operator or a closing parenthesis; a path that merely starts
+// with the bindings name is another file.
+const TARGET = '("[^"]*\\.dev\\.vars(\\.next)?"|[^\\s;|&]*\\.dev\\.vars(\\.next)?(?![^\\s;|&)]))';
 // `>` and `>>`; the stdout descriptor is read in `writesBindings`.
 const REDIRECT = new RegExp(`^>{1,2}\\s*${TARGET}`);
 const TEE = new RegExp(`^\\|\\s*tee\\s+${TARGET}`);
@@ -60,7 +61,7 @@ function outsideStrings(line, visit) {
 const uncomment = (line) => {
   let end = line.length;
   outsideStrings(line, (i, c) => {
-    if (c === '#' && (i === 0 || /[\s;&|()]/.test(line[i - 1]))) {
+    if (c === '#' && (i === 0 || /[\s;&|()]/.test(line[i - 1])) && line[i - 2] !== '\\') {
       end = i;
       return true;
     }
@@ -131,8 +132,9 @@ export function rule9({ smoke, ci, wrangler, idpExists }) {
     if (writesBindings(ciLines[i])) writerSteps.add(stepOf(i));
   }
   // The steps that run the smoke are those that name scripts/smoke.sh as a word
-  // outside strings in command position of its simple command — after `echo` or
-  // `printf` it is an argument, not a run; a quoted mention is not a word at all. Each
+  // outside strings in command position of its simple command — after `echo`,
+  // `printf`, `:` or `true` it is an argument, not a run; a quoted mention is not
+  // a word at all; the YAML's `- run:` prefix is not part of the command. Each
   // such step must start the fake IdP itself and hold a real write of the
   // bindings file: a start and a writer parked together in another job serve no
   // smoke. A writer in another step still carries the issuer beside every
@@ -143,14 +145,15 @@ export function rule9({ smoke, ci, wrangler, idpExists }) {
       if (';&|()'.includes(c)) lastSeparator = j;
       if (c !== word[0] || !line.startsWith(word, j)) return false;
       if (!/[\s;&|>)]|$/.test(line[j + word.length] ?? '')) return false;
-      return !/^\s*(echo|printf)\b/.test(line.slice(lastSeparator + 1, j));
+      return !/^\s*(echo|printf|:|true)(\s|$)/.test(line.slice(lastSeparator + 1, j));
     });
   };
   const smokeSteps = new Set();
   const startSteps = new Set();
   ciLines.forEach((line, i) => {
-    if (names(line, 'bash scripts/smoke.sh')) smokeSteps.add(stepOf(i));
-    if (names(line.replace(/^\s*- run:\s*/, ''), 'node scripts/smoke-idp.mjs')) startSteps.add(stepOf(i));
+    const body = line.replace(/^\s*- run:\s*/, '');
+    if (names(body, 'bash scripts/smoke.sh')) smokeSteps.add(stepOf(i));
+    if (names(body, 'node scripts/smoke-idp.mjs')) startSteps.add(stepOf(i));
   });
   if (secretLines.size === 0 || !issuerBesideEvery || writerSteps.size === 0) {
     failures.push('smoke: a bindings file the smoke step writes names no loopback OIDC_ISSUER beside every session secret, or no active write of the bindings file remains');
