@@ -2,14 +2,16 @@
  * R3 — provisions the two rehearsal sites into `R3_DATA_ROOT/sites/<id>` through
  * the real control-plane procedure, writes the receipt (ids and paths only), and
  * seeds one signed-in session in each site's own database for the cross-site
- * cookie probes. Run as a Bun-built entry (the control build's `cloudflare:workers`
- * shim maps the store's `env` to `src/store/bun-env.ts`).
+ * cookie probes. Also checks the emitted files and modes, the local restricted
+ * mode, and that a pre-existing site directory survives a failed attempt.
+ * Run as a Bun-built entry (the control build's `cloudflare:workers` shim maps
+ * the store's `env` to `src/store/bun-env.ts`).
  */
-import { writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 
 import { closeBunEnv, initBunControlEnv } from '../../src/bun/control-env';
-import { provisionBunSite } from '../../src/control/provision-bun';
+import { provisionBunSite, ProvisionBunError } from '../../src/control/provision-bun';
 import { createSession } from '../../src/auth/sessions';
 import { closeBunDb, openBunDb } from '../../src/store/bun-db';
 import { closeOpenRegistries, openBunRegistry } from '../../src/store/registry/bun-registry';
@@ -25,6 +27,106 @@ const registry = openBunRegistry(dataRoot);
 initBunControlEnv(registry);
 const operator: Operator = { sub: 'r3-provisioner', perms: ['site:create'] };
 
+function result(label: string, ok: boolean, detail: string): void {
+  console.log(`R3_RESULT label=${label} rc=${ok ? 0 : 1} ${detail}`);
+}
+
+function modeOf(path: string): string {
+  return (lstatSync(path).mode & 0o777).toString(8);
+}
+
+const SECRET_VALUE = /^[A-Za-z0-9_-]{32,}$/;
+
+interface OidcCheck {
+  issuer: string;
+  client_id: string;
+  client_secret: string;
+  project_id?: string;
+  agent_client_ids?: string;
+  agent_audience?: string;
+}
+
+function checkEnvFile(
+  file: string,
+  siteId: number,
+  slug: string,
+  domain: string,
+  oidc: OidcCheck,
+): string[] {
+  const errors: string[] = [];
+  if (modeOf(file) !== '600') errors.push(`env-mode=${modeOf(file)}`);
+  const text = readFileSync(file, 'utf8');
+  const lines = text.split('\n');
+  if (lines[lines.length - 1] !== '') errors.push('env-trailing-newline');
+  const body = lines.slice(0, -1);
+  const expected: (string | null)[] = [
+    `STRATA_SITE_ID=${siteId}`,
+    `STRATA_SITE_SLUG=${slug}`,
+    `STRATA_EXPECTED_HOST=${domain}`,
+    `OIDC_ISSUER=${oidc.issuer}`,
+    `OIDC_CLIENT_ID=${oidc.client_id}`,
+    `OIDC_CLIENT_SECRET=${oidc.client_secret}`,
+    oidc.project_id ? `OIDC_PROJECT_ID=${oidc.project_id}` : null,
+    oidc.agent_client_ids ? `OIDC_AGENT_CLIENT_IDS=${oidc.agent_client_ids}` : null,
+    oidc.agent_audience ? `OIDC_AGENT_AUDIENCE=${oidc.agent_audience}` : null,
+  ];
+  const fixed = expected.filter((line): line is string => line !== null);
+  const expectedCount = fixed.length + 2;
+  if (body.length !== expectedCount) errors.push(`env-lines=${body.length}/${expectedCount}`);
+  for (let index = 0; index < fixed.length && index < body.length; index += 1) {
+    if (body[index] !== fixed[index]) errors.push(`env-line-${index + 1}`);
+  }
+  const secretStart = fixed.length;
+  for (const [offset, key] of ['SESSION_SECRET=', 'OPERATOR_TOKEN='].entries()) {
+    const line = body[secretStart + offset] ?? '';
+    if (!line.startsWith(key) || !SECRET_VALUE.test(line.slice(key.length))) errors.push(`env-${key}`);
+  }
+  return errors;
+}
+
+function checkSiteFiles(
+  name: string,
+  receipt: {
+    site_id: number;
+    paths: { db: string; files: string; env: string; unit: string; route: string | null };
+  },
+  slug: string,
+  domain: string,
+  oidc: OidcCheck,
+): string[] {
+  const errors = checkEnvFile(receipt.paths.env, receipt.site_id, slug, domain, oidc).map(
+    (error) => `${name}:${error}`,
+  );
+  const dir = resolve(dataRoot, 'sites', String(receipt.site_id));
+  if (modeOf(dir) !== '700') errors.push(`${name}:site-dir-mode=${modeOf(dir)}`);
+  if (modeOf(receipt.paths.files) !== '700') errors.push(`${name}:files-mode=${modeOf(receipt.paths.files)}`);
+  if (modeOf(receipt.paths.db) !== '600') errors.push(`${name}:db-mode=${modeOf(receipt.paths.db)}`);
+  if (modeOf(receipt.paths.unit) !== '600') errors.push(`${name}:unit-mode=${modeOf(receipt.paths.unit)}`);
+  const unit = readFileSync(receipt.paths.unit, 'utf8');
+  if (!unit.includes(`Environment=STRATA_DATA_DIR=${dir}\n`)) errors.push(`${name}:unit-data-dir`);
+  if (!unit.includes(`EnvironmentFile=${dir}/env\n`)) errors.push(`${name}:unit-env-file`);
+  if (!receipt.paths.route || modeOf(receipt.paths.route) !== '600') errors.push(`${name}:route-mode`);
+  else if (!readFileSync(receipt.paths.route, 'utf8').includes(domain)) errors.push(`${name}:route-domain`);
+  return errors;
+}
+
+const oidcA: OidcCheck = {
+  issuer: idpUrl,
+  client_id: 'site-a-client',
+  client_secret: 'site-a-client-secret-0123456789abcdef',
+  project_id: 'proj-a',
+  agent_client_ids: 'agent-a',
+  agent_audience: 'proj-a',
+};
+const oidcB: OidcCheck = {
+  issuer: idpUrl,
+  client_id: 'site-b-client',
+  client_secret: 'site-b-client-secret-0123456789abcdef',
+  project_id: 'proj-b',
+  agent_client_ids: 'agent-b',
+  agent_audience: 'proj-b',
+};
+
 try {
   const receiptA = await provisionBunSite(
     operator,
@@ -33,14 +135,8 @@ try {
       name: 'Rehearsal site A',
       domain: 'a.example.test',
       listen: '127.0.0.1:4611',
-      oidc: {
-        issuer: idpUrl,
-        client_id: 'site-a-client',
-        client_secret: 'site-a-client-secret-0123456789abcdef',
-        project_id: 'proj-a',
-        agent_client_ids: 'agent-a',
-        agent_audience: 'proj-a',
-      },
+      restricted_mode: 'teaser',
+      oidc: oidcA,
     },
     bunSitePort,
     dataRoot,
@@ -52,14 +148,7 @@ try {
       name: 'Rehearsal site B',
       domain: 'b.example.test',
       listen: '127.0.0.1:4612',
-      oidc: {
-        issuer: idpUrl,
-        client_id: 'site-b-client',
-        client_secret: 'site-b-client-secret-0123456789abcdef',
-        project_id: 'proj-b',
-        agent_client_ids: 'agent-b',
-        agent_audience: 'proj-b',
-      },
+      oidc: oidcB,
     },
     bunSitePort,
     dataRoot,
@@ -73,12 +162,17 @@ try {
   console.log(`r3-receipt ${JSON.stringify(receipts)}`);
 
   const now = Math.floor(Date.now() / 1000);
+  const modes: Record<string, string> = {};
   for (const [name, receipt] of [
     ['a', receiptA],
     ['b', receiptB],
   ] as const) {
     const db = openBunDb(receipt.paths.db);
     try {
+      const modeRow = await db
+        .prepare(`SELECT restricted_mode FROM site WHERE id = 1`)
+        .first<{ restricted_mode: string }>();
+      modes[name] = modeRow?.restricted_mode ?? 'missing';
       const cookie = await createSession(
         { DB: db },
         {
@@ -97,6 +191,61 @@ try {
       closeBunDb(db);
     }
   }
+
+  const fileErrors = [
+    ...checkSiteFiles('a', receiptA, 'site-a', 'a.example.test', oidcA),
+    ...checkSiteFiles('b', receiptB, 'site-b', 'b.example.test', oidcB),
+  ];
+  result('r3-files-complete', fileErrors.length === 0, `errors=${fileErrors.join(',') || 'none'}`);
+  result(
+    'r3-restricted-mode-applied',
+    modes.a === 'teaser' && modes.b === 'hidden',
+    `a=${modes.a} b=${modes.b}`,
+  );
+
+  // H1: a pre-existing site directory with a sentinel survives a failed attempt.
+  const nextRow = await registry
+    .prepare(
+      `SELECT COALESCE(MAX(id), 0) + 1 AS id
+         FROM (SELECT id FROM sites UNION ALL SELECT id FROM provision_attempts)`,
+    )
+    .first<{ id: number }>();
+  const next = Number(nextRow?.id ?? 0);
+  const sentinelDir = join(resolve(dataRoot), 'sites', String(next));
+  mkdirSync(sentinelDir, { mode: 0o700 });
+  writeFileSync(join(sentinelDir, 'sentinel.txt'), 'keep', { mode: 0o600 });
+  let cleanupThrew = false;
+  try {
+    await provisionBunSite(
+      operator,
+      {
+        slug: 'site-c',
+        name: 'Rehearsal site C',
+        domain: 'c.example.test',
+        listen: '127.0.0.1:4613',
+        oidc: {
+          issuer: idpUrl,
+          client_id: 'site-c-client',
+          client_secret: 'site-c-client-secret-0123456789abcdef',
+        },
+      },
+      bunSitePort,
+      dataRoot,
+    );
+  } catch (error) {
+    cleanupThrew = error instanceof ProvisionBunError;
+  }
+  const sentinelPath = join(sentinelDir, 'sentinel.txt');
+  const sentinel = existsSync(sentinelPath) && readFileSync(sentinelPath, 'utf8') === 'keep';
+  const attemptRow = await registry
+    .prepare(`SELECT state, created_dir FROM provision_attempts WHERE id = ?`)
+    .bind(next)
+    .first<{ state: string; created_dir: number }>();
+  result(
+    'r3-cleanup-owned-only',
+    cleanupThrew && sentinel && attemptRow?.state === 'failed' && attemptRow?.created_dir === 0,
+    `sentinel=${sentinel ? 'yes' : 'no'} attempt=${attemptRow?.state ?? 'missing'} created_dir=${attemptRow?.created_dir ?? -1}`,
+  );
 
   writeFileSync(
     join(dataRoot, 'sites.env'),

@@ -26,7 +26,7 @@ import {
 } from '../bun-db';
 import { defaultMigrations } from '../bun-env';
 
-import type { BunSitePort } from '../../control/provision-bun';
+import type { BunSitePort, CreateSiteDatabaseOptions } from '../../control/provision-bun';
 
 function sitePaths(dataRoot: string, siteId: number): { root: string; sites: string; dir: string } {
   if (!Number.isInteger(siteId) || siteId <= 0) throw new Error(`bun-site: refusing site id ${String(siteId)}`);
@@ -52,7 +52,7 @@ function ensureSiteDir(dataRoot: string, siteId: number): string {
 function writePrivateFile(path: string, content: string, label: string): void {
   const fd = openSync(path, 'wx', 0o600);
   try {
-    writeSync(fd, content);
+    writeSync(fd, content.endsWith('\n') ? content.slice(0, -1) : content);
   } finally {
     closeSync(fd);
   }
@@ -64,7 +64,7 @@ function writePrivateFile(path: string, content: string, label: string): void {
 }
 
 export const bunSitePort: BunSitePort = {
-  async createDatabase(dataRoot, siteId, migrationsDir) {
+  async createDatabase(dataRoot, siteId, options?: CreateSiteDatabaseOptions) {
     const { sites, dir } = sitePaths(dataRoot, siteId);
     ensureSitesDir(sites);
     if (existsSync(dir)) throw new Error(`bun-site: refusing existing site directory ${dir}`);
@@ -74,11 +74,11 @@ export const bunSitePort: BunSitePort = {
     ensurePrivateDatabaseFile(dbPath, 'site database file');
     const db = openBunDb(dbPath);
     try {
-      migrateBunDb(db, migrationsDir ?? defaultMigrations());
+      migrateBunDb(db, options?.migrationsDir ?? defaultMigrations());
     } finally {
       closeBunDb(db);
     }
-    return { path: dbPath };
+    return { path: dbPath, dir };
   },
 
   async createFiles(dataRoot, siteId) {

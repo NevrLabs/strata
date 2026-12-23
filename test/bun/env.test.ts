@@ -24,9 +24,10 @@ import { join } from 'node:path';
 import {
   closeBunDb,
   openBunDb,
+  runBunMigrationSql,
   type BunPreparedStatement,
 } from '../../src/store/bun-db';
-import { closeBunEnv, defaultMigrations, env, initBunEnv } from '../../src/store/bun-env';
+import { closeBunEnv, defaultMigrations, env, initBunEnv, loadBunEnvFile } from '../../src/store/bun-env';
 import { openBunRegistry } from '../../src/store/registry/bun-registry';
 import * as registryModule from '../../src/store/registry/bun-registry';
 import { loadWitness } from '../../src/bun/witness';
@@ -375,6 +376,28 @@ describe('Bun env activation boundaries (#66)', () => {
     }
   });
 
+  it('#66: runBunMigrationSql is a test-only seam (refuses outside NODE_ENV=test)', async () => {
+    const db = openBunDb(':memory:');
+    const { prepare } = db;
+    const previous = process.env.NODE_ENV;
+    try {
+      process.env.NODE_ENV = 'production';
+      expect(() => runBunMigrationSql(db, 'CREATE TABLE seam_probe (id INTEGER)')).toThrow(
+        /test-only|test seam/i,
+      );
+      process.env.NODE_ENV = 'test';
+      runBunMigrationSql(db, 'CREATE TABLE seam_probe (id INTEGER)');
+      const row = await prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'seam_probe'",
+      ).first<{ name: string }>();
+      expect(row?.name).toBe('seam_probe');
+    } finally {
+      if (previous === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previous;
+      closeBunDb(db);
+    }
+  });
+
   it('batch never hands the owner connection to a caller-supplied statement (#66)', async () => {
     const db = openBunDb(':memory:');
     const { prepare, batch } = db;
@@ -439,6 +462,56 @@ describe('Bun env activation boundaries (#66)', () => {
     } finally {
       process.chdir(previous);
       rmSync(site, { recursive: true, force: true });
+    }
+  });
+
+  it('H2: the boot contract — tree first, conflicting process setting refused, host required', () => {
+    const root = temp();
+    const other = temp();
+    try {
+      const dir = join(root, '7');
+      mkdirSync(dir, { mode: 0o700 });
+      chmodSync(dir, 0o700);
+      const writeEnv = (text: string): void => {
+        const path = join(dir, 'env');
+        writeFileSync(path, text, { mode: 0o600 });
+        chmodSync(path, 0o600);
+      };
+      const base = [
+        'STRATA_SITE_ID=7',
+        'STRATA_SITE_SLUG=site',
+        'STRATA_EXPECTED_HOST=site.example.test',
+        'OIDC_ISSUER=https://idp.example.test',
+        'OIDC_CLIENT_ID=site-client',
+        'OIDC_CLIENT_SECRET=site-client-secret-0123456789',
+        'SESSION_SECRET=session-secret-0123456789abcdef',
+        'OPERATOR_TOKEN=operator-token-0123456789abcdef',
+      ];
+      // (a) the tree is checked before the env file is read: a symlinked root
+      // is refused and nothing loads.
+      writeEnv(`${base.join('\n')}\n`);
+      const link = join(other, '7');
+      symlinkSync(dir, link);
+      const empty: Record<string, string | undefined> = {};
+      expect(() => loadBunEnvFile(link, empty)).toThrow(/symlink/);
+      expect(Object.keys(empty)).toEqual([]);
+      // (b) a process setting that disagrees with the file is refused; a matching one loads.
+      expect(() => loadBunEnvFile(dir, { OPERATOR_TOKEN: 'a-different-operator-token' })).toThrow(
+        /conflicts|disagrees/i,
+      );
+      const matching: Record<string, string | undefined> = {
+        OPERATOR_TOKEN: 'operator-token-0123456789abcdef',
+      };
+      expect(loadBunEnvFile(dir, matching)).toBe(true);
+      expect(matching.SESSION_SECRET).toBe('session-secret-0123456789abcdef');
+      // (c) a provisioned site without STRATA_EXPECTED_HOST refuses to boot.
+      writeEnv(`${base.filter((line) => !line.startsWith('STRATA_EXPECTED_HOST=')).join('\n')}\n`);
+      expect(() => loadBunEnvFile(dir, {})).toThrow(/STRATA_EXPECTED_HOST/);
+      // Absence of the env file is the documented legacy process-only start.
+      expect(loadBunEnvFile(other, {})).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true });
     }
   });
 

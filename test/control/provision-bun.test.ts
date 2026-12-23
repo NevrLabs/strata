@@ -16,6 +16,7 @@ import {
   provisionBunSite,
   ProvisionBunError,
   type BunSitePort,
+  type CreateSiteDatabaseOptions,
   type ProvisionBunInput,
 } from '../../src/control/provision-bun';
 import type { Operator } from '../../src/store/registry/types';
@@ -29,11 +30,21 @@ class FakePort implements BunSitePort {
   readonly units = new Map<number, string>();
   readonly routes = new Map<number, string>();
   readonly discarded: number[] = [];
+  readonly created: number[] = [];
+  readonly restrictedModes = new Map<number, string | undefined>();
   failDatabase = false;
 
-  async createDatabase(_root: string, siteId: number): Promise<{ path: string }> {
+  async createDatabase(
+    root: string,
+    siteId: number,
+    options?: CreateSiteDatabaseOptions,
+  ): Promise<{ path: string; dir: string }> {
     if (this.failDatabase) throw new Error('migrate failed with canary-in-message-0123456789');
-    return { path: `/fake/sites/${siteId}/db.sqlite` };
+    this.created.push(siteId);
+    this.restrictedModes.set(siteId, options?.restrictedMode);
+    const normalized = root.replace(/\/+$/, '');
+    const dir = `${normalized}/sites/${siteId}`;
+    return { path: `${dir}/db.sqlite`, dir };
   }
   async createFiles(_root: string, siteId: number): Promise<{ path: string }> {
     return { path: `/fake/sites/${siteId}/files` };
@@ -82,7 +93,11 @@ class FsPort implements BunSitePort {
     return join(resolve(root), 'sites', String(siteId));
   }
 
-  async createDatabase(root: string, siteId: number): Promise<{ path: string }> {
+  async createDatabase(
+    root: string,
+    siteId: number,
+    options?: CreateSiteDatabaseOptions,
+  ): Promise<{ path: string; dir: string }> {
     if (this.gate) await this.gate.arrive();
     const sites = join(resolve(root), 'sites');
     if (!existsSync(sites)) {
@@ -94,9 +109,10 @@ class FsPort implements BunSitePort {
     mkdirSync(dir, { mode: 0o700 });
     chmodSync(dir, 0o700);
     this.created.push(siteId);
+    this.restrictedModes.set(siteId, options?.restrictedMode);
     const dbPath = join(dir, 'db.sqlite');
     writeFileSync(dbPath, 'db-stub', { flag: 'wx', mode: 0o600 });
-    return { path: dbPath };
+    return { path: dbPath, dir };
   }
 
   async createFiles(root: string, siteId: number): Promise<{ path: string }> {
@@ -452,5 +468,48 @@ describe('Bun provisioning procedure (R3)', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('H5/H10: an invalid env value is refused before any side effect, with one failed receipt', async () => {
+    const shapes = ['line1\nline2', 'ab\\cd', 'ab"cd', ' leading', 'trailing '];
+    for (const [index, shape] of shapes.entries()) {
+      const port = new FakePort();
+      const base = input(`bad-${Date.now()}-${index}`);
+      let caught: unknown;
+      try {
+        await provisionBunSite(admin, { ...base, oidc: { ...base.oidc, client_secret: shape } }, port, '/fake/data');
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(ProvisionBunError);
+      expect((caught as ProvisionBunError).step).toBe('validate');
+      expect(port.created).toEqual([]);
+      const rows = await registryRows<{ detail_json: string; trace_id: string | null }>(
+        `SELECT detail_json, trace_id FROM registry_audit
+           WHERE action = 'site_provision' AND status = 'failed' ORDER BY id DESC LIMIT 1`,
+      );
+      expect(rows.length).toBe(1);
+      expect(JSON.parse(rows[0].detail_json).step).toBe('validate');
+      expect(rows[0].trace_id).toBeTruthy();
+    }
+  });
+
+  it('H11: the selected restricted_mode reaches the port, hidden when omitted', async () => {
+    const portTeaser = new FakePort();
+    const base = input(`teaser-${Date.now()}`);
+    const teaser = await provisionBunSite(admin, { ...base, restricted_mode: 'teaser' }, portTeaser, '/fake/data');
+    expect(portTeaser.restrictedModes.get(teaser.site_id)).toBe('teaser');
+    const portDefault = new FakePort();
+    const omitted = await provisionBunSite(admin, input(`hidden-${Date.now()}`), portDefault, '/fake/data');
+    expect(portDefault.restrictedModes.get(omitted.site_id)).toBe('hidden');
+  });
+
+  it('H9: a relative dataRoot yields a unit whose STRATA_DATA_DIR is the canonical site directory', async () => {
+    const port = new FakePort();
+    const relative = 'relative-data-root';
+    const receipt = await provisionBunSite(admin, input(`rel-${Date.now()}`), port, relative);
+    const canonicalDir = resolve(relative, 'sites', String(receipt.site_id));
+    expect(port.units.get(receipt.site_id)).toContain(`Environment=STRATA_DATA_DIR=${canonicalDir}\n`);
+    expect(receipt.paths.db).toContain(canonicalDir);
   });
 });

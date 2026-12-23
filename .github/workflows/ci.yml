@@ -1344,8 +1344,9 @@ jobs:
       # through the control procedure into one scratch root, boot both sites
       # and a second control plane, present A's cookie/agent JWT/operator token
       # to B and the control plane, refuse a swapped env and an unknown Host,
-      # and grep the receipt, logs and scratch for the site operator canary
-      # (the site env files are its designed 0600 home).
+      # and scan every completed capture for the site operator canary (the two
+      # env files are its designed 0600 homes). H4: only labels and safe
+      # summaries reach this step's log; the canary is never printed.
       - name: Bun provisioning and two-site rehearsal (R3)
         if: ${{ !cancelled() }}
         run: |
@@ -1353,6 +1354,7 @@ jobs:
           set +e
           . /tmp/nonode.env; no_node
           : > /tmp/r3-results.txt
+          : > /tmp/r3-step.log
           R3_DATA=$(mktemp -d)
           echo "r3 data root: $R3_DATA"
 
@@ -1408,7 +1410,9 @@ jobs:
             STRATA_OPERATORS="op-seed-1,op-seed-2" \
             bun /tmp/r3-build/entry.mjs > /tmp/r3-provision.log 2>&1
           provision_rc=$?
-          echo "R3_RESULT label=r3-provisioned rc=$([ "$provision_rc" = 0 ] && echo 0 || echo 1) sites=$(grep -c '^R3_SITE_' "$R3_DATA/sites.env" 2>/dev/null || echo 0)" | tee -a /tmp/r3-results.txt
+          site_ids=$(grep -c '^R3_SITE_[AB]_ID=' "$R3_DATA/sites.env" 2>/dev/null || echo 0)
+          echo "R3_RESULT label=r3-provisioned rc=$([ "$provision_rc" = 0 ] && echo 0 || echo 1) sites=$site_ids" | tee -a /tmp/r3-results.txt
+          grep -hE '^R3_RESULT label=' /tmp/r3-provision.log >> /tmp/r3-results.txt || true
 
           if [ "$provision_rc" = 0 ]; then
             R3_DATA="$R3_DATA" R3_IDP_URL="http://127.0.0.1:4605" \
@@ -1423,23 +1427,59 @@ jobs:
             probe_rc=1
           fi
           kill "$idp" 2>/dev/null || true
-          cat /tmp/r3-provision.log 2>/dev/null || true
-          cat /tmp/r3-probes.log 2>/dev/null || true
 
-          cat /tmp/r3-results.txt /tmp/r3-probes.log > /tmp/r3-all.txt
-          . "$RUNNER_TEMP/strict-labels.sh" || exit 1
-          labels="r3-provisioned r3-two-sites-cookie-anonymous r3-two-sites-agent-401 r3-two-sites-operator-404 r3-unknown-host-refused r3-swapped-env-refused r3-receipt-no-secret"
-          missing=0
-          strict_labels /tmp/r3-all.txt R3_RESULT $labels || missing=1
-          if grep -E '^R3_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/r3-all.txt; then
-            echo "::error::at least one R3 probe reported a non-zero rc; see the R3_RESULT lines above"
-            missing=1
+          run_verdict() {
+            cat /tmp/r3-results.txt /tmp/r3-probes.log > /tmp/r3-all.txt
+            . "$RUNNER_TEMP/strict-labels.sh" || return 1
+            local labels="r3-provisioned r3-two-sites-cookie-anonymous r3-two-sites-agent-401 r3-two-sites-operator-404 r3-unknown-host-refused r3-swapped-env-refused r3-receipt-no-secret r3-files-complete r3-restricted-mode-applied r3-cleanup-owned-only r3-boot-requires-host"
+            local missing=0
+            strict_labels /tmp/r3-all.txt R3_RESULT $labels || missing=1
+            # H4: only the labels (statuses and counts), never a raw capture line.
+            grep -hE '^R3_RESULT label=' /tmp/r3-all.txt
+            if grep -E '^R3_RESULT label=[a-z0-9-]+ rc=[1-9]' /tmp/r3-all.txt; then
+              echo "::error::at least one R3 probe reported a non-zero rc; see the R3_RESULT lines above"
+              missing=1
+            fi
+            if [ "$missing" = 1 ] || [ "$provision_rc" != 0 ] || [ "$probe_rc" != 0 ]; then
+              echo "::error::the R3 provisioning/rehearsal verdict failed (provision=$provision_rc probes=$probe_rc missing=$missing)"
+              return 1
+            fi
+            echo "every expected R3 label reported rc=0"
+            return 0
+          }
+
+          { run_verdict; echo "R3_VERDICT rc=$?"; } 2>&1 | tee -a /tmp/r3-step.log
+          verdict_rc=$(tail -1 /tmp/r3-step.log | sed -n 's/^R3_VERDICT rc=//p')
+          verdict_rc=${verdict_rc:-1}
+
+          # H4: the step's own output must carry no canary token — checked here
+          # on the captured step log; the summary prints files and counts only.
+          step_leak=0
+          A_ID=$(sed -n 's/^R3_SITE_A_ID=//p' "$R3_DATA/sites.env" 2>/dev/null)
+          B_ID=$(sed -n 's/^R3_SITE_B_ID=//p' "$R3_DATA/sites.env" 2>/dev/null)
+          if [ -n "$A_ID" ] && [ -n "$B_ID" ] && [ -f "$R3_DATA/sites/$A_ID/env" ] && [ -f "$R3_DATA/sites/$B_ID/env" ]; then
+            R3_TOKENS=$(mktemp)
+            chmod 600 "$R3_TOKENS"
+            { sed -n 's/^OPERATOR_TOKEN=//p' "$R3_DATA/sites/$A_ID/env" | head -1
+              sed -n 's/^OPERATOR_TOKEN=//p' "$R3_DATA/sites/$B_ID/env" | head -1; } > "$R3_TOKENS"
+            matches=$(grep -acF -f - -- /tmp/r3-step.log < "$R3_TOKENS")
+            scan_rc=$?
+            rm -f "$R3_TOKENS"
+            if [ "$scan_rc" -gt 1 ]; then
+              echo "::error::the R3 step-output scan could not read its log"
+              step_leak=1
+            elif [ "${matches:-0}" -gt 0 ]; then
+              echo "::error::the R3 step output carried a site operator token (step log: $matches matching lines)"
+              step_leak=1
+            fi
+          elif [ "$provision_rc" = 0 ]; then
+            echo "::error::the R3 step-output scan has no env files to build its canary set"
+            step_leak=1
           fi
-          if [ "$missing" = 1 ] || [ "$provision_rc" != 0 ] || [ "$probe_rc" != 0 ]; then
-            echo "::error::the R3 provisioning/rehearsal verdict failed (provision=$provision_rc probes=$probe_rc missing=$missing)"
+
+          if [ "$verdict_rc" != 0 ] || [ "$step_leak" != 0 ]; then
             exit 1
           fi
-          echo "every expected R3 label reported rc=0"
 
   # Design v0.8 §11 B3: the CLI end to end from a git checkout, the built
   # Bun server image and its read-back, on the host's Docker daemon with Bun

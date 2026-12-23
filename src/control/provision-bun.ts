@@ -20,12 +20,17 @@ import {
   type SiteTarget,
 } from '../store/registry/types';
 
+export interface CreateSiteDatabaseOptions {
+  migrationsDir?: string;
+  restrictedMode?: RestrictedMode;
+}
+
 export interface BunSitePort {
   createDatabase(
     dataRoot: string,
     siteId: number,
-    migrationsDir?: string,
-  ): Promise<{ path: string }>;
+    options?: CreateSiteDatabaseOptions,
+  ): Promise<{ path: string; dir: string }>;
   createFiles(dataRoot: string, siteId: number): Promise<{ path: string }>;
   writeEnv(dataRoot: string, siteId: number, content: string): Promise<{ path: string }>;
   writeUnit(dataRoot: string, siteId: number, content: string): Promise<{ path: string }>;
@@ -61,6 +66,7 @@ export interface ProvisionBunReceipt {
   site_id: number;
   slug: string;
   runtime: 'bun';
+  trace_id: string;
   listen: string;
   paths: {
     db: string;
@@ -214,7 +220,7 @@ export async function provisionBunSite(
   try {
     const database = await step(
       'database',
-      () => port.createDatabase(dataRoot, siteId, input.migrations_dir),
+      () => port.createDatabase(dataRoot, siteId, { migrationsDir: input.migrations_dir }),
       (value) => ({ db_ref: value.path }),
     );
     const files = await step('files', () => port.createFiles(dataRoot, siteId), (value) => ({
@@ -309,6 +315,7 @@ export async function provisionBunSite(
       site_id: site.id,
       slug: site.slug,
       runtime: 'bun',
+      trace_id: '',
       listen,
       paths: {
         db: database.path,
