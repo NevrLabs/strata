@@ -78,9 +78,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-start_site() { # name dir port log -> pid (stdout)
+start_site() { # name dir port log -> sets SITE_PID in the parent shell (no subshell, so `wait` owns it)
   STRATA_DATA_DIR="$2" HOST=127.0.0.1 PORT="$3" bun "$SITE_ENTRY" >"$4" 2>&1 &
-  echo $!
+  SITE_PID=$!
 }
 wait_http() { # url host -> status once 200
   local url=$1 host=$2 code=000 _
@@ -93,8 +93,11 @@ wait_http() { # url host -> status once 200
 }
 
 cd "${R3_WORKDIR:-$PWD}" || exit 1
-PID_A=$(start_site a "$R3_SITE_A_DIR" 4611 /tmp/r3-site-a.log)
-PID_B=$(start_site b "$R3_SITE_B_DIR" 4612 /tmp/r3-site-b.log)
+SITE_PID=""
+start_site a "$R3_SITE_A_DIR" 4611 /tmp/r3-site-a.log
+PID_A=$SITE_PID
+start_site b "$R3_SITE_B_DIR" 4612 /tmp/r3-site-b.log
+PID_B=$SITE_PID
 boot_a=$(wait_http "http://127.0.0.1:4611/docs/" a.example.test)
 boot_b=$(wait_http "http://127.0.0.1:4612/docs/" b.example.test)
 
