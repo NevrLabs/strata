@@ -13,7 +13,7 @@ import { getPage } from '../../src/store/pages';
 import { applyProjects, listProjects } from '../../src/store/projects';
 import { exec, failAuditInserts, setPause } from '../archive';
 import { operator } from '../store/fixtures';
-import { removeSyncSource, seedSyncSource } from './db';
+import { readSyncSource, removeSyncSource, seedSyncSource } from './db';
 import { fakeRegistry, paths, rejection, type FakeRegistry } from './fake-registry';
 import { doc, githubMock } from './github';
 import { cfg } from './key';
@@ -361,5 +361,26 @@ describe('N3 — the manual trigger (§6.4)', () => {
     ]);
 
     expect(outcome).toMatchObject({ pulled: 0, build: { state: 'failed', error_category: 'pull_failed' } });
+  }, 10_000);
+
+  it('n3-trigger-deadline-spares-unstarted: a source the deadline never let start keeps its turn, and the build is not active', async () => {
+    const { fake } = await rootSource('t/trigger-slow');
+    const waiting = await seedSyncSource({ repo: 't/trigger-waiting', path_prefix: 'docs/' });
+    seeded.push(waiting);
+    // The first source's last answer arrives after the deadline, so it ends with nothing left to fetch.
+    const fetchImpl: typeof fetch = async (input, init) => {
+      if (init?.signal?.aborted) throw init.signal.reason;
+      const response = await fake.fetch(input, init);
+      if ((input instanceof Request ? input.url : String(input)).includes('/git/blobs/')) {
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+      }
+      return response;
+    };
+
+    const result = await triggerProject(operator(), 'root', { registry: fake.registry, fetchImpl, deadlineMs: 1_000 });
+
+    expect((await readSyncSource(seeded[0]))!.last_run_seq).toBe(1);
+    expect((await readSyncSource(waiting))!.last_run_seq).toBe(0);
+    expect(result).toMatchObject({ pulled: 1, build: { state: 'failed', error_category: 'pull_failed' } });
   }, 10_000);
 });
