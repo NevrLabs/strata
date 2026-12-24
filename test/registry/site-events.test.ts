@@ -12,6 +12,7 @@ import { createProject } from '../../src/store/registry/projects';
 import { createSource } from '../../src/store/registry/sources';
 import { putSecret, revokeSecret } from '../../src/store/registry/secrets';
 import { createSite } from '../../src/store/registry/sites';
+import { queueBuild } from '../../src/store/registry/builds';
 import { finishBuild, queueBuildOnce, releasePullCredential } from '../../src/store/registry/site-events';
 import type { Operator } from '../../src/store/registry/types';
 import { admin, execute, failure, rows } from './helpers';
@@ -188,6 +189,29 @@ describe('N3 — the site\'s calls on the registry (§3.3, §6.1; K12, K15)', ()
     // One move, one row: the second report wrote nothing.
     expect(await rows(`SELECT state FROM builds WHERE id = ?`, build.id)).toEqual([{ state: 'active' }]);
     expect((await rows(`SELECT id FROM registry_audit`)).length).toBe(audits + 1);
+  });
+
+  it('n3-site-events-server-ingest-only: a static deploy build is neither queued nor finished by the site token — the one 404, the row unchanged', async () => {
+    const f = await fixture('n3-server-ingest');
+    const operator = siteOperator(f.siteId);
+
+    const refusedQueue = await failure(
+      queueBuildOnce(operator, { site_id: f.siteId, project_id: f.projectId, kind: 'deploy', trigger: 'manual', mode: 'static' }),
+    );
+    expect(refusedQueue).toMatchObject({ status: 404 });
+    expect(await rows(`SELECT id FROM builds WHERE site_id = ?`, f.siteId)).toHaveLength(0);
+
+    const staged = await queueBuild(admin, {
+      site_id: f.siteId,
+      project_id: f.projectId,
+      kind: 'deploy',
+      trigger: 'manual',
+      mode: 'static',
+    });
+    const refusedFinish = await failure(finishBuild(operator, f.siteId, { build_id: staged.id, state: 'active', error_category: null }));
+    expect(refusedFinish).toMatchObject({ status: 404 });
+    expect(await rows(`SELECT state FROM builds WHERE id = ?`, staged.id)).toEqual([{ state: 'queued' }]);
+    expect(await rows(`SELECT id FROM registry_audit WHERE action = 'build_run' AND site_id = ?`, f.siteId)).toHaveLength(0);
   });
 
   it('n3-audit-finish-build-fails-closed: a failed audit insert leaves the build queued — nothing moved, no row', async () => {

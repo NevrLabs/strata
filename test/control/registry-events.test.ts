@@ -15,6 +15,7 @@ import { createProject } from '../../src/store/registry/projects';
 import { createSource } from '../../src/store/registry/sources';
 import { putSecret } from '../../src/store/registry/secrets';
 import { createSite } from '../../src/store/registry/sites';
+import { queueBuild } from '../../src/store/registry/builds';
 import type { Operator, RegistryPerm } from '../../src/store/registry/types';
 
 import { controlEnv, countRows, registryRows } from './env';
@@ -218,5 +219,37 @@ describe('N3 — the site\'s routes on the registry API (K7, K12, K15)', () => {
     // Nothing is queued any more: the project's next trigger queues again (B2).
     expect((await post(EVENTS, event, mine.token)).status).toBe(201);
     expect(await registryRows(`SELECT id FROM registry_audit WHERE site_id = ? AND action = 'build_run'`, mine.siteId)).toHaveLength(1);
+  });
+
+  it('n3-events-route-server-ingest-only: the site token cannot queue or finish a static deploy build — the one 404, nothing written', async () => {
+    const mine = await fixture(`n3-server-ingest-${(counter += 1)}`);
+    const attempts = [
+      { type: 'build_queued', project_id: mine.projectId, kind: 'deploy', trigger: 'manual', mode: 'static' },
+      { type: 'build_queued', project_id: mine.projectId, kind: 'deploy', trigger: 'manual', mode: 'server' },
+      { type: 'build_queued', project_id: mine.projectId, kind: 'ingest', trigger: 'manual', mode: 'static' },
+    ];
+    for (const event of attempts) {
+      const refused = await post(EVENTS, event, mine.token);
+      expect(refused.status).toBe(404);
+      expect(await refused.json()).toEqual({ error: 'not found' });
+    }
+    expect(await registryRows(`SELECT id FROM builds WHERE site_id = ?`, mine.siteId)).toHaveLength(0);
+
+    const staged = await queueBuild(admin, {
+      site_id: mine.siteId,
+      project_id: mine.projectId,
+      kind: 'deploy',
+      trigger: 'manual',
+      mode: 'static',
+    });
+    const refused = await post(
+      EVENTS,
+      { type: 'build_finished', build_id: staged.id, state: 'active', error_category: null },
+      mine.token,
+    );
+    expect(refused.status).toBe(404);
+    expect(await refused.json()).toEqual({ error: 'not found' });
+    expect(await registryRows(`SELECT state FROM builds WHERE id = ?`, staged.id)).toEqual([{ state: 'queued' }]);
+    expect(await registryRows(`SELECT id FROM registry_audit WHERE action = 'build_run' AND site_id = ?`, mine.siteId)).toHaveLength(0);
   });
 });

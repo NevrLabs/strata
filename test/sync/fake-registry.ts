@@ -25,7 +25,7 @@ export interface FakeRegistry {
   fetch: typeof fetch;
   calls: FakeCall[];
   /** `builds` carries one row per event the fake accepted, with its state: a `queued` row is in flight. */
-  state: { held: boolean; holder: string | null; epoch: number; released: number; buildId: number; builds: FakeBuild[] };
+  state: { held: boolean; holder: string | null; epoch: number; released: number; buildId: number; builds: FakeBuild[]; finishFailures: number };
 }
 
 export interface FakeBuild {
@@ -34,10 +34,11 @@ export interface FakeBuild {
   kind: string;
   trigger: string;
   created_at: string;
+  error_category?: string | null;
 }
 
 export function fakeRegistry(
-  options: { credential?: GitHubConfig; held?: boolean; alreadyQueued?: boolean; github?: typeof fetch } = {},
+  options: { credential?: GitHubConfig; held?: boolean; alreadyQueued?: boolean; github?: typeof fetch; finishFailures?: number } = {},
 ): FakeRegistry {
   const state = {
     held: false,
@@ -46,6 +47,7 @@ export function fakeRegistry(
     released: 0,
     buildId: 0,
     builds: [] as FakeBuild[],
+    finishFailures: options.finishFailures ?? 0,
   };
   // The registry's rule from the start: one queued ingest of the project is already in flight.
   if (options.alreadyQueued) state.builds.push({ id: 1, state: 'queued', kind: 'ingest', trigger: 'manual', created_at: '2026-12-23 00:00:00' });
@@ -103,10 +105,15 @@ export function fakeRegistry(
       // §6.4 (fix 1): the completion event ends one queued build; an ended or unknown one is refused.
       const event = (body ?? {}) as { type?: unknown; build_id?: unknown; state?: unknown; error_category?: unknown };
       if (event.type === 'build_finished') {
+        if (state.finishFailures > 0) {
+          state.finishFailures -= 1;
+          return json({ error: 'unavailable' }, 503);
+        }
         const build = state.builds.find((candidate) => candidate.id === event.build_id);
         if (!build) return json({ error: 'not found' }, 404);
         if (build.state !== 'queued') return json({ error: 'the build already ended' }, 409);
         build.state = String(event.state);
+        build.error_category = (event.error_category as string | null | undefined) ?? null;
         // The registry route answers with the row itself.
         return json(build);
       }

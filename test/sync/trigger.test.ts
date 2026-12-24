@@ -11,7 +11,7 @@ import { triggerProject } from '../../src/sync/tick';
 import { listAudit } from '../../src/store/audit';
 import { getPage } from '../../src/store/pages';
 import { applyProjects, listProjects } from '../../src/store/projects';
-import { failAuditInserts } from '../archive';
+import { exec, failAuditInserts } from '../archive';
 import { operator } from '../store/fixtures';
 import { removeSyncSource, seedSyncSource } from './db';
 import { fakeRegistry, paths, rejection } from './fake-registry';
@@ -173,5 +173,57 @@ describe('N3 — the manual trigger (§6.4)', () => {
     expect(retry).toMatchObject({ created: true, pulled: 1, errors: [] });
     expect(retry.build.id).toBe(2);
     expect((await getPage(operator(), '/t'))?.title).toBe('Retried');
+  });
+
+  it('n3-trigger-mark-fails: a markSourceRun failure after queueing ends the build failed — the next trigger succeeds', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const github = githubMock('t/trigger-mark', [doc('docs/t.md', 1, 'Marked')]);
+    const fake = fakeRegistry({ credential: cfg, github: github.fetch });
+    seeded.push(await seedSyncSource({ repo: 't/trigger-mark', path_prefix: 'docs/' }));
+    await exec(
+      `CREATE TRIGGER test_fail_mark BEFORE UPDATE ON sync_sources WHEN NEW.last_run_seq IS NOT OLD.last_run_seq BEGIN SELECT RAISE(ABORT, 'test mark failure'); END`,
+    );
+    try {
+      await rejection(triggerProject(operator(), 'root', { registry: fake.registry, fetchImpl: fake.fetch }));
+    } finally {
+      await exec('DROP TRIGGER IF EXISTS test_fail_mark');
+    }
+
+    expect(fake.state.builds[0]).toMatchObject({ id: 1, state: 'failed', error_category: 'trigger_failed' });
+
+    const retry = await triggerProject(operator(), 'root', { registry: fake.registry, fetchImpl: fake.fetch });
+    expect(retry).toMatchObject({ created: true, pulled: 1, errors: [], build: { id: 2, state: 'active' } });
+  });
+
+  it('n3-trigger-completion-503: a completion event that answers 503 still ends the build failed — the next trigger succeeds', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const github = githubMock('t/trigger-503', [doc('docs/t.md', 1, 'Completion')]);
+    const fake = fakeRegistry({ credential: cfg, github: github.fetch, finishFailures: 1 });
+    seeded.push(await seedSyncSource({ repo: 't/trigger-503', path_prefix: 'docs/' }));
+
+    await rejection(triggerProject(operator(), 'root', { registry: fake.registry, fetchImpl: fake.fetch }));
+
+    expect(fake.state.builds[0]).toMatchObject({ id: 1, state: 'failed', error_category: 'completion_failed' });
+
+    const retry = await triggerProject(operator(), 'root', { registry: fake.registry, fetchImpl: fake.fetch });
+    expect(retry).toMatchObject({ created: true, pulled: 1, errors: [], build: { id: 2, state: 'active' } });
+  });
+
+  it('n3-trigger-ingest-audit-refused: an audit refusal inside the ingest is reported as audit_refused, not pull_failed', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const github = githubMock('t/trigger-audit', [doc('docs/t.md', 1, 'Audited')]);
+    const fake = fakeRegistry({ credential: cfg, github: github.fetch });
+    seeded.push(await seedSyncSource({ repo: 't/trigger-audit', path_prefix: 'docs/' }));
+    await exec(
+      `CREATE TRIGGER test_fail_ingest_audit BEFORE INSERT ON audit WHEN NEW.action NOT IN ('project_trigger', 'build_queued') BEGIN SELECT RAISE(ABORT, 'ingest audit failure'); END`,
+    );
+    try {
+      const result = await triggerProject(operator(), 'root', { registry: fake.registry, fetchImpl: fake.fetch });
+      expect(result.build).toMatchObject({ state: 'failed', error_category: 'audit_refused' });
+      expect(fake.calls.at(-1)?.body).toEqual({ type: 'build_finished', build_id: 1, state: 'failed', error_category: 'audit_refused' });
+      expect(await getPage(operator(), '/t')).toBeNull();
+    } finally {
+      await exec('DROP TRIGGER IF EXISTS test_fail_ingest_audit');
+    }
   });
 });

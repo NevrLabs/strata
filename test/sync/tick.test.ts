@@ -165,6 +165,25 @@ describe('N3 — the tick (§6.3)', () => {
     expect(outcome).toMatchObject({ lease: 'taken', sources: 1, pulled: 0, errors: [expect.stringMatching(/deadline/)] });
   }, 10_000);
 
+  it('n3-tick-aborted-releases-lease: a stopped tick still releases its lease', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const fake = fakeRegistry({ credential: cfg });
+    const controller = new AbortController();
+    const fetchImpl: typeof fetch = (input, init) => {
+      if (init?.signal?.aborted) return Promise.reject(init.signal.reason);
+      if (new URL(input instanceof Request ? input.url : String(input)).origin === REGISTRY_ORIGIN) return fake.fetch(input, init);
+      controller.abort();
+      return Promise.reject(controller.signal.reason);
+    };
+    await seed('t/stopped');
+
+    const report = await tick({ registry: fake.registry, fetchImpl, signal: controller.signal });
+
+    expect(report).toMatchObject({ lease: 'taken', pulled: 0 });
+    expect(report.errors).toEqual([expect.stringMatching(/stopped/)]);
+    expect(fake.state.released).toBe(1);
+  });
+
   it('n3-tick-one-budget: every source of a tick shares one fetch budget, as the cron always kept (§6)', async () => {
     await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
     const github = githubMock('t/budget', [...treeOf('docs', 'big', 120), ...treeOf('docs', 'small', 3)]);

@@ -12,8 +12,8 @@ import { getPage } from '../../src/store/pages';
 import { applyProjects, listProjects } from '../../src/store/projects';
 import { getRevision } from '../../src/store/revisions';
 import { anonymousReader, type Reader } from '../../src/store/types';
-import { archivePage } from '../../src/store/write';
-import { exec, failAuditInserts, firstRow } from '../archive';
+import { archivePage, editorTarget, saveRevision } from '../../src/store/write';
+import { beforeNextBatch, exec, failAuditInserts, firstRow } from '../archive';
 import { operator, readerAt, writer } from '../store/fixtures';
 import { rejection } from '../sync/fake-registry';
 import { fakeContext } from './context';
@@ -27,7 +27,7 @@ const doc = (title: string, level?: number): string =>
 
 const upload = async (
   files: File[],
-  options: { project?: string; reader?: Reader; headers?: Record<string, string> } = {},
+  options: { project?: string; reader?: Reader; headers?: Record<string, string>; recheck?: () => Promise<Reader> } = {},
 ): Promise<Response> => {
   const form = new FormData();
   if (options.project !== undefined) form.append('project', options.project);
@@ -39,6 +39,7 @@ const upload = async (
     form,
     headers: options.headers ?? ORIGIN,
   });
+  if (options.recheck) context.locals.refreshNow = options.recheck;
   return POST(context);
 };
 
@@ -244,5 +245,67 @@ describe('N3 fix 1 — the upload applies the editor\'s rules to every entry (§
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ actor_sub: 'dewi', revision_id: page.revision_id, to_level: 2 });
     expect(await rowsOf('operator_import')).toHaveLength(importsBefore);
+  });
+
+  it('n3-upload-keeps-description: a re-upload without a description keeps the stored one', async () => {
+    await saveRevision(writer(2), {
+      path: '/guide/described',
+      title: 'Described',
+      level: 1,
+      order: 0,
+      description: 'my description',
+      body_md: 'old',
+      base_revision_id: null,
+    });
+
+    const response = await upload([file('guide/described.md', '---\ntitle: Described\n---\nnew body\n')], { reader: writer(2) });
+
+    expect(response.status).toBe(201);
+    expect((await editorTarget(writer(2), '/guide/described'))?.description).toBe('my description');
+  });
+
+  it('n3-upload-race-409: a raise to L4 between the admission read and the write answers 409 and leaves L4 intact', async () => {
+    await importPages(operator(), [{ path: '/guide/race', title: 'Race', level: 1, body_md: 'original' }]);
+    const restore = beforeNextBatch(async () => {
+      await importPages(operator(), [{ path: '/guide/race', title: 'Raised', level: 4, body_md: 'TOP SECRET' }]);
+    });
+    let response: Response;
+    try {
+      response = await upload([file('guide/race.md', doc('Race', 1))], { reader: writer(2) });
+    } finally {
+      restore();
+    }
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'someone else wrote /guide/race first' });
+    expect(await getPage(operator(), '/guide/race')).toMatchObject({ title: 'Raised', level: 4, body_md: 'TOP SECRET' });
+  });
+
+  it('n3-upload-recheck-before-drop: the IdP recheck is invoked before a level is lowered, and its refusal leaves the level intact', async () => {
+    await importPages(operator(), [{ path: '/guide/lowered', title: 'Lowered', level: 3, body_md: 'secret' }]);
+    const classifier: Reader = { kind: 'user', sub: 'classifier', clearance: 4, perms: ['page:write', 'page:classify'] };
+    let calls = 0;
+
+    const refused = await upload([file('guide/lowered.md', doc('Lowered', 2))], {
+      reader: classifier,
+      recheck: async () => {
+        calls += 1;
+        return { ...classifier, perms: ['page:write'] };
+      },
+    });
+    expect(refused.status).toBe(403);
+    expect(calls).toBe(1);
+    expect(await getPage(operator(), '/guide/lowered')).toMatchObject({ level: 3, body_md: 'secret' });
+
+    const allowed = await upload([file('guide/lowered.md', doc('Lowered', 2))], {
+      reader: classifier,
+      recheck: async () => {
+        calls += 1;
+        return classifier;
+      },
+    });
+    expect(allowed.status).toBe(201);
+    expect(calls).toBe(2);
+    expect(await getPage(operator(), '/guide/lowered')).toMatchObject({ level: 2 });
   });
 });

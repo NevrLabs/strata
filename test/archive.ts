@@ -111,6 +111,25 @@ export function failNextBatchAfter(land: () => Promise<unknown>, message: string
 }
 
 /**
+ * For a store that checks, then batches: the next batch first runs `land` — the
+ * write that races the check — and then runs the batch itself, so the race is
+ * resolved by the store's own guard rather than by a thrown fixture error.
+ */
+export function beforeNextBatch(land: () => Promise<unknown>): () => void {
+  const db = env.DB as { batch: (...args: unknown[]) => Promise<unknown> };
+  const original = db.batch.bind(db);
+  const restore = (): void => {
+    db.batch = original;
+  };
+  db.batch = async (...args: unknown[]) => {
+    restore();
+    await land();
+    return original(...args);
+  };
+  return restore;
+}
+
+/**
  * K12: make every audit INSERT abort, so a test can prove a read is refused
  * when its audit row cannot be written (`auditTopRead` awaits inline).
  */
