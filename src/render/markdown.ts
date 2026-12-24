@@ -352,7 +352,7 @@ const rewrittenHref = (raw: string, context: RunContext): string | null =>
  * its own, so nothing deeper needs a look.
  */
 const holdsLink = (tokens: Token[]): boolean =>
-  tokens.some((token) => token.type === 'link_open' || token.type === 'image');
+  tokens.some((token) => token.type === 'link_open' || holdsLink(token.children ?? []));
 
 /**
  * The twin's parser has no `text_join`, and the renderer's alt text skips
