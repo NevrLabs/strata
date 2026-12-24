@@ -214,8 +214,50 @@ export function renderMarkdown(
 }
 
 /** A text run back in Markdown must not be re-read as markup. */
-const MD_SPECIAL = /[\\`*_~[\]]/g;
+const MD_SPECIAL = /[\\`*_~[\]|]/g;
 const escapeMd = (text: string): string => text.replace(MD_SPECIAL, '\\$&');
+
+/**
+ * r5041293692: a rebuilt run that opens a block must not become block syntax —
+ * `[1. Item](hidden)` becomes `1\. Item`, not a list, `[# H](hidden)` `\# H`.
+ */
+function escapeBlockStart(text: string): string {
+  const lead = /^(\s*)([\s\S]*)$/.exec(text);
+  if (!lead) return text;
+  const space = lead[1]!;
+  const rest = lead[2]!;
+  const marker = /^(#{1,6}|[-*+]|\d{1,9}[.)]|>|`{3,}|~{3,}|={3,}|-{3,}|_{3,}|\|)(?=\s|$)/.exec(rest);
+  if (!marker) return text;
+  const head = marker[1]!;
+  const at = /^\d/.test(head) ? head.length - 1 : 0;
+  return space + rest.slice(0, at) + '\\' + rest.slice(at);
+}
+
+/** r5041293704: a destination with a space or a bracket is `<…>` or it ends the link early. */
+const destination = (url: string): string =>
+  /[\s()<>]/.test(url) ? `<${url.replace(/</g, '%3C').replace(/>/g, '%3E')}>` : url;
+
+/**
+ * r5041293698: a code span whose content starts or ends with a backtick needs a
+ * fence longer than any run inside it and a space on each side.
+ */
+function codeSpan(content: string, markup: string): string {
+  const longest = Math.max(0, ...(content.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = '`'.repeat(Math.max(longest + 1, markup.length));
+  const pad =
+    content.startsWith('`') ||
+    content.endsWith('`') ||
+    (content.startsWith(' ') && content.endsWith(' ') && content.trim() !== '')
+      ? ' '
+      : '';
+  return `${fence}${pad}${content}${pad}${fence}`;
+}
+
+interface RunContext {
+  currentPath: string;
+  visible: ReadonlySet<string>;
+  fromIndex: boolean;
+}
 
 /**
  * One inline token's children as Markdown, after `renderMarkdown`'s decision:
@@ -223,7 +265,7 @@ const escapeMd = (text: string): string => text.replace(MD_SPECIAL, '\\$&');
  * inline runs that carried a hidden link are rebuilt; every other byte of the
  * stored source stays as it is.
  */
-function inlineMarkdown(children: Token[]): string {
+function inlineMarkdown(children: Token[], context: RunContext): string {
   let out = '';
   const hrefs: string[] = [];
   for (const token of children) {
@@ -240,7 +282,7 @@ function inlineMarkdown(children: Token[]): string {
         out += token.markup;
         break;
       case 'code_inline':
-        out += `${token.markup}${token.content}${token.markup}`;
+        out += codeSpan(token.content, token.markup);
         break;
       case 'softbreak':
         out += '\n';
@@ -256,38 +298,167 @@ function inlineMarkdown(children: Token[]): string {
       case 's_close':
         out += token.markup;
         break;
-      case 'link_open':
-        hrefs.push(String(token.attrGet('href') ?? ''));
+      case 'link_open': {
+        const raw = String(token.attrGet('href') ?? '');
+        // r5041293710: on an index page a relative link resolves against the
+        // folder, so the twin emits the target it checked, not the spelling.
+        const checked = context.fromIndex ? resolvePageLinkOnce(raw, context.currentPath, true) : null;
+        hrefs.push(checked ? checked.href : raw);
         out += '[';
         break;
+      }
       case 'link_close':
-        out += `](${hrefs.pop() ?? ''})`;
+        out += `](${destination(hrefs.pop() ?? '')})`;
         break;
       case 'image':
-        out += `![${escapeMd(token.content)}](${String(token.attrGet('src') ?? '')})`;
+        out += `![${escapeMd(token.content)}](${destination(String(token.attrGet('src') ?? ''))})`;
         break;
       default:
         out += escapeMd(token.content);
     }
   }
-  return out;
+  return escapeBlockStart(out);
+}
+
+/**
+ * Locate a block's inline run in its source span when the exact text is not
+ * there: markdown-it strips decorations before the inline parser sees the run —
+ * CRLF, a blockquote's `>` markers, a list marker and its continuation indent,
+ * a table row's leading pipe — and decodes backslash escapes (`\|` in a cell).
+ * Returns the source range, or `null` when the mapping is not cheap.
+ */
+function locateRun(body: string, from: number, to: number, content: string): { start: number; end: number } | null {
+  const span = body.slice(from, to);
+  const attempt = (start: number): { start: number; end: number } | null => {
+    let s = start;
+    let c = 0;
+    let contentStart = -1;
+    let lineStart = true;
+    let first = start === 0;
+    while (c < content.length) {
+      if (s >= span.length) return null;
+      if (lineStart) {
+        const quote = /^(?: {0,3}> ?)+/.exec(span.slice(s));
+        if (quote) {
+          s += quote[0].length;
+          continue;
+        }
+        if (first) {
+          const marker = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/.exec(span.slice(s));
+          if (marker) {
+            s += marker[0].length;
+            first = false;
+            continue;
+          }
+        }
+        if ((span[s] === ' ' || span[s] === '\t') && span[s] !== content[c]) {
+          s += 1;
+          continue;
+        }
+        if (span[s] === '|' && content[c] !== '|') {
+          s += 1;
+          continue;
+        }
+        lineStart = false;
+        first = false;
+      }
+      const want = content[c]!;
+      if (span[s] === '\r' && span[s + 1] === '\n' && want !== '\r') {
+        s += 1;
+        continue;
+      }
+      if (span[s] === '\\' && s + 1 < span.length && span[s + 1] === want && want !== '\\') {
+        if (c === 0) contentStart = s;
+        s += 2;
+        c += 1;
+        continue;
+      }
+      if (span[s] !== want) return null;
+      if (c === 0) contentStart = s;
+      s += 1;
+      c += 1;
+      if (want === '\n') {
+        lineStart = true;
+        first = false;
+      }
+    }
+    return { start: from + contentStart, end: from + s };
+  };
+  for (let start = 0; start < span.length; start += 1) {
+    if (start === 0 || span[start - 1] === '\n') {
+      const found = attempt(start);
+      if (found) return found;
+    }
+  }
+  return null;
 }
 
 /**
  * K3/F1: the Markdown twin's body — the page's stored Markdown with the same
  * link decision as `renderMarkdown`: a link to a page this reader may not see
  * (or that does not exist) becomes its text, so the twin never links a hidden
- * page. Visible links, code, tables and the rest of the source are untouched.
+ * page. Visible links, code, tables and the rest of the source are untouched —
+ * except a block that hides a link: its inline run is rebuilt, and where the
+ * run cannot be mapped back to its source span (R2-1) the block's markup is
+ * re-spelled over the block's own lines rather than returning its raw source.
+ * A reference definition whose target is hidden is dropped with its lines.
  */
 export function markdownForReader(
   body: string,
   options: { currentPath: string; visible: ReadonlySet<string>; fromIndex?: boolean },
 ): string {
-  const tokens = mdTwin.parse(body, {});
+  const env: { references?: Record<string, { href?: string }> } = {};
+  const tokens = mdTwin.parse(body, env);
+  const context: RunContext = {
+    currentPath: options.currentPath,
+    visible: options.visible,
+    fromIndex: options.fromIndex ?? false,
+  };
   // Line starts, so each inline run is located inside its own block's lines:
   // identical text inside a code fence is never touched.
   const lineStarts = [0];
   for (let index = 0; index < body.length; index += 1) if (body[index] === '\n') lineStarts.push(index + 1);
+
+  // Reference definitions have no token of their own (markdown-it records them
+  // in `env.references` only): a definition whose target is hidden is found by
+  // its label and dropped with its continuation lines.
+  const drops: Array<[number, number]> = [];
+  const hiddenLabels = new Set<string>();
+  for (const [label, reference] of Object.entries(env.references ?? {})) {
+    const link = resolvePageLinkOnce(String(reference.href ?? ''), options.currentPath, options.fromIndex);
+    if (link && !options.visible.has(link.path)) hiddenLabels.add(label);
+  }
+  if (hiddenLabels.size > 0) {
+    const lines = body.split('\n');
+    let offset = 0;
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index]!;
+      const start = offset;
+      offset += line.length + 1;
+      const match = /^[ \t]{0,3}(?:>[ \t]?)*\[([^\]]+)\]:/.exec(line);
+      if (!match) continue;
+      if (!hiddenLabels.has(match[1]!.trim().replace(/\s+/g, ' ').toUpperCase())) continue;
+      let end = offset;
+      while (index + 1 < lines.length && /^[ \t]+[^ \t]/.test(lines[index + 1]!)) {
+        index += 1;
+        end += lines[index]!.length + 1;
+      }
+      drops.push([start, Math.min(end, body.length)]);
+    }
+  }
+  const emit = (from: number, to: number): string => {
+    if (to <= from) return '';
+    let out = '';
+    let at = from;
+    for (const [start, end] of drops) {
+      if (end <= at) continue;
+      if (start >= to) break;
+      if (start > at) out += body.slice(at, Math.min(start, to));
+      at = Math.max(at, Math.min(end, to));
+    }
+    return at < to ? out + body.slice(at, to) : out;
+  };
+
   let out = '';
   let cursor = 0;
   for (const token of tokens) {
@@ -309,17 +480,32 @@ export function markdownForReader(
       }
       hidden = true;
     }
+    if (!hidden) continue;
+    const from = Math.max(cursor, token.map ? (lineStarts[token.map[0]] ?? cursor) : cursor);
+    const to = token.map ? (lineStarts[token.map[1]] ?? body.length) : body.length;
+    const rebuilt = inlineMarkdown(children, context);
     // The inline token's content is the block's own inline source, in document
     // order; splice over its occurrence so the rest of the source is verbatim.
-    const from = token.map ? (lineStarts[token.map[0]] ?? cursor) : cursor;
-    const to = token.map ? (lineStarts[token.map[1]] ?? body.length) : body.length;
-    const at = body.indexOf(token.content, Math.max(from, cursor));
-    if (at === -1 || at + token.content.length > to) continue;
-    if (hidden) out += body.slice(cursor, at) + inlineMarkdown(children);
-    else out += body.slice(cursor, at + token.content.length);
-    cursor = at + token.content.length;
+    const at = body.indexOf(token.content, from);
+    if (at !== -1 && at + token.content.length <= to) {
+      out += emit(cursor, at) + rebuilt;
+      cursor = at + token.content.length;
+      continue;
+    }
+    const located = locateRun(body, from, to, token.content);
+    if (located) {
+      out += emit(cursor, located.start) + rebuilt;
+      cursor = located.end;
+      continue;
+    }
+    // Fail-closed (R2-1): never hand back a block's raw source when it holds a
+    // hidden link. The run is re-spelled over the block's own lines, so the
+    // block's markup can be lost — the tradeoff the twin already accepts for a
+    // run that hides a link.
+    out += emit(cursor, from) + rebuilt;
+    cursor = Math.max(cursor, to);
   }
-  return out + body.slice(cursor);
+  return out + emit(cursor, body.length);
 }
 
 const ENTITIES: Record<string, string> = {

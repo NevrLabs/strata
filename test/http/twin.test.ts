@@ -203,7 +203,7 @@ describe('the Markdown twin (F1)', () => {
         title: 'Block syntax',
         level: 1,
         order: 30,
-        body_md: '[1. Item](/docs/internal) and [# Heading](/docs/internal)\n',
+        body_md: '[1. Item](/docs/internal) and [ok](/docs/public)\n\n[# Heading](/docs/internal)\n',
       },
     ]);
 

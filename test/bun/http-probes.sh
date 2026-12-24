@@ -381,7 +381,7 @@ if [ "$twin_code" = 200 ] && [ "$twin_ct" = "text/markdown; charset=utf-8" ] && 
   [ -n "$html_csp" ] && [ "$html_csp" = "$missing_csp" ]; then
   result f1-twin-headers 0 "twin_status=$twin_code twin_content_type='$twin_ct' twin_cache_control='$twin_cc' llms_status=$llms_code llms_cache_control='$llms_cc' html_link_alternate=true bare_link_alternate=true csp_unchanged=true"
 else
-  result f1-twin-headers 1 "twin_status=$twin_code twin_content_type='${twin_ct:-none}' twin_cache_control='${twin_cc:-none}' llms_status=$llms_code llms_cache_control='${llms_cc:-none}' html_link='${html_link:-none}' bare_link='${bare_link:-none}' csp_unchanged=$([ "$html_csp" = "$missing_csp" ] && echo true || echo false)"
+  result f1-twin-headers 1 "twin_status=$twin_code twin_content_type='${twin_ct:-none}' twin_cache_control='${twin_cc:-none}' llms_status=$llms_code llms_cache_control='${llms_cc:-none}' html_link='${html_link:-none}' bare_link='$(printf '%s' "${bare_link:-none}" | tr ' ' '_')' csp_unchanged=$([ "$html_csp" = "$missing_csp" ] && echo true || echo false)"
   head -20 /tmp/b2-twin.hdr
 fi
 
