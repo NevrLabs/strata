@@ -136,13 +136,20 @@ export interface Admission {
 export async function admitRevision(
   reader: Reader,
   path: string,
-  input: { level: number | null },
+  /** `base`: the head the caller edited, when it names one; the upload names none. */
+  input: { level: number | null; base?: number | null },
   options: SaveOptions = {},
 ): Promise<Admission> {
   const row = await readTarget(path);
   const target = visible(reader, row);
   if (!target && row) throw new WriteError(404, 'not found');
   if (target?.source === 'repo') throw new WriteError(409, 'this page is synced from git and read-only in Strata');
+  // F2/K9: a stale caller is answered with the conflict, before its level is judged against a
+  // head it never saw.
+  if (input.base !== undefined && input.base !== (target?.head_revision_id ?? null)) {
+    if (!target) throw new WriteError(404, 'not found');
+    throw conflict(target);
+  }
 
   const fallback = Math.min(TOP_LEVEL, reader.clearance);
   // §6: a new page's level defaults to min(top, the writer's clearance); a writer who cannot
@@ -243,12 +250,7 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
 
   // §6, K2, K9: the admission — the page as this writer may see it, the level, the actor — read
   // against the head the statements below swap on.
-  const { target, level, actor, levelChange } = await admitRevision(reader, path, { level: input.level }, options);
-  // The client's base has to be the head the admission just checked (F2).
-  if (base !== (target?.head_revision_id ?? null)) {
-    if (!target) throw new WriteError(404, 'not found');
-    throw conflict(target);
-  }
+  const { target, level, actor, levelChange } = await admitRevision(reader, path, { level: input.level, base }, options);
 
   // L10: a new page's project is a function of its path; an existing page's
   // project is the one its own row carries (the namespace rule §4.2).

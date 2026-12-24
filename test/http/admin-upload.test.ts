@@ -275,14 +275,19 @@ describe('N3 fix 1 — the upload applies the editor\'s rules to every entry (§
 
   it('n3-upload-keeps-root-title: index.md without a title keeps the root page\'s, and a new root page needs one', async () => {
     const untitled = () => upload([file('index.md', 'new home\n')], { reader: writer(2) });
-    const fresh = await untitled();
-    expect(fresh.status).toBe(400);
-    expect(await fresh.json()).toEqual({ error: 'title is required' });
-
-    await importPages(operator(), [{ path: '/', title: 'Home', level: 1, body_md: 'old home' }]);
-
+    // The migration seeds `/` as "Welcome"; the file's own name is empty.
     expect((await untitled()).status).toBe(201);
-    expect(await getPage(operator(), '/')).toMatchObject({ title: 'Home', body_md: 'new home\n' });
+    expect(await getPage(operator(), '/')).toMatchObject({ title: 'Welcome', body_md: 'new home\n' });
+
+    await exec(`UPDATE pages SET path = '/retired-root' WHERE path = '/'`);
+    try {
+      const fresh = await untitled();
+      expect(fresh.status).toBe(400);
+      expect(await fresh.json()).toEqual({ error: 'title is required' });
+      expect(await getPage(operator(), '/')).toBeNull();
+    } finally {
+      await exec(`UPDATE pages SET path = '/' WHERE path = '/retired-root'`);
+    }
   });
 
   it('n3-upload-race-409: a raise to L4 between the admission read and the write answers 409 and leaves L4 intact', async () => {

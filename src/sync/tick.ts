@@ -78,7 +78,8 @@ export const RELEASE_TIMEOUT_MS = 2_000;
 
 /**
  * §6.4: a server ingest still `queued` after this long has no trigger left to end it (a lane
- * value: the design's activation deadline, fifteen minutes; a pull is seconds).
+ * value: the design's activation deadline, fifteen minutes). A trigger's pull ends at
+ * `TICK_DEADLINE_MS`, so none is still fetching by then.
  */
 export const STALE_QUEUED_MS = 15 * 60 * 1000;
 
@@ -161,7 +162,8 @@ async function pullSources(registry: ControlPlane, report: TickReport, fetchImpl
   const registryIds = new Map((await listProjects()).map((project) => [project.id, registryIdOf(project)]));
   const fetches = fetchBudget(MAX_FETCHES, signal);
   for (const source of sources) {
-    if (fetches.remaining <= 0) break;
+    // An aborted tick starts no further source, so the ones it never reached keep their turn.
+    if (fetches.remaining <= 0 || signal.aborted) break;
     const registryId = registryIds.get(source.project_id) ?? null;
     try {
       if (registryId === null) throw new Error('the project has no registry id; its credential cannot be released');
@@ -215,6 +217,7 @@ export interface TriggerResult {
 export interface TriggerOptions {
   registry?: ControlPlane | null;
   fetchImpl?: typeof fetch;
+  deadlineMs?: number;
 }
 
 /**
@@ -310,7 +313,8 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
     }
 
     const sources = (await listSyncSources()).filter((source) => source.project_id === project.id);
-    const fetches = fetchBudget();
+    // The tick's bound on the pull too: a live ingest is over long before `STALE_QUEUED_MS`.
+    const fetches = fetchBudget(MAX_FETCHES, AbortSignal.timeout(options.deadlineMs ?? TICK_DEADLINE_MS));
     for (const source of sources) {
       try {
         await pullSource(source, registryId, registry, fetchImpl, fetches);

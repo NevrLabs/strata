@@ -55,14 +55,16 @@ export class AuditRefused extends Error {
 /**
  * K12: what to throw when a batch that carries audit rows failed. The database names no
  * statement, so the rows are tried again alone, in a batch whose last statement always fails —
- * nothing is ever written. Refused there too: `AuditRefused`. Otherwise the batch failed for
- * another reason (the write pause, a failing page write) and its own error stands.
+ * nothing is ever written. Refused there with the batch's own error: `AuditRefused`. Otherwise
+ * the batch failed for another reason (the write pause, a failing page write) and its error
+ * stands.
  */
 export async function asAuditRefusal(actor: Reader, actions: readonly string[], cause: unknown): Promise<unknown> {
   try {
     await env.DB.batch([...actions.map((action) => auditStatement(actor, { action })), env.DB.prepare(`SELECT json('{')`)]);
   } catch (error) {
-    if (!/malformed JSON/i.test(String(error))) return new AuditRefused(cause);
+    // The rows failing some other way, or only the last statement, is no evidence about the batch.
+    if (String(error) === String(cause)) return new AuditRefused(cause);
   }
   return cause;
 }

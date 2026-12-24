@@ -82,7 +82,12 @@ interface Prepared<E> {
  * checked before anything is written, so one bad file writes no page (K18's twin). The level
  * here is only well-formed (1..top); who may grant it is each caller's rule.
  */
-async function prepare<E extends ImportEntry | UploadEntry>(reader: Reader, entries: readonly E[]): Promise<Prepared<E>[]> {
+async function prepare<E extends ImportEntry | UploadEntry>(
+  reader: Reader,
+  entries: readonly E[],
+  /** True for an entry whose title the page itself may supply, checked by the caller once it is known. */
+  titleLater: (entry: E) => boolean = () => false,
+): Promise<Prepared<E>[]> {
   const projects = await listProjects();
   const bytes = new TextEncoder();
   const targets: Prepared<E>[] = [];
@@ -90,7 +95,7 @@ async function prepare<E extends ImportEntry | UploadEntry>(reader: Reader, entr
     if (typeof entry.path !== 'string' || canonicalPath(entry.path) !== entry.path) {
       throw new ImportError(`bad path: ${String(entry.path)}`);
     }
-    if (typeof entry.title !== 'string' || entry.title.trim() === '') throw new ImportError('title is required');
+    if (!titleLater(entry) && (typeof entry.title !== 'string' || entry.title.trim() === '')) throw new ImportError('title is required');
     // A `null` level is the upload's "keep the page's"; the operator import refuses it below.
     if (entry.level !== null && (!Number.isInteger(entry.level) || entry.level < 1 || entry.level > TOP_LEVEL)) {
       throw new ImportError(`level out of range for ${entry.path}`);
@@ -224,7 +229,7 @@ export async function uploadPages(
   if (!canWrite(reader)) throw new WriteError(403, 'saving needs page:write');
   if (entries.length === 0) throw new ImportError('nothing to import');
   if (entries.length > MAX_IMPORT) throw new ImportError(`at most ${MAX_IMPORT} revisions per batch`);
-  const targets = await prepare(reader, entries);
+  const targets = await prepare(reader, entries, (entry) => !entry.titled);
   const admissions: Admission[] = [];
   for (const { entry } of targets) admissions.push(await admitRevision(reader, entry.path, { level: entry.level }, options));
   // §6: a declared level the writer cannot grant is refused outright — a file states it, unlike an
@@ -238,6 +243,8 @@ export async function uploadPages(
   targets.forEach(({ entry, order, projectId }, index) => {
     const { target, base, level, actor, levelChange } = admissions[index];
     const title = entry.titled ? entry.title : (target?.title ?? entry.title);
+    // A new root page from an untitled `index.md` has neither a title nor a name to take.
+    if (title.trim() === '') throw new ImportError('title is required');
     statements.push(
       // The page row appears only for a new page (a `null` base).
       env.DB.prepare(
