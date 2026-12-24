@@ -9,7 +9,9 @@
  *    second line of defence).
  */
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+
+import { rule9 } from './guards/rule9.mjs';
 import { join, posix, relative } from 'node:path';
 
 import ts from 'typescript';
@@ -657,6 +659,20 @@ try {
   }
 } catch (error) {
   fail(`types: the Bun declaration programs cannot be read: ${error.message}`);
+}
+
+/* 9. The smoke's issuer is local (#79): the smoke never reads the live issuer from
+ * wrangler.jsonc, every bindings file the smoke or the step's proofs write names a
+ * loopback issuer beside the session secret, and the smoke step starts the fake IdP
+ * beside the preview. A smoke that can go red for a reason outside the repository is
+ * not a gate on the code. */
+for (const message of rule9({
+  smoke: readFileSync('scripts/smoke.sh', 'utf8'),
+  ci: readFileSync('.github/workflows/ci.yml', 'utf8'),
+  wrangler: readFileSync('wrangler.jsonc', 'utf8'),
+  idpExists: existsSync('scripts/smoke-idp.mjs'),
+})) {
+  fail(message);
 }
 
 /* Report: a guard that cannot fail proves nothing. */

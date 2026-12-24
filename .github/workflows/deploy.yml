@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      baseline:
+        description: "The last successfully deployed SHA — the migration-history check compares with it (a dispatch carries no github.event.before)"
+        required: true
+        type: string
 
 concurrency:
   group: deploy-main
@@ -21,6 +26,8 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the migration-history check compares with the previous main
 
       - uses: pnpm/action-setup@v4
 
@@ -33,6 +40,41 @@ jobs:
       - run: pnpm types
 
       - run: pnpm build
+
+      # The history CI checks is the history that deploys (#30): the base is the
+      # push's previous head (github.event.before), so an edit in any commit of the
+      # push is seen, not only in the last one. A dispatch carries no `before`: it
+      # must name the last deployed SHA in its `baseline` input instead. Three
+      # cases are refused outright rather than guessed: a push that creates main
+      # (forty zeros — main already exists with a deployed database, so that means
+      # delete-and-recreate), a base that is not an ancestor of HEAD (a forced
+      # push, where a dropped or renamed migration would otherwise pass), and no
+      # base at all (`HEAD~1` sees one commit and nothing on a root-only branch).
+      # The check covers the range base..HEAD and nothing before the base: a refused
+      # commit that stays on main becomes a later base, and its edit is then outside
+      # the range (#86: the base must be the last successfully deployed SHA, recorded
+      # by the deploy itself; a dispatch that passes a refused SHA as `baseline` has
+      # the same limit). Within the range it refuses an edited, renamed or removed
+      # migration file before a bookmark is taken.
+      - name: The migration history is immutable since the base
+        env:
+          BEFORE: ${{ github.event.before }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          base="${BEFORE:-$BASELINE}"
+          if [ -n "$BEFORE" ] && [ -z "$(printf '%s' "$BEFORE" | tr -d 0)" ]; then
+            echo "::error::github.event.before is forty zeros: this push creates main. Verify the migration history against a trusted baseline (the last deployed SHA) before deploying again"
+            exit 1
+          fi
+          if [ -z "$base" ]; then
+            echo "::error::no baseline: a dispatch needs the baseline input (the last deployed SHA); a push carries github.event.before"
+            exit 1
+          fi
+          git merge-base --is-ancestor "$base" HEAD || {
+            echo "::error::the baseline $base is not an ancestor of HEAD (forced push, or an unknown baseline); refuse the deploy"
+            exit 1
+          }
+          node scripts/migration-history.mjs --base "$base"
 
       # The bookmark is the rollback target for whatever the next step applies
       # (Time Travel keeps 30 days on Paid, 7 on Free). Read-only. The step
