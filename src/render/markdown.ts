@@ -430,9 +430,10 @@ export function markdownForReader(
 
   // Reference definitions have no token of their own (markdown-it records them
   // in `env.references` only): a definition whose target is hidden is found by
-  // its label — at a block start, inside a list item or a blockquote, with its
-  // destination on the next line (R3-1) — and dropped with its continuation
-  // lines. Lines inside fenced or indented code are never touched (r5041805656).
+  // its label — at any list depth, inside a blockquote, with its destination on
+  // the next line (R3-1, R4-1) — on a line no inline token covers (text that
+  // only looks like a definition stays) and never inside fenced or indented
+  // code (r5041805656).
   const drops: Array<[number, number]> = [];
   const hiddenLabels = new Set<string>();
   const references = (env.references ?? {}) as Record<string, { href?: string }>;
@@ -442,16 +443,22 @@ export function markdownForReader(
   }
   if (hiddenLabels.size > 0) {
     const lines = body.split('\n');
-    const code: Array<[number, number]> = [];
+    const covered: Array<[number, number]> = [];
     for (const token of tokens) {
-      if ((token.type === 'fence' || token.type === 'code_block' || token.type === 'html_block') && token.map) {
-        code.push([token.map[0], token.map[1]]);
+      if (
+        (token.type === 'fence' ||
+          token.type === 'code_block' ||
+          token.type === 'html_block' ||
+          token.type === 'inline') &&
+        token.map
+      ) {
+        covered.push([token.map[0], token.map[1]]);
       }
     }
-    const inCode = (line: number): boolean => code.some(([start, end]) => line >= start && line < end);
+    const isCovered = (line: number): boolean => covered.some(([start, end]) => line >= start && line < end);
     for (let index = 0; index < lines.length; index += 1) {
-      if (inCode(index)) continue;
-      const match = lines[index]!.match(/^[ \t]{0,3}(?:(?:>[ \t]?)|(?:[-*+]|\d{1,9}[.)])[ \t]+)*\[([^\]]+)\]:/);
+      if (isCovered(index)) continue;
+      const match = lines[index]!.match(/^[ \t]*(?:(?:>[ \t]?)|(?:[-*+]|\d{1,9}[.)])[ \t]+)*\[([^\]]+)\]:/);
       if (!match) continue;
       if (!hiddenLabels.has(match[1]!.trim().replace(/\s+/g, ' ').toUpperCase())) continue;
       let end = index + 1;
