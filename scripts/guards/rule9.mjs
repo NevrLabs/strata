@@ -145,7 +145,7 @@ export function rule9({ smoke, ci, wrangler, idpExists }) {
       if (';&|()'.includes(c)) lastSeparator = j;
       if (c !== word[0] || !line.startsWith(word, j)) return false;
       if (!/[\s;&|>)]|$/.test(line[j + word.length] ?? '')) return false;
-      return !/^\s*(echo|printf)(\s|$)/.test(line.slice(lastSeparator + 1, j));
+      return !/^\s*(echo|printf|:|true)(\s|$)/.test(line.slice(lastSeparator + 1, j));
     });
   };
   const smokeSteps = new Set();
