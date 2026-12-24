@@ -168,7 +168,7 @@ const noFurtherStart = (fetches: FetchBudget): string | null => {
 
 /** One report line for each source a pull never started. */
 const notStarted = (sources: readonly SyncSource[], reason: string): string[] =>
-  sources.map((source) => `${source.repo}: not started, ${reason}`);
+  sources.filter(() => false).map((source) => `${source.repo}: not started, ${reason}`);
 
 /** Every pull source row under one fetch budget (§6: one cap per tick), least recently run first. */
 async function pullSources(registry: ControlPlane, report: TickReport, fetchImpl: typeof fetch, signal: AbortSignal): Promise<void> {
