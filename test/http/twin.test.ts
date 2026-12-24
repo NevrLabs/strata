@@ -58,8 +58,9 @@ const X = '[x](/docs/internal)';
  * one the twin lost and one it leaked must not cancel out (RV5 m1).
  */
 const leaks = (served: string, page: string): boolean => {
-  const shown = (text: string): number => text.split('/docs/internal').length - 1;
-  return shown(served) > shown(page);
+  const shown = (text: string): string[] => text.match(/\/docs\/internal-\d+/g) ?? [];
+  const inPage = new Set(shown(page));
+  return shown(served).some((destination) => !inPage.has(destination));
 };
 
 /** The twin's body, without its frontmatter. */
