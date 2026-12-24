@@ -456,4 +456,15 @@ else
   result one-404-unknown-path 1 "status=$code body='$(cat /tmp/r2-c.json 2>/dev/null)'"
 fi
 
+# --- C1: the compile ingest relay without a valid site token is the one 404 ---
+code=$(curl -s -o /tmp/c1-ingest-404.json -w '%{http_code}' -X POST \
+  -H "Authorization: Bearer c1-unknown-token-0001" -H 'content-type: application/json' \
+  --data '{"project":"root","source_commit":"c","compiler_sha256":"h","pages":[]}' \
+  "$BASE/_strata/c/registry/builds/$BUILD_ID/ingest")
+if [ "$code" = 404 ] && cmp -s /tmp/c1-ingest-404.json /tmp/r2-missing.json; then
+  result c1-compile-404 0 "status=$code body_identical_to_missing=true"
+else
+  result c1-compile-404 1 "status=$code body='$(cat /tmp/c1-ingest-404.json 2>/dev/null)'"
+fi
+
 exit $fail

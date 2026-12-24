@@ -108,6 +108,8 @@ if (process.env.STRATA_PRELOAD === '1') {
   const attachments = await import('../../src/store/attachments');
   const auth = await import('../../src/auth/index');
   const fileRoute = await import('../../src/plugin/routes/files');
+  const compilerIngest = await import('../../src/store/compiler-ingest');
+  const rawExec = archiveHelpers.exec;
 
   const anon = types.anonymousReader;
 
@@ -138,7 +140,7 @@ if (process.env.STRATA_PRELOAD === '1') {
         const db = openBunDb(':memory:');
         const applied = migrate(db.raw);
         expect(applied).toEqual(allMigrations.map((migration) => migration.name));
-        expect(applied).toHaveLength(9);
+        expect(applied).toHaveLength(10);
         const prep = prepare(db);
         expect(await prep('PRAGMA foreign_keys').first()).toEqual({ foreign_keys: 1 });
         expect((await prep('PRAGMA foreign_key_check').all()).results).toEqual([]);
@@ -177,7 +179,11 @@ if (process.env.STRATA_PRELOAD === '1') {
         )
           .bind(7, '/kept', 'Kept', 7, 'docs/kept.md')
           .run();
-        expect(applyMigrations(db.raw, allMigrations)).toEqual(['0008_push_sync.sql', '0011_projects.sql']);
+        expect(applyMigrations(db.raw, allMigrations)).toEqual([
+          '0008_push_sync.sql',
+          '0011_projects.sql',
+          '0012_compiler_source.sql',
+        ]);
         runtime.DB = db;
         expect(await syncDb.readSyncSource(7)).toMatchObject({ id: 7, repo: 'acme/docs', branch: 'main' });
         expect(
@@ -988,6 +994,104 @@ if (process.env.STRATA_PRELOAD === '1') {
         expect(actions).toContain('sync_source_revoke');
         expect(actions).toContain('sync_source_rotate');
         expect((await prepare(db)('PRAGMA foreign_key_check').all()).results).toEqual([]);
+      }));
+
+    it('C1: the 51st page, a duplicate pair, an invalid level and a mid-batch throw leave zero rows', () =>
+      caseRun('c1-ingest-51st-zero-rows', async () => {
+        await fresh();
+        const counts = async () => ({
+          pages: (await archiveHelpers.allRows<{ n: number }>('SELECT count(*) AS n FROM pages'))[0].n,
+          revisions: (await archiveHelpers.allRows<{ n: number }>('SELECT count(*) AS n FROM revisions'))[0].n,
+          attachments: (await archiveHelpers.allRows<{ n: number }>('SELECT count(*) AS n FROM attachments'))[0].n,
+          audit: (await archiveHelpers.allRows<{ n: number }>('SELECT count(*) AS n FROM audit'))[0].n,
+        });
+        const batchOf = (list: unknown[]) => ({
+          project: 'root',
+          source_commit: 'c'.repeat(40),
+          compiler_sha256: 'd'.repeat(64),
+          pages: list,
+        });
+        const page = (path: string, extra: Record<string, unknown> = {}) => ({
+          path,
+          title: 'T',
+          body_md: 'B',
+          ...extra,
+        });
+        const before = await counts();
+        const tooMany = Array.from({ length: 51 }, (_, index) => page(`cap/p-${index}.md`));
+        for (const list of [
+          tooMany,
+          [page('dup/ok.md'), page('x.md'), page('x/index.md')],
+          [page('bad/ok.md'), page('bad/level.md', { level: 5 })],
+        ]) {
+          const error = await rejection(compilerIngest.compileImport(fixtures.operator(), batchOf(list)));
+          expect(error).toBeInstanceOf(compilerIngest.CompileError);
+        }
+        await rawExec(
+          `CREATE TRIGGER test_fail_rev BEFORE INSERT ON revisions WHEN NEW.body_md = 'boom' BEGIN SELECT RAISE(ABORT, 'boom'); END`,
+        );
+        try {
+          await rejection(
+            compilerIngest.compileImport(
+              fixtures.operator(),
+              batchOf([page('mid/ok.md'), page('mid/boom.md', { body_md: 'boom' })]),
+            ),
+          );
+        } finally {
+          await rawExec('DROP TRIGGER IF EXISTS test_fail_rev');
+        }
+        expect(await counts()).toEqual(before);
+      }));
+
+    it('C1: a valid 50-page compile writes one transaction of 200 statements', () =>
+      caseRun('c1-ingest-valid-50-one-txn', async () => {
+        await fresh();
+        const list = Array.from({ length: 50 }, (_, index) => ({
+          path: `bulk/page-${index}.md`,
+          title: `P${index}`,
+          body_md: 'body',
+          level: 1,
+        }));
+        const { result, batches, statements } = await archiveHelpers.countBatches(() =>
+          compilerIngest.compileImport(fixtures.operator(), {
+            project: 'root',
+            source_commit: 'c'.repeat(40),
+            compiler_sha256: 'd'.repeat(64),
+            pages: list,
+          }),
+        );
+        expect(result.pages).toBe(50);
+        expect(result.auditIds).toHaveLength(50);
+        expect(batches).toBe(1);
+        expect(statements).toBe(200);
+        const row = await archiveHelpers.allRows<{ n: number }>(
+          `SELECT count(*) AS n FROM audit WHERE action = 'compile_import'`,
+        );
+        expect(row[0].n).toBe(50);
+        expect((await pages.getPage(fixtures.operator(), '/bulk/page-49'))?.status).toBe('published');
+      }));
+
+    it('C1: a failing audit trigger refuses the whole batch (K12 fail closed)', () =>
+      caseRun('c1-ingest-audit-fail-closed', async () => {
+        await fresh();
+        const countPages = async () =>
+          (await archiveHelpers.allRows<{ n: number }>('SELECT count(*) AS n FROM pages'))[0].n;
+        const before = await countPages();
+        await archiveHelpers.failAuditInserts(true);
+        try {
+          await rejection(
+            compilerIngest.compileImport(fixtures.operator(), {
+              project: 'root',
+              source_commit: 'c'.repeat(40),
+              compiler_sha256: 'd'.repeat(64),
+              pages: [{ path: 'audit-fail/x.md', title: 'X', body_md: 'x' }],
+            }),
+          );
+        } finally {
+          await archiveHelpers.failAuditInserts(false);
+        }
+        expect(await countPages()).toBe(before);
+        expect(await pages.getPage(fixtures.operator(), '/audit-fail/x')).toBeNull();
       }));
   });
 }

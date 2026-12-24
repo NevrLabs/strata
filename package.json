@@ -13,6 +13,7 @@
     "./worker": "./src/push-worker.ts",
     "./worker/pull": "./src/worker.ts",
     "./components/*": "./src/components/*",
+    "./compiler": { "types": "./src/compiler.d.ts" },
     "./env": { "types": "./src/env.d.ts" },
     "./eslint/k1": "./eslint.k1.mjs",
     "./package.json": "./package.json"

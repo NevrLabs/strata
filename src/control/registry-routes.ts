@@ -12,6 +12,7 @@ import { RegistryError, requirePerm, type RestrictedMode, type SiteHome, type Si
 import { authenticateRegistryRequest } from './auth';
 import type { ControlEnv } from './env';
 import { jsonNotFound, jsonResponse, jsonUnauthorized, methodNotAllowed, parseId } from './http';
+import { buildsIngestRoute } from './registry-builds-ingest';
 
 const RUNTIMES: readonly SiteRuntime[] = ['cloudflare', 'bun'];
 const TARGETS: readonly SiteTarget[] = ['auto', 's3', 'cloudflare', 'docker'];
@@ -105,6 +106,9 @@ export async function registryRoute(request: Request, env: ControlEnv, pathname:
       const row = await getBuild(auth.operator, id);
       return row ? jsonResponse(row) : jsonNotFound();
     }
+
+    const ingest = pathname.match(/^\/_strata\/c\/registry\/builds\/([^/]+)\/ingest$/);
+    if (ingest) return await buildsIngestRoute(request, env, auth, ingest[1]);
 
     return jsonNotFound();
   } catch (error) {

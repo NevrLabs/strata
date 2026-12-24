@@ -4,7 +4,7 @@ import { listAudit } from '../../src/store/audit';
 import { getPage, listPages } from '../../src/store/pages';
 import { anonymousReader, type Reader } from '../../src/store/types';
 import { archivePage, editorTarget, publishRevision, saveRevision, WriteError, type SaveInput, type Saved } from '../../src/store/write';
-import { asRepo, archive } from '../archive';
+import { allRows, asCompiler, asRepo, archive } from '../archive';
 import { operator, readerAt, seed, writer } from '../store/fixtures';
 
 /** A `page:write` + `page:classify` reader, for the classification rules. */
@@ -66,6 +66,16 @@ const freshPage = (path: string, reader: Reader = writer(1)): Promise<Saved> =>
   });
 
 const head = async (reader: Reader, path = '/public') => (await editorTarget(reader, path))?.head_revision_id ?? null;
+
+/** The page row, its revisions and the audit row count, to prove a refusal wrote nothing. */
+const snapshot = async (path: string) => ({
+  pages: await allRows<Record<string, unknown>>('SELECT * FROM pages WHERE path = ?', path),
+  revisions: await allRows<Record<string, unknown>>(
+    'SELECT * FROM revisions WHERE page_id = (SELECT id FROM pages WHERE path = ?) ORDER BY id',
+    path,
+  ),
+  audit: await allRows<{ n: number }>('SELECT count(*) AS n FROM audit'),
+});
 
 describe('save (§6, K9)', () => {
   it('creates a page on a first save, and the head is the new draft', async () => {
@@ -301,6 +311,60 @@ describe('save (§6, K9)', () => {
     const error = await failure(save(writer(1), { path: '/from-git', base_revision_id: page.revision_id }));
     expect(error.status).toBe(409);
     expect(error.message).toMatch(/read-only/);
+  });
+
+  it('R3-1: refuses a save on a compiler page with 409, leaving the row, head revision and audit untouched', async () => {
+    await seed();
+    const page = await freshPage('/compiled-save');
+    await asCompiler('/compiled-save');
+    const before = await snapshot('/compiled-save');
+
+    const error = await saveRevision(classifier(4), {
+      ...input('/compiled-save'),
+      base_revision_id: page.revision_id,
+      level: 3,
+      body_md: 'WEB EDIT',
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(WriteError);
+    expect((error as WriteError).status).toBe(409);
+    expect((error as WriteError).message).toMatch(/compiler/i);
+    expect((error as WriteError).message).toMatch(/read-only/i);
+    expect(await snapshot('/compiled-save')).toEqual(before);
+  });
+
+  it('R3-1: refuses a publish on a compiler page with 409, leaving the row, head revision and audit untouched', async () => {
+    await seed();
+    const page = await freshPage('/compiled-publish');
+    await asCompiler('/compiled-publish');
+    const before = await snapshot('/compiled-publish');
+
+    const error = await publishRevision(writer(1), {
+      path: '/compiled-publish',
+      revision_id: page.revision_id,
+      base_published_revision_id: null,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(WriteError);
+    expect((error as WriteError).status).toBe(409);
+    expect((error as WriteError).message).toMatch(/compiler/i);
+    expect((error as WriteError).message).toMatch(/read-only/i);
+    expect(await snapshot('/compiled-publish')).toEqual(before);
+  });
+
+  it('R3-1: refuses an archive on a compiler page with 409, leaving the row, head revision and audit untouched', async () => {
+    await seed();
+    await freshPage('/compiled-archive');
+    await asCompiler('/compiled-archive');
+    const before = await snapshot('/compiled-archive');
+
+    const error = await archivePage(operator(), '/compiled-archive').catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(WriteError);
+    expect((error as WriteError).status).toBe(409);
+    expect((error as WriteError).message).toMatch(/compiler/i);
+    expect((error as WriteError).message).toMatch(/read-only/i);
+    expect(await snapshot('/compiled-archive')).toEqual(before);
   });
 
   it('treats an archived page as a miss (K2)', async () => {

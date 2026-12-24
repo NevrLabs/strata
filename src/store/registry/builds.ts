@@ -186,6 +186,84 @@ export async function markBuildStale(operator: Operator, id: number): Promise<vo
   await move(id, 'staged', 'stale', ', finished_at = datetime(\'now\')');
 }
 
+/**
+ * C1 (§8.2): the claim marker written into `receipt_json` before the relay
+ * forwards a batch. A later retry sees `running` + this marker and answers
+ * 409 rather than importing twice; the operator recovers by ending the build
+ * with `markBuildRefused(operator, id, reason)` (or `markBuildFailed`).
+ */
+export const INGEST_CLAIM_MARKER = '{"ingest":"claimed"}';
+
+/**
+ * C1 (§8.2): claim a running, unclaimed build before forwarding the batch.
+ * One conditional UPDATE; true only for the request whose UPDATE changed the
+ * row, so a concurrent request or a retry after a crash loses the claim.
+ */
+export async function claimBuildForIngest(operator: Operator, id: number, marker: string): Promise<boolean> {
+  const result = await registryDb()
+    .prepare(
+      `UPDATE builds SET receipt_json = ? WHERE id = ? AND state = 'running' AND receipt_json IS NULL`,
+    )
+    .bind(marker, id)
+    .run();
+  return result.meta.changes === 1;
+}
+
+/**
+ * C1 (§8.2): the compile ingest relay's success — a running ingest build
+ * finalises `active` with the counts and audit ids in its receipt. There is no
+ * `ingested` state in the schema's CHECK; `active` is the terminal success.
+ */
+export async function markBuildIngested(operator: Operator, id: number, receipt: string): Promise<void> {
+  const result = await registryDb()
+    .prepare(
+      `UPDATE builds SET state = 'active', receipt_json = ?, finished_at = datetime('now')
+       WHERE id = ? AND state = 'running'`,
+    )
+    .bind(receipt, id)
+    .run();
+  if (result.meta.changes !== 1) {
+    throw new RegistryError(409, `build ${id} cannot move from running to active`);
+  }
+}
+
+/**
+ * C1 (§8.2, K18): a refused ingest — the build ends `refused` with the reason
+ * in `error_category`; the bounded column keeps a site's error text small.
+ */
+export async function markBuildRefused(operator: Operator, id: number, reason: string): Promise<void> {
+  const bounded = reason.length <= 500 ? reason : reason.slice(0, 500);
+  const result = await registryDb()
+    .prepare(
+      `UPDATE builds SET state = 'refused', error_category = ?, finished_at = datetime('now')
+       WHERE id = ? AND state IN ('queued', 'running')`,
+    )
+    .bind(bounded, id)
+    .run();
+  if (result.meta.changes !== 1) {
+    throw new RegistryError(409, `build ${id} cannot move to refused`);
+  }
+}
+
+/**
+ * C1 fix round 2 (M2, K18): a preflight refusal ends a build only while no
+ * request has claimed it (`receipt_json IS NULL`); a claim that raced the
+ * preflight wins and this throws 409. The claimant alone ends its build.
+ */
+export async function refuseUnclaimedBuild(operator: Operator, id: number, reason: string): Promise<void> {
+  const bounded = reason.length <= 500 ? reason : reason.slice(0, 500);
+  const result = await registryDb()
+    .prepare(
+      `UPDATE builds SET state = 'refused', error_category = ?, finished_at = datetime('now')
+       WHERE id = ? AND state IN ('queued', 'running') AND receipt_json IS NULL`,
+    )
+    .bind(bounded, id)
+    .run();
+  if (result.meta.changes !== 1) {
+    throw new RegistryError(409, `build ${id} was claimed or cannot move to refused`);
+  }
+}
+
 export async function setBuildLogTail(
   operator: Operator,
   id: number,

@@ -107,6 +107,8 @@ export function strata(options = {}) {
               injectRoute({ pattern: '/_strata/admin/import', entrypoint: route('import.ts') });
               // N1: the control plane's project projection (operator token, K15).
               injectRoute({ pattern: '/_strata/admin/projects', entrypoint: route('projects.ts') });
+              // C1: the compiler ingest (operator token, K15; all-or-nothing, K18).
+              injectRoute({ pattern: '/_strata/admin/compile', entrypoint: route('admin-compile.ts') });
               // P7: push sync — the operator's sources and the push endpoint.
               injectRoute({ pattern: '/_strata/admin/sync-sources/[...id]', entrypoint: route('sync-sources.ts') });
               injectRoute({ pattern: '/_strata/sync/push', entrypoint: route('push.ts') });

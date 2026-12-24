@@ -13,6 +13,10 @@ export const MAX_BODY = 1048576;
 /** §6: the editor's one-line description is a label, not a second body. */
 export const MAX_DESCRIPTION = 1000;
 
+/** §6: the title and sidebar-order bounds shared with the compile ingest. */
+export const MAX_TITLE = 300;
+export const MAX_ORDER = 1_000_000;
+
 /** A write that cannot proceed, carrying the status the route answers with. */
 export class WriteError extends Error {
   constructor(
@@ -39,7 +43,7 @@ export interface EditTarget {
   project_id: number;
   path: string;
   status: 'draft' | 'published' | 'archived';
-  source: 'web' | 'repo';
+  source: 'web' | 'repo' | 'compiler';
   head_revision_id: number | null;
   published_revision_id: number | null;
   title: string;
@@ -152,7 +156,7 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
 
   const title = input.title.trim();
   if (title === '') throw new WriteError(400, 'title is required');
-  if (title.length > 300) throw new WriteError(400, 'title is too long');
+  if (title.length > MAX_TITLE) throw new WriteError(400, 'title is too long');
 
   const description = input.description.trim();
   if (description.length > MAX_DESCRIPTION) throw new WriteError(400, 'description is too long');
@@ -161,7 +165,7 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
     throw new WriteError(400, 'bad level');
   }
   // Sidebar order is a small non-negative integer (R-P5B M5).
-  if (input.order !== null && (!Number.isInteger(input.order) || input.order < 0 || input.order > 1_000_000)) {
+  if (input.order !== null && (!Number.isInteger(input.order) || input.order < 0 || input.order > MAX_ORDER)) {
     throw new WriteError(400, 'bad order');
   }
   // The schema CHECK counts bytes, so count bytes here too.
@@ -176,6 +180,9 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
   // A path that exists but is hidden (archived, or above clearance) is a miss (K2).
   if (!target && row) throw new WriteError(404, 'not found');
   if (target?.source === 'repo') throw new WriteError(409, 'this page is synced from git and read-only in Strata');
+  if (target?.source === 'compiler') {
+    throw new WriteError(409, 'this page is compiled from a project source; the compiler owns it and it is read-only in Strata');
+  }
   // §6/K9: the checks above and the CAS below must be about one head.
   if (base !== (target?.head_revision_id ?? null)) {
     if (!target) throw new WriteError(404, 'not found');
@@ -337,6 +344,9 @@ export async function publishRevision(
   const target = visible(reader, path === '' ? null : await readTarget(path));
   if (!target) throw new WriteError(404, 'not found');
   if (target.source === 'repo') throw new WriteError(409, 'this page is synced from git and read-only in Strata');
+  if (target.source === 'compiler') {
+    throw new WriteError(409, 'this page is compiled from a project source; the compiler owns it and it is read-only in Strata');
+  }
 
   // §2 filters a revision above this reader's clearance, so K2's 404 covers it.
   const revision =
@@ -404,6 +414,9 @@ export async function archivePage(reader: Reader, path: string): Promise<{ page_
     throw new WriteError(404, 'not found');
   }
   if (row.source === 'repo') throw new WriteError(409, 'this page is synced from git and read-only in Strata');
+  if (row.source === 'compiler') {
+    throw new WriteError(409, 'this page is compiled from a project source; the compiler owns it and it is read-only in Strata');
+  }
 
   // The batch swaps only on the head checked above, as save does (F2, R2-P3 N2):
   // a head saved in between (possibly above this manager's clearance) makes the

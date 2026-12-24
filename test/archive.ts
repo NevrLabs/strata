@@ -15,6 +15,11 @@ export async function asRepo(path: string): Promise<void> {
   await env.DB.prepare(`UPDATE pages SET source = 'repo', origin_repo = 'acme/docs' WHERE path = ?`).bind(path).run();
 }
 
+/** Stage a page as compiler-owned (C1 writes `source = 'compiler'` on a compile). */
+export async function asCompiler(path: string): Promise<void> {
+  await env.DB.prepare(`UPDATE pages SET source = 'compiler' WHERE path = ?`).bind(path).run();
+}
+
 /**
  * Stage a revision level no store write can produce (every write checks the
  * install's ladder): G1's fail-closed case needs a level above `TOP_LEVEL`.
@@ -106,4 +111,27 @@ export async function failAuditInserts(failing: boolean): Promise<void> {
       ? `CREATE TRIGGER test_fail_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'test audit failure'); END;`
       : `DROP TRIGGER IF EXISTS test_fail_audit`,
   ).run();
+}
+
+/**
+ * G-batch: count the `env.DB.batch` calls and statements one operation makes,
+ * so a test can prove the 50-page compile is one transaction of 200 statements.
+ */
+export async function countBatches<T>(
+  run: () => Promise<T>,
+): Promise<{ result: T; batches: number; statements: number }> {
+  const db = env.DB as { batch: (statements: unknown[]) => Promise<unknown> };
+  const original = db.batch.bind(db);
+  let batches = 0;
+  let statements = 0;
+  db.batch = async (list: unknown[]) => {
+    batches += 1;
+    statements += list.length;
+    return original(list);
+  };
+  try {
+    return { result: await run(), batches, statements };
+  } finally {
+    db.batch = original;
+  }
 }
