@@ -201,6 +201,50 @@ describe('N3 — the tick (§6.3)', () => {
     expect(logged).toEqual(expect.arrayContaining(unstarted));
   }, 10_000);
 
+  it('n3-tick-budget-too-low-spares-next: two fetches left do not fund a pull — the next source is not started, gets no credential and keeps its turn', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    // The token, the ref, the tree and 40 blobs: two of `MAX_FETCHES` left, one short of a pull.
+    const github = githubMock('t/two-left', treeOf('docs', 'two', MAX_FETCHES - 5));
+    const fake = fakeRegistry({ credential: cfg, github: github.fetch });
+    const first = await seed('t/two-left');
+    const behind = await seed('t/two-behind');
+
+    const report = await tick({ registry: fake.registry, fetchImpl: fake.fetch });
+
+    expect(github.counts.blob).toBe(MAX_FETCHES - 5);
+    expect((await readSyncSource(first))!.last_run_seq).toBe(1);
+    expect((await readSyncSource(behind))!.last_run_seq).toBe(0);
+    expect(fake.calls.filter((call) => call.path.endsWith('/credential'))).toHaveLength(1);
+    expect(report).toMatchObject({ pulled: 1, errors: ['t/two-behind: not started, too little of the fetch budget was left'] });
+  });
+
+  it('n3-tick-stopped-names-unstarted: a stopped tick says so for each source it never started, and they keep their turn', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const fake = fakeRegistry({ credential: cfg });
+    const controller = new AbortController();
+    // The stop lands while the first source is on its first GitHub fetch: no deadline is involved.
+    const fetchImpl: typeof fetch = (input, init) => {
+      if (init?.signal?.aborted) return Promise.reject(init.signal.reason);
+      if (new URL(input instanceof Request ? input.url : String(input)).origin === REGISTRY_ORIGIN) return fake.fetch(input, init);
+      controller.abort();
+      return Promise.reject(controller.signal.reason);
+    };
+    const first = await seed('t/stop-first');
+    const second = await seed('t/stop-second');
+    const third = await seed('t/stop-third');
+
+    const report = await tick({ registry: fake.registry, fetchImpl, signal: controller.signal });
+
+    expect((await readSyncSource(first))!.last_run_seq).toBe(1);
+    expect((await readSyncSource(second))!.last_run_seq).toBe(0);
+    expect((await readSyncSource(third))!.last_run_seq).toBe(0);
+    expect(report.errors).toEqual([
+      't/stop-first: the tick was stopped',
+      't/stop-second: not started, the tick was stopped',
+      't/stop-third: not started, the tick was stopped',
+    ]);
+  });
+
   it('n3-tick-aborted-releases-lease: a stopped tick still releases its lease', async () => {
     await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
     const fake = fakeRegistry({ credential: cfg });

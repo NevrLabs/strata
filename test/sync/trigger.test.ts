@@ -412,4 +412,24 @@ describe('N3 — the manual trigger (§6.4)', () => {
     expect(result.errors).toEqual(['t/trigger-behind: not started, the fetch budget was spent', 't/trigger-last: not started, the fetch budget was spent']);
     expect(result).toMatchObject({ pulled: 1, build: { state: 'failed', error_category: 'pull_failed' } });
   });
+
+  it('n3-trigger-budget-too-low-spares-next: two fetches left do not fund a pull — the next source is not started, gets no credential and keeps its turn', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    // The token, the ref, the tree and 40 blobs: two of `MAX_FETCHES` left, one short of a pull.
+    const files = Array.from({ length: MAX_FETCHES - 5 }, (_, index) => doc(`docs/two-${String(index).padStart(2, '0')}.md`, 1));
+    const github = githubMock('t/trigger-two-left', files);
+    const fake = fakeRegistry({ credential: cfg, github: github.fetch });
+    const first = await seedSyncSource({ repo: 't/trigger-two-left', path_prefix: 'docs/' });
+    const behind = await seedSyncSource({ repo: 't/trigger-two-behind', path_prefix: 'docs/' });
+    seeded.push(first, behind);
+
+    const result = await triggerProject(operator(), 'root', { registry: fake.registry, fetchImpl: fake.fetch });
+
+    expect(github.counts.blob).toBe(MAX_FETCHES - 5);
+    expect((await readSyncSource(first))!.last_run_seq).toBe(1);
+    expect((await readSyncSource(behind))!.last_run_seq).toBe(0);
+    expect(fake.calls.filter((call) => call.path.endsWith('/credential'))).toHaveLength(1);
+    expect(result.errors).toEqual(['t/trigger-two-behind: not started, too little of the fetch budget was left']);
+    expect(result).toMatchObject({ pulled: 1, build: { state: 'failed', error_category: 'pull_failed' } });
+  });
 });
