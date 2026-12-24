@@ -10,6 +10,7 @@ export * from './deploys';
 export * from './operators';
 export * from './projects';
 export * from './secrets';
+export * from './site-events';
 export * from './sites';
 export * from './sources';
 export * from './types';

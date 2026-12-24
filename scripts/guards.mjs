@@ -335,9 +335,33 @@ const AUDIT_WRITE =
   /\b(?:UPDATE\s+(?:audit|registry_audit)|DELETE\s+FROM\s+(?:audit|registry_audit)|INSERT\s+OR\s+REPLACE\s+INTO\s+(?:audit|registry_audit)|REPLACE\s+INTO\s+(?:audit|registry_audit))\b/i;
 const AUDIT_UPSERT = /\bINSERT\s+INTO\s+(?:audit|registry_audit)\s+[^;]*?\bON\s+CONFLICT\b/i;
 const STRING_LITERAL = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g;
-/** F17/G5: K12 matches over comment-blanked whole text and returns the line the match starts on. */
-function auditFindings(text, astro) {
-  const scanned = astro ? astroCode(text) : blankJsComments(text);
+/**
+ * F17/G5: K12 matches over comment-blanked whole text and returns the line the match starts on.
+ *
+ * N3 (§4.3 759-761, L6): the one delete of the site's `audit` table the codebase carries is N3's
+ * retention statement, and the guard admits exactly its two appearances in `src/store/audit.ts`:
+ * the declaration `const PURGE_AUDIT_SQL = '…';` and its one `prepare(PURGE_AUDIT_SQL)`, each
+ * blanked once. Everything else in that file is reported as anywhere else — a second copy of the
+ * literal, a second `prepare` of the name, a concatenation onto it (`PURGE_AUDIT_SQL + ' OR 1=1'`),
+ * a re-export — because every other use of the name is reported too (fix 1, M2). Spelled from
+ * parts here so this file's own text does not trip rule 2; `test/fixtures/src/store/audit.ts` is
+ * the proof for each case.
+ */
+const AUDIT_PURGE_FILE = 'src/store/audit.ts';
+const AUDIT_PURGE_NAME = 'PURGE_AUDIT_SQL';
+const AUDIT_PURGE_SQL = ['DELETE', 'FROM', 'audit', 'WHERE at < ?'].join(' ');
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const AUDIT_PURGE_DECLARATION = new RegExp(`\\bconst ${AUDIT_PURGE_NAME} = (['"\`])${escapeRegExp(AUDIT_PURGE_SQL)}\\1;`);
+const AUDIT_PURGE_USE = new RegExp(`\\bprepare\\(${AUDIT_PURGE_NAME}\\)`);
+const AUDIT_PURGE_NAME_ANY = new RegExp(`\\b${AUDIT_PURGE_NAME}\\b`, 'g');
+const blank = (match) => ' '.repeat(match.length);
+function auditFindings(text, astro, file = '') {
+  const read = astro ? astroCode(text) : blankJsComments(text);
+  let scanned = read;
+  if (file === AUDIT_PURGE_FILE) {
+    // The one declaration and its one `prepare`, once each; the name anywhere else stays and is reported below.
+    scanned = read.replace(AUDIT_PURGE_DECLARATION, blank).replace(AUDIT_PURGE_USE, blank);
+  }
   const lineOf = (offset) => text.slice(0, offset).split('\n').length;
   const lines = new Set();
   for (const match of scanned.matchAll(new RegExp(AUDIT_WRITE.source, 'gi'))) {
@@ -348,11 +372,14 @@ function auditFindings(text, astro) {
       lines.add(lineOf(literal.index + match.index));
     }
   }
+  if (file === AUDIT_PURGE_FILE) {
+    for (const match of scanned.matchAll(AUDIT_PURGE_NAME_ANY)) lines.add(lineOf(match.index));
+  }
   return [...lines].sort((left, right) => left - right);
 }
 for (const file of sources.filter((path) => /\.(ts|mjs|astro|js)$/.test(path))) {
   const text = readFileSync(file, 'utf8');
-  for (const line of auditFindings(text, file.endsWith('.astro'))) {
+  for (const line of auditFindings(text, file.endsWith('.astro'), file)) {
     fail(`K12: ${file}:${line}: ${text.split('\n')[line - 1].trim()}`);
   }
 }
@@ -410,6 +437,7 @@ const fixtures = [
   'test/fixtures/scripts/k16-key-read.ts',
   'test/fixtures/test/control/k16-env-read.ts',
   'test/fixtures/test/control/other-env.ts',
+  'test/fixtures/src/store/audit.ts',
 ];
 for (const fixture of fixtures) {
   const text = readFileSync(fixture, 'utf8');
@@ -431,7 +459,7 @@ for (const fixture of fixtures) {
   const guardLines = new Set(bunFindings(source, text));
   const registryLines = new Set(registryFindings(source, text));
   const registryImportLines = new Set(registryImportFindings(source, text));
-  const k12Lines = new Set(auditFindings(text, fixture.endsWith('.astro')));
+  const k12Lines = new Set(auditFindings(text, fixture.endsWith('.astro'), source));
   const k16Lines = new Set(keyViolationLines(source, text));
   const controlImportLines = new Set(controlImportFindings(source, text));
   text.split('\n').forEach((line, index) => {

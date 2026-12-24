@@ -388,13 +388,17 @@ async function reconcileOne(
 /**
  * Reconcile one source end to end: exchange the App JWT, read the tree, apply
  * it. Exported so tests drive a single source without disturbing others.
+ *
+ * N3 (§6.3): `fetches` is the tick's shared budget when the caller has one —
+ * one cap per tick across its sources, as the cron always kept — and a fresh
+ * one otherwise (a test, a manual trigger's single project).
  */
 export async function reconcileSource(
   source: SyncSource,
   cfg: GitHubConfig,
   fetchImpl: typeof fetch = fetch,
+  fetches: FetchBudget = fetchBudget(),
 ): Promise<void> {
-  const fetches = fetchBudget();
   const token = await installationToken(cfg, fetchImpl, fetches);
   await reconcileOne(source, token, fetchImpl, fetches);
 }

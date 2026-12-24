@@ -42,6 +42,120 @@ export async function audit(actor: Reader, entry: AuditEntry): Promise<void> {
 }
 
 /**
+ * K12: a write whose audit row could not be written refused. The site's trigger reports it as
+ * `audit_refused` (the label says what happened) rather than as a generic pull failure.
+ */
+export class AuditRefused extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'AuditRefused';
+  }
+}
+
+/**
+ * K12: what to throw when a batch that carries audit rows failed. The database names no
+ * statement, so the rows are tried again alone, in a batch whose last statement always fails —
+ * nothing is ever written. Refused there with the batch's own error: `AuditRefused`. Otherwise
+ * the batch failed for another reason (the write pause, a failing page write) and its error
+ * stands.
+ */
+export async function asAuditRefusal(actor: Reader, actions: readonly string[], cause: unknown): Promise<unknown> {
+  try {
+    await env.DB.batch([...actions.map((action) => auditStatement(actor, { action })), env.DB.prepare(`SELECT json('{')`)]);
+  } catch (error) {
+    // The rows failing some other way, or only the last statement, is no evidence about the batch.
+    if (String(error) === String(cause)) return new AuditRefused(cause);
+  }
+  return cause;
+}
+
+/**
+ * §6.4: whether a trigger on this site recorded this build — its `build_queued` row names it, so
+ * that trigger was answered and the build is its to end.
+ */
+export async function triggerRecorded(_reader: Reader, buildId: number): Promise<boolean> {
+  const row = await env.DB.prepare(`SELECT 1 FROM audit WHERE action = 'build_queued' AND json_extract(detail_json, '$.buildId') = ?`)
+    .bind(buildId)
+    .first();
+  return row !== null;
+}
+
+/**
+ * N3 — §4.3/K12: a manual trigger's two rows (§6.4, `project_trigger` and the `build_queued`
+ * it caused), in one batch before the ingest runs: a failed audit insert refuses the step.
+ */
+export async function recordTrigger(
+  actor: Reader,
+  detail: { projectId: number; project: string; trigger: string; buildId: number; created: boolean },
+): Promise<void> {
+  await env.DB.batch([
+    auditStatement(actor, {
+      action: 'project_trigger',
+      projectId: detail.projectId,
+      detail: { project: detail.project, trigger: detail.trigger },
+    }),
+    auditStatement(actor, { action: 'build_queued', projectId: detail.projectId, detail }),
+  ]);
+}
+
+/**
+ * L6 (N3): `AUDIT_RETENTION_DAYS` as the process holding the table reads it. Unset, empty, 0
+ * or anything but a positive whole number keeps every row — D-6's default, fail-closed to keep.
+ */
+export function parseRetentionDays(raw: string | undefined): number | null {
+  if (raw === undefined || raw.trim() === '') return null;
+  const days = Number(raw);
+  return Number.isInteger(days) && days > 0 ? days : null;
+}
+
+/** L6: the site's own setting (a Worker var at provision, a line of the Bun site's env file). */
+export const auditRetentionDays = (): number | null =>
+  parseRetentionDays((env as unknown as { AUDIT_RETENTION_DAYS?: string }).AUDIT_RETENTION_DAYS);
+
+/** L6: the retention run's own actor — the site's tick, nobody's session. */
+const retentionActor: Reader = { kind: 'system', sub: 'system', clearance: 1, perms: [] };
+
+/**
+ * L6 (N3): the retention run — the window, the `audit_purge` row, the delete and the window's
+ * close in one transaction. `audit.at` is `datetime('now')` (UTC, `YYYY-MM-DD HH:MM:SS`), so the
+ * cutoff is spelled the same way and the string comparison is the clock's.
+ *
+ * This is the **one** `DELETE FROM audit` the codebase carries: `audit_no_delete` admits it only
+ * while `maintenance.purging = 1` (N1's window clause — an absent row refuses it too), the
+ * window opens and closes inside the batch, and the K12 guard (`scripts/guards.mjs`) admits
+ * exactly this statement in this file. `deleted` is counted **inside the batch** — the row's own
+ * `json_set` subselect, written before the delete, over the same snapshot the delete acts on —
+ * because nothing else serialises runs: retention takes no lease and no host call (§6.3, L6), so
+ * two runtimes may purge at once and each row must name what its own transaction deleted. A
+ * failed audit insert rolls the whole batch back — the deleted rows return and the window stays
+ * closed (K12).
+ */
+const PURGE_AUDIT_SQL = 'DELETE FROM audit WHERE at < ?';
+
+export async function purgeAudit(days: number): Promise<{ cutoff: string; deleted: number }> {
+  if (!Number.isInteger(days) || days <= 0) throw new RangeError('purgeAudit needs a positive whole number of days');
+  const cutoff = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 19).replace('T', ' ');
+  const [, row] = await env.DB.batch([
+    env.DB.prepare('UPDATE maintenance SET purging = 1 WHERE id = 1'),
+    // The count is the delete's own predicate, read inside the transaction: nothing outside can
+    // slip between the row and the delete.
+    env.DB.prepare(
+      `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+       VALUES (NULL, ?, 'audit_purge', NULL, NULL, NULL, NULL, json_set(?, '$.deleted', (SELECT count(*) FROM audit WHERE at < ?)))`,
+    ).bind(retentionActor.sub, JSON.stringify({ days, cutoff }), cutoff),
+    env.DB.prepare(PURGE_AUDIT_SQL).bind(cutoff),
+    env.DB.prepare('UPDATE maintenance SET purging = 0 WHERE id = 1'),
+  ]);
+  // The row's own id, as the operator import reads its revisions'; the read-back is by that id,
+  // so a concurrent run's row is never mistaken for this one's.
+  const written = await env.DB.prepare('SELECT detail_json FROM audit WHERE id = ?')
+    .bind(row.meta.last_row_id)
+    .first<{ detail_json: string }>();
+  if (!written) throw new Error('the audit_purge row is missing after the purge');
+  return { cutoff, deleted: (JSON.parse(written.detail_json) as { deleted: number }).deleted };
+}
+
+/**
  * K12: a view of a top-level page is audited inline, before the response is
  * returned (`auditTopRead` awaits this). Lower levels write nothing, so
  * ordinary reads stay cheap.

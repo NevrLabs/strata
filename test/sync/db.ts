@@ -16,6 +16,8 @@ export interface SourceRow {
   path_prefix: string;
   last_applied_sha: string | null;
   cursor: string | null;
+  /** §6 (R2-P4 N3): the fairness sequence; a source that ran goes to the back. */
+  last_run_seq: number;
 }
 
 export async function seedSyncSource(input: {
@@ -44,6 +46,15 @@ export async function readSyncSource(id: number): Promise<SourceRow | null> {
     .bind(id)
     .first<Omit<SourceRow, 'project_id'> & { project_id?: number }>();
   return row ? { ...row, project_id: row.project_id ?? 1 } : null;
+}
+
+/**
+ * N3: remove a seeded source with its pages, so a test that lists every source
+ * (the tick) sees its own alone — the Bun preload shares one database per file.
+ */
+export async function removeSyncSource(id: number): Promise<void> {
+  await env.DB.prepare(`DELETE FROM pages WHERE sync_source_id = ?`).bind(id).run();
+  await env.DB.prepare(`DELETE FROM sync_sources WHERE id = ?`).bind(id).run();
 }
 
 /**

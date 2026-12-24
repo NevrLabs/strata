@@ -24,9 +24,11 @@ export const MAX_FETCHES = 45;
 /** Subrequests left in this invocation. Mutated by `take`, one per fetch. */
 export interface FetchBudget {
   remaining: number;
+  /** The tick's deadline and stop signal (N3, M1): every fetch of this budget is abandoned when it aborts. */
+  signal?: AbortSignal;
 }
 
-export const fetchBudget = (total = MAX_FETCHES): FetchBudget => ({ remaining: total });
+export const fetchBudget = (total = MAX_FETCHES, signal?: AbortSignal): FetchBudget => ({ remaining: total, signal });
 
 /** The invocation's fetch budget ran out; the reconcile audits it when a tree walk is the cause. */
 export class BudgetExhausted extends Error {
@@ -88,6 +90,7 @@ export async function installationToken(
   const response = await fetchImpl(`${API}/app/installations/${cfg.installationId}/access_tokens`, {
     method: 'POST',
     headers: githubHeaders(jwt),
+    signal: fetches.signal,
   });
   if (!response.ok) throw new Error(`installation token failed: ${response.status}`);
   const body = (await response.json()) as { token?: string };
@@ -120,6 +123,7 @@ export async function getBranchHead(
   take(fetches);
   const response = await fetchImpl(`${API}/repos/${repo}/git/ref/heads/${branch}`, {
     headers: githubHeaders(token),
+    signal: fetches.signal,
   });
   if (!response.ok) throw new Error(`ref ${repo}/${branch} failed: ${response.status}`);
   const body = (await response.json()) as { object?: { sha?: string } };
@@ -143,6 +147,7 @@ export async function getTree(
   take(fetches);
   const response = await fetchImpl(`${API}/repos/${repo}/git/trees/${sha}?recursive=1`, {
     headers: githubHeaders(token),
+    signal: fetches.signal,
   });
   if (!response.ok) throw new Error(`tree ${sha} failed: ${response.status}`);
   const body = (await response.json()) as { truncated?: boolean; tree?: RawTreeEntry[] };
@@ -170,6 +175,7 @@ async function rawTree(
   take(fetches);
   const response = await fetchImpl(`${API}/repos/${repo}/git/trees/${sha}`, {
     headers: githubHeaders(token),
+    signal: fetches.signal,
   });
   if (!response.ok) throw new Error(`tree ${sha} failed: ${response.status}`);
   const body = (await response.json()) as { tree?: RawTreeEntry[] };
@@ -228,6 +234,7 @@ export async function getBlob(
   take(fetches);
   const response = await fetchImpl(`${API}/repos/${repo}/git/blobs/${blobSha}`, {
     headers: githubHeaders(token),
+    signal: fetches.signal,
   });
   if (!response.ok) throw new Error(`blob ${blobSha} failed: ${response.status}`);
   const body = (await response.json()) as { content?: string };

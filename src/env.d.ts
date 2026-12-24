@@ -28,5 +28,9 @@ declare namespace Cloudflare {
     STRATA_OPERATORS?: string;
     /** R2 (G6): the deployment-set public origin for IdP-facing URLs; unset → request origin. */
     STRATA_PUBLIC_ORIGIN?: string;
+    /** N3 (design v0.8 §3.1, L2, §6.3): the control plane's service API — the site's tick releases its pull credential, takes its lease and queues builds there; unset → the site pulls nothing. */
+    STRATA_REGISTRY_URL?: string;
+    /** N3 (L6): the site's audit retention in days; unset or 0 keeps every row (the default). */
+    AUDIT_RETENTION_DAYS?: string;
   }
 }

@@ -106,6 +106,16 @@ describe('save (§6, K9)', () => {
     expect(error.head?.body_md).toBe('first');
   });
 
+  it('n3-save-stale-409-before-classify: a stale save that would read as a level drop is the 409 with the head, not the 403 (K9)', async () => {
+    const page = await freshPage('/stale-raised');
+    await saveRevision(classifier(4), { ...input('/stale-raised'), level: 2, base_revision_id: page.revision_id });
+
+    const refused = await failure(saveRevision(writer(2), { ...input('/stale-raised'), level: 1, base_revision_id: page.revision_id }));
+
+    expect(refused.status).toBe(409);
+    expect(refused.head).toMatchObject({ level: 2 });
+  });
+
   it('gives exactly one 200 and one 409 for two concurrent saves at one base (K9)', async () => {
     await seed();
     const base = await head(writer(1));

@@ -105,6 +105,83 @@ const conflict = (target: EditTarget): WriteError =>
         body_md: target.body_md,
       });
 
+/** §12.9 (M7): the stored author is a kind — never a person, never a session's name. */
+export const authorName = (actor: Reader): string => (actor.kind === 'agent' ? 'Agent' : 'Editor');
+
+/** What `admitRevision` decided about one web write of one page. */
+export interface Admission {
+  /** The page as the writer may see it; `null` when the path does not exist. */
+  target: EditTarget | null;
+  /** The head revision the checks saw — the one the caller's batch must swap on (F2, K9). */
+  base: number | null;
+  /** The level the revision lands at. */
+  level: number;
+  /** Who it lands as: the reader, or the IdP's refreshed answer for a level drop. */
+  actor: Reader;
+  /** True when the page's level changes: the audit row is a `classify`. */
+  levelChange: boolean;
+}
+
+/**
+ * §6, K2, K9: the rules every web write of one page passes — the editor's save and N3's upload
+ * (§6.4) — decided against the one head `readTarget` returns and handed back as `Admission.base`
+ * for the caller's own compare-and-swap. A path that exists but is hidden (archived, or above
+ * clearance) is a miss (K2); a git-synced page is read-only on the web (F11). The level: a new
+ * page's defaults to `min(top, clearance)` and a writer without `page:classify` cannot pick one
+ * (§6, F12); an existing page keeps its level when the write names none; a level above the
+ * clearance is refused; a drop is re-checked against the IdP against this row right before the
+ * write, and any level change needs `page:classify` with clearance for both sides (§6, K9). One
+ * copy of the rule: the two callers differ in their statements, never in their admission.
+ */
+export async function admitRevision(
+  reader: Reader,
+  path: string,
+  /** `base`: the head the caller edited, when it names one; the upload names none. */
+  input: { level: number | null; base?: number | null },
+  options: SaveOptions = {},
+): Promise<Admission> {
+  const row = await readTarget(path);
+  const target = visible(reader, row);
+  if (!target && row) throw new WriteError(404, 'not found');
+  if (target?.source === 'repo') throw new WriteError(409, 'this page is synced from git and read-only in Strata');
+  // F2/K9: a stale caller is answered with the conflict, before its level is judged against a
+  // head it never saw.
+  if (input.base !== undefined && input.base !== (target?.head_revision_id ?? null)) {
+    if (!target) throw new WriteError(404, 'not found');
+    throw conflict(target);
+  }
+
+  const fallback = Math.min(TOP_LEVEL, reader.clearance);
+  // §6: a new page's level defaults to min(top, the writer's clearance); a writer who cannot
+  // classify does not get to choose one at all. An existing page keeps its level when unnamed.
+  const level =
+    target === null
+      ? reader.perms.includes('page:classify') && input.level !== null
+        ? input.level
+        : fallback
+      : (input.level ?? target.level ?? fallback);
+  if (level > reader.clearance) throw new WriteError(403, `level must be 1..${reader.clearance}`);
+
+  // §6: a drop is re-checked against the IdP, against this row, right before the write; a refresh
+  // that cannot be verified leaves a reader that cannot classify.
+  let actor = reader;
+  if (target !== null && target.level !== null && level < target.level) {
+    if (!options.recheck) throw new WriteError(403, 'a level change needs page:classify');
+    actor = await options.recheck();
+    if (!canWrite(actor)) throw new WriteError(403, 'saving needs page:write');
+  }
+
+  const levelChange = target !== null && target.level !== level;
+  if (target !== null && levelChange) {
+    // §6: a level change needs page:classify and clearance for both sides.
+    if (!actor.perms.includes('page:classify')) throw new WriteError(403, 'a level change needs page:classify');
+    if (Math.max(target.level ?? 1, level) > actor.clearance) {
+      throw new WriteError(403, 'a level change needs clearance for both levels');
+    }
+  }
+  return { target, base: target?.head_revision_id ?? null, level, actor, levelChange };
+}
+
 export interface SaveInput {
   path: string;
   title: string;
@@ -171,45 +248,9 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
   const base = input.base_revision_id;
   if (base !== null && (!Number.isInteger(base) || base < 1)) throw new WriteError(400, 'bad base revision');
 
-  const row = await readTarget(path);
-  const target = visible(reader, row);
-  // A path that exists but is hidden (archived, or above clearance) is a miss (K2).
-  if (!target && row) throw new WriteError(404, 'not found');
-  if (target?.source === 'repo') throw new WriteError(409, 'this page is synced from git and read-only in Strata');
-  // §6/K9: the checks above and the CAS below must be about one head.
-  if (base !== (target?.head_revision_id ?? null)) {
-    if (!target) throw new WriteError(404, 'not found');
-    throw conflict(target);
-  }
-
-  // §6: a new page's level defaults to min(top, the writer's clearance); a
-  // writer who cannot classify does not get to choose one at all.
-  const fallback = Math.min(TOP_LEVEL, reader.clearance);
-  const level =
-    target === null
-      ? reader.perms.includes('page:classify') && input.level !== null
-        ? input.level
-        : fallback
-      : (input.level ?? target.level ?? fallback);
-  if (level > reader.clearance) throw new WriteError(403, `level must be 1..${reader.clearance}`);
-
-  // §6: a drop is re-checked against the IdP, against this row, right before the
-  // write; a refresh that cannot be verified leaves a reader that cannot classify.
-  let actor = reader;
-  if (target !== null && target.level !== null && level < target.level) {
-    if (!options.recheck) throw new WriteError(403, 'a level change needs page:classify');
-    actor = await options.recheck();
-    if (!canWrite(actor)) throw new WriteError(403, 'saving needs page:write');
-  }
-
-  const levelChange = target !== null && target.level !== level;
-  if (levelChange) {
-    // §6: a level change needs page:classify and clearance for both sides.
-    if (!actor.perms.includes('page:classify')) throw new WriteError(403, 'a level change needs page:classify');
-    if (Math.max(target.level ?? 1, level) > actor.clearance) {
-      throw new WriteError(403, 'a level change needs clearance for both levels');
-    }
-  }
+  // §6, K2, K9: the admission — the page as this writer may see it, the level, the actor — read
+  // against the head the statements below swap on.
+  const { target, level, actor, levelChange } = await admitRevision(reader, path, { level: input.level, base }, options);
 
   // L10: a new page's project is a function of its path; an existing page's
   // project is the one its own row carries (the namespace rule §4.2).
@@ -243,7 +284,7 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
       description,
       input.order,
       actor.sub ?? 'anonymous',
-      actor.kind === 'agent' ? 'Agent' : 'Editor',
+      authorName(actor),
       projectId,
       path,
       base,
