@@ -146,7 +146,7 @@ export async function tick(options: TickOptions = {}): Promise<TickReport> {
   } finally {
     // M1: not the tick's signal — a deadline or a stop has already aborted it, and a release
     // that carries it would never reach the registry (R2-3); its own, short one.
-    await releaseTickLease(registry, lease, fetchImpl).catch((error: unknown) => {
+    await releaseTickLease(registry, lease, fetchImpl, AbortSignal.timeout(RELEASE_TIMEOUT_MS)).catch((error: unknown) => {
       console.error('tick: the site lease was not released; it ends with its TTL', error);
     });
   }
