@@ -346,9 +346,13 @@ const rewrittenHref = (raw: string, context: RunContext): string | null =>
     ? (resolvePageLinkOnce(raw, context.currentPath, context.fromIndex)?.href ?? null)
     : null;
 
-/** Does an image's alternative text hold a link? Its tokens are the image's own. */
+/**
+ * Does an image's alternative text hold a link or an image? Its tokens are the
+ * image's own, and the HTML flattens both to text. A nested image is enough on
+ * its own, so nothing deeper needs a look.
+ */
 const holdsLink = (tokens: Token[]): boolean =>
-  tokens.some((token) => token.type === 'link_open' || holdsLink(token.children ?? []));
+  tokens.some((token) => token.type === 'link_open' || token.type === 'image');
 
 /**
  * The twin's parser has no `text_join`, and the renderer's alt text skips
@@ -522,8 +526,9 @@ function locateRun(body: string, from: number, to: number, content: string): { s
  * their place: every definition whose target is hidden, used or not, duplicate
  * or not. One that serves only images stays (m3): `[t]: ./pic.png` resolves
  * under `/docs/` like a page, and an image address is left as written (design
- * §3). A label any link uses loses its definition; `dropped` names those labels,
- * so that an image sharing one is written inline instead of left dangling.
+ * §3). An image inside another's alternative text does not count. A label any
+ * link uses loses its definition; `dropped` names those labels, so that an image
+ * sharing one is written inline instead of left dangling.
  */
 function hiddenDefinitions(
   body: string,
@@ -534,17 +539,19 @@ function hiddenDefinitions(
 ): { drops: Array<{ from: number; to: number; keep: string }>; dropped: Set<string> } {
   const linked = new Set<string>();
   const imaged = new Set<string>();
-  const uses = (children: Token[]): void => {
+  // An image inside an image's alternative text is text in the HTML, which never
+  // shows its address: it keeps no definition (RV5 B1). Only images have children.
+  const uses = (children: Token[], inAlt: boolean): void => {
     for (const token of children) {
       const label = (token.meta as { label?: string } | null)?.label;
-      if (label !== undefined) (token.type === 'image' ? imaged : linked).add(label);
-      if (token.children) uses(token.children);
+      if (label !== undefined && !(inAlt && token.type === 'image')) (token.type === 'image' ? imaged : linked).add(label);
+      if (token.children) uses(token.children, token.type === 'image');
     }
   };
   // The last line of the list item that opens on a line, for each such line.
   const itemEnds = new Map<number, number>();
   for (const token of tokens) {
-    if (token.children) uses(token.children);
+    if (token.children) uses(token.children, false);
     if (token.type === 'list_item_open' && token.map) {
       itemEnds.set(token.map[0], Math.max(itemEnds.get(token.map[0]) ?? 0, token.map[1]));
     }
@@ -589,8 +596,9 @@ function hiddenDefinitions(
  * - a table row that holds `]` or a hidden or rewritten link is re-spelled from
  *   its cells, so cells past the header's count, which the HTML never shows, are
  *   dropped;
- * - a block that hides or rewrites a link has its inline run rebuilt, and where
- *   the run cannot be mapped back to its source (R2-1) the block's markup is
+ * - a block that hides or rewrites a link, or holds an image with a link or an
+ *   image in its alternative text, has its inline run rebuilt, and where the
+ *   run cannot be mapped back to its source (R2-1) the block's markup is
  *   re-spelled over the block's own lines rather than returning its raw source.
  */
 export function markdownForReader(
@@ -666,7 +674,7 @@ export function markdownForReader(
     }
     // r5041805679, m4, B3: a run is also rebuilt for a visible link whose
     // target is rewritten, and for an image whose alternative text holds a link
-    // or whose definition was dropped.
+    // or an image, or whose definition was dropped.
     const needsRebuild =
       hidden ||
       children.some((child) =>
