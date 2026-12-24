@@ -253,6 +253,9 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
       await recordTrigger(reader, { projectId: project.id, project: slug, trigger: 'manual', buildId: queued.build.id, created: true });
     } catch (error) {
       failure = 'audit_refused';
+      await end('failed', 'audit_refused').catch((failureError: unknown) =>
+        console.error('trigger: the build end was not reported', failureError),
+      );
       throw error;
     }
 
@@ -285,7 +288,9 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
     throw error;
   } finally {
     if (!ended) {
-      // mutation: the build is not ended when the trigger throws (R2-2)
+      await end('failed', failure ?? 'trigger_failed').catch((failureError: unknown) =>
+        console.error('trigger: the build end was not reported', failureError),
+      );
     }
   }
 }
