@@ -451,13 +451,11 @@ export function markdownForReader(
     const inCode = (line: number): boolean => code.some(([start, end]) => line >= start && line < end);
     for (let index = 0; index < lines.length; index += 1) {
       if (inCode(index)) continue;
-      const match = lines[index]!.match(/^[ \t]{0,3}(?:(?:>[ \t]?)|(?:[-*+]|\d{1,9}[.)])[ \t]+)*\[([^\]]+)\]:/);
+      // MUTATION R3-1: the list marker and the next-line destination dropped.
+      const match = lines[index]!.match(/^[ \t]{0,3}(?:>[ \t]?)*\[([^\]]+)\]:/);
       if (!match) continue;
       if (!hiddenLabels.has(match[1]!.trim().replace(/\s+/g, ' ').toUpperCase())) continue;
       let end = index + 1;
-      const rest = lines[index]!.slice(match[0].length);
-      // A destination on the next line, then a title (or a wrapped destination).
-      if (rest.trim() === '' && end < lines.length && lines[end]!.trim() !== '') end += 1;
       while (end < lines.length && /^[ \t]+[^ \t]/.test(lines[end]!)) end += 1;
       drops.push([lineStarts[index]!, lineStarts[end] ?? body.length]);
       index = end - 1;
