@@ -369,7 +369,8 @@ describe('N3 — the manual trigger (§6.4)', () => {
   it('n3-trigger-deadline-spares-unstarted: a source the deadline never let start keeps its turn, and the build is not active', async () => {
     const { fake } = await rootSource('t/trigger-slow');
     const waiting = await seedSyncSource({ repo: 't/trigger-waiting', path_prefix: 'docs/' });
-    seeded.push(waiting);
+    const third = await seedSyncSource({ repo: 't/trigger-third', path_prefix: 'docs/' });
+    seeded.push(waiting, third);
     // The first source's last answer arrives after the deadline, so it ends with nothing left to fetch.
     const fetchImpl: typeof fetch = async (input, init) => {
       if (init?.signal?.aborted) throw init.signal.reason;
@@ -384,6 +385,8 @@ describe('N3 — the manual trigger (§6.4)', () => {
 
     expect((await readSyncSource(seeded[0]))!.last_run_seq).toBe(1);
     expect((await readSyncSource(waiting))!.last_run_seq).toBe(0);
+    expect((await readSyncSource(third))!.last_run_seq).toBe(0);
+    expect(result.errors).toEqual(['t/trigger-waiting: not started, the deadline passed', 't/trigger-third: not started, the deadline passed']);
     expect(result).toMatchObject({ pulled: 1, build: { state: 'failed', error_category: 'pull_failed' } });
   }, 10_000);
 
@@ -395,7 +398,8 @@ describe('N3 — the manual trigger (§6.4)', () => {
     const fake = fakeRegistry({ credential: cfg, github: github.fetch });
     const big = await seedSyncSource({ repo: 't/trigger-big', path_prefix: 'docs/' });
     const behind = await seedSyncSource({ repo: 't/trigger-behind', path_prefix: 'docs/' });
-    seeded.push(big, behind);
+    const last = await seedSyncSource({ repo: 't/trigger-last', path_prefix: 'docs/' });
+    seeded.push(big, behind, last);
 
     const result = await triggerProject(operator(), 'root', { registry: fake.registry, fetchImpl: fake.fetch });
 
@@ -403,8 +407,9 @@ describe('N3 — the manual trigger (§6.4)', () => {
     expect(github.counts.blob).toBe(MAX_FETCHES - 3);
     expect((await readSyncSource(big))!.last_run_seq).toBe(1);
     expect((await readSyncSource(behind))!.last_run_seq).toBe(0);
+    expect((await readSyncSource(last))!.last_run_seq).toBe(0);
     expect(fake.calls.filter((call) => call.path.endsWith('/credential'))).toHaveLength(1);
-    expect(result.errors).toEqual(['t/trigger-behind: not started, the fetch budget is spent']);
+    expect(result.errors).toEqual(['t/trigger-behind: not started, the fetch budget was spent', 't/trigger-last: not started, the fetch budget was spent']);
     expect(result).toMatchObject({ pulled: 1, build: { state: 'failed', error_category: 'pull_failed' } });
   });
 });

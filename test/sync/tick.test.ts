@@ -178,12 +178,27 @@ describe('N3 — the tick (§6.3)', () => {
     };
     const slow = await seed('t/slow');
     const waiting = await seed('t/waiting');
+    const third = await seed('t/third');
+    // What an operator reads: the Workers cron discards the report.
+    const logged: unknown[] = [];
+    const log = console.error;
+    console.error = (line: unknown) => {
+      logged.push(line);
+    };
 
-    const report = await tick({ registry: fake.registry, fetchImpl, deadlineMs: 200 });
+    let report;
+    try {
+      report = await tick({ registry: fake.registry, fetchImpl, deadlineMs: 200 });
+    } finally {
+      console.error = log;
+    }
 
-    expect(report.errors).toEqual([expect.stringMatching(/^t\/slow: the tick deadline passed/)]);
     expect((await readSyncSource(slow))!.last_run_seq).toBe(1);
     expect((await readSyncSource(waiting))!.last_run_seq).toBe(0);
+    expect((await readSyncSource(third))!.last_run_seq).toBe(0);
+    const unstarted = ['t/waiting: not started, the deadline passed', 't/third: not started, the deadline passed'];
+    expect(report.errors).toEqual([expect.stringMatching(/^t\/slow: the tick deadline passed/), ...unstarted]);
+    expect(logged).toEqual(expect.arrayContaining(unstarted));
   }, 10_000);
 
   it('n3-tick-aborted-releases-lease: a stopped tick still releases its lease', async () => {
