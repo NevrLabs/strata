@@ -6,8 +6,10 @@
  * no reachable HTML and its twin would serve `/a`. The guards stop new ones; the
  * deploy refuses to run while one exists, before any migration. The test reads
  * the workflow as text: the pool bundles the tests and runs them from `/bundle`,
- * so the file is inlined with Vite's `?raw`.
+ * so the file is inlined with Vite's `?raw`. R3-3: the query itself runs on the
+ * test D1 — SQLite — so the match is proved, not the string.
  */
+import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 
 import deploy from '../../.github/workflows/deploy.yml?raw';
@@ -23,6 +25,19 @@ describe('deploy refuses a stored .md page path (R2-2)', () => {
     expect(deploy).toContain("if [ \"${n:-1}\" != '0' ]; then");
     expect(deploy).toContain('::error::');
     expect(deploy).toMatch(/end in \.md[\s\S]*?exit 1/);
+  });
+
+  it('matches exactly the paths the write guards refuse (R3-3)', async () => {
+    const sql = deploy.match(/--command "(SELECT[^"]*)"/)?.[1] ?? '';
+    expect(sql).toContain(QUERY);
+    for (const path of ['/guide.md', '/Guide.MD', '/guide.Md', '/guide']) {
+      await env.DB.prepare('INSERT INTO pages (path) VALUES (?)').bind(path).run();
+    }
+    const count = await env.DB.prepare(sql).all<{ n: number }>();
+    expect(count.results).toEqual([{ n: 1 }]);
+    const where = sql.slice(sql.indexOf(' WHERE ') + 1);
+    const matched = await env.DB.prepare(`SELECT path FROM pages ${where}`).all<{ path: string }>();
+    expect(matched.results.map((row) => row.path)).toEqual(['/guide.md']);
   });
 
   it('runs before the migrations are applied', () => {
