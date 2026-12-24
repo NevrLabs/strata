@@ -40,6 +40,32 @@ describe('deploy refuses a stored .md page path (R2-2)', () => {
     expect(matched.results.map((row) => row.path)).toEqual(['/guide.md']);
   });
 
+  it('does not count an archived row (m1)', async () => {
+    const sql = deploy.match(/--command "(SELECT[^"]*)"/)?.[1] ?? '';
+    const count = async (): Promise<number> => (await env.DB.prepare(sql).all<{ n: number }>()).results[0]!.n;
+    const insert = (path: string, status: string) =>
+      env.DB.prepare('INSERT INTO pages (path, status) VALUES (?, ?)').bind(path, status).run();
+
+    const before = await count();
+    // Archived: no HTML to lose, and nothing in the product removes the row.
+    await insert('/archived.md', 'archived');
+    expect(await count()).toBe(before);
+    await insert('/live.md', 'published');
+    expect(await count()).toBe(before + 1);
+  });
+
+  // m2: with `--json`, wrangler prints the error on stdout. The pool has no child
+  // process, so the step's own grep is read from the workflow: its files, and its
+  // pattern against what wrangler prints.
+  it('lets a database with no pages table pass, whichever stream says so (m2)', () => {
+    const grep = deploy.match(/if grep -qi '([^']*)' ([^;]*); then/);
+    expect(grep?.[2]?.split(' ')).toEqual(['/tmp/md-paths.json', '/tmp/md-paths.err']);
+    const missing = new RegExp(grep![1]!, 'i');
+    expect(missing.test('{"error":{"text":"no such table: pages: SQLITE_ERROR"}}')).toBe(true);
+    expect(missing.test('{"error":{"text":"no such column: status: SQLITE_ERROR"}}')).toBe(false);
+    expect(missing.test('{"error":{"text":"Authentication error"}}')).toBe(false);
+  });
+
   it('runs before the migrations are applied', () => {
     const at = deploy.indexOf('--command "SELECT count(*) AS n FROM pages WHERE path');
     expect(at).toBeGreaterThan(-1);

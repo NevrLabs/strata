@@ -1,7 +1,9 @@
+import MarkdownIt from 'markdown-it';
 import { describe, expect, it } from 'vitest';
 
 import { GET as llms } from '../../src/plugin/routes/llms';
 import { GET as twin } from '../../src/plugin/routes/twin';
+import { markdownForReader, pageLinks, renderMarkdown } from '../../src/render/markdown';
 import { listAudit } from '../../src/store/audit';
 import { importPages } from '../../src/store/import';
 import { anonymousReader, type Reader } from '../../src/store/types';
@@ -46,6 +48,40 @@ const agentAt = (clearance: number): Reader => ({
   clearance: clearance,
   perms: [],
 });
+
+/** A link to a page the anonymous reader may not see. */
+const X = '[x](/docs/internal)';
+
+/** The twin's body, without its frontmatter. */
+const twinBody = async (slug: string): Promise<string> => {
+  const text = await (await twinCall(slug)).response.text();
+  return text.slice(text.indexOf('\n---\n\n') + '\n---\n\n'.length);
+};
+
+/**
+ * One public page per case, `/<prefix>-<name>`, and the anonymous reader's twin
+ * of each compared whole: a red run shows every form that is still wrong.
+ */
+const expectTwins = async (
+  prefix: string,
+  order: number,
+  cases: Array<[name: string, body: string, twin: string]>,
+): Promise<void> => {
+  await seed();
+  await importPages(
+    operator(),
+    cases.map(([name, body], index) => ({
+      path: `/${prefix}-${name}`,
+      title: `${prefix} ${name}`,
+      level: 1,
+      order: order + index,
+      body_md: body,
+    })),
+  );
+  const served: Record<string, string> = {};
+  for (const [name] of cases) served[name] = await twinBody(`${prefix}-${name}`);
+  expect(served).toEqual(Object.fromEntries(cases.map(([name, , expected]) => [name, expected])));
+};
 
 describe('the Markdown twin (F1)', () => {
   it('f1-twin-hidden-vs-missing: a hidden twin and a missing twin are the one 404', async () => {
@@ -394,6 +430,211 @@ describe('the Markdown twin (F1)', () => {
     expect(body).toContain('`` `a` ``');
     expect(body).toContain('](<https://example.com/a(b)>)');
     expect(body).toContain('](<https://example.com/i(1).png>)');
+  });
+
+  it('f1-twin-body-def-forms: a hidden definition is dropped in every form the parser reads (B1)', async () => {
+    const dropped = 'x end\n\n';
+    await expectTwins('def', 60, [
+      ['quote-two-spaces', '[x][s] end\n\n>   [s]: /docs/internal\n', dropped],
+      ['quote-three-spaces', '[x][s] end\n\n>    [s]: /docs/internal\n', dropped],
+      ['quote-nested', '[x][s] end\n\n>  > [s]: /docs/internal\n', dropped],
+      // The first definition wins, so `x` is a visible link and stays as stored.
+      ['duplicate', '[x][s]\n\n[s]: /docs/public\n[s]: /docs/internal\n', '[x][s]\n\n[s]: /docs/public\n'],
+      ['escaped-bracket', '[x][a\\]b] end\n\n[a\\]b]: /docs/internal\n', dropped],
+      ['two-line-label', '[x][a b] end\n\n[a\nb]: /docs/internal\n', dropped],
+      ['eszett', '[x][ß] end\n\n[ẞ]: /docs/internal\n', dropped],
+      ['theta', '[x][θ] end\n\n[ϴ]: /docs/internal\n', dropped],
+      ['lone-cr', '[x][s] end\r\r[s]: /docs/internal\r', dropped],
+      ['title-next-line', '[x][s] end\n\n[s]: /docs/internal\n"see /docs/internal"\n', dropped],
+      ['title-wraps', '[x][s] end\n\n[s]: /docs/internal "see\n/docs/internal"\n', dropped],
+      [
+        'quote-title',
+        '[x][s] end\n\n> [s]: /docs/internal\n> "see /docs/internal"\n>\n> tail\n',
+        'x end\n\n>\n> tail\n',
+      ],
+      // R5-3: the lines after a definition stay, and stay in their list item.
+      [
+        'item-text',
+        '[x][s] end\n\n- [s]: /docs/internal\n  ordinary text\n  - nested item\n',
+        'x end\n\n- \n  ordinary text\n  - nested item\n',
+      ],
+      ['item-blank', '[x][s] end\n\n- [s]: /docs/internal\n\n  ordinary text\n', 'x end\n\n- \n  ordinary text\n'],
+      ['item-alone', '[x][s] end\n\n- [s]: /docs/internal\n- other item\n', 'x end\n\n- other item\n'],
+      // R5-7: a visible definition's title is not read as another definition.
+      [
+        'visible-title',
+        '[x][s]\n[y][t] end\n\n[s]: /docs/internal\n[t]: /docs/public "title\n    [s]: innocuous\n    end"\n',
+        'x\n[y](/docs/public "title&#10;[s]: innocuous&#10;end") end\n\n[t]: /docs/public "title\n    [s]: innocuous\n    end"\n',
+      ],
+      // m3: a definition only images use stays; one a link uses goes.
+      ['image-only', '![p][t] end\n\n[t]: ./pic.png\n', '![p][t] end\n\n[t]: ./pic.png\n'],
+      ['image-shared', '[x][t] end\n\n![p][t]\n\n[t]: /docs/internal\n', 'x end\n\n![p][t]\n\n'],
+      ['image-shared-run', '[x][t] ![p][t]\n\n[t]: /docs/internal\n', 'x ![p]()\n\n'],
+    ]);
+  });
+
+  it('f1-twin-body-row: a table row is rebuilt from its cells (B2)', async () => {
+    const head = '| a | b |\n|---|---|\n';
+    await expectTwins('row', 90, [
+      ['code-first', `${head}| \`${X}\` | ${X} |\n`, `${head}| \`${X}\` | x |\n`],
+      ['escaped-first', `${head}| \\${X} | ${X} |\n`, `${head}| \\[x\\](/docs/internal) | x |\n`],
+      ['overflow', `| a |\n|---|\n| t | ${X} |\n`, '| a |\n|---|\n| t |\n'],
+      ['title-in-definition', `[s]: /docs/internal "${X}"\n${head}| text | ${X} |\n`, `${head}| text | x |\n`],
+      // R5-1: what surrounds the table survives.
+      [
+        'surroundings',
+        `Preface\n\n${head}| plain | ${X} \\| y |\n\nAfterword\n`,
+        `Preface\n\n${head}| plain | x \\| y |\n\nAfterword\n`,
+      ],
+      ['title-in-cell', `${head}| [ok](/docs/public "t") | ${X} |\n`, `${head}| [ok](/docs/public "t") | x |\n`],
+      ['header', `| ${X} | [ok](/docs/public) |\n|---|---|\n| a | b |\n`, `| x | [ok](/docs/public) |\n|---|---|\n| a | b |\n`],
+      ['code-pipe', `| a |\n|---|\n| \`c \\| d\` ${X} |\n`, '| a |\n|---|\n| `c \\| d` x |\n'],
+      ['quoted', `> | a |\n> |---|\n> | ${X} |\n`, '> | a |\n> |---|\n> | x |\n'],
+    ]);
+  });
+
+  it('f1-twin-body-alt: a link in an image\'s alternative text is its text (B3)', async () => {
+    await expectTwins('alt', 100, [
+      ['link', `![a ${X}](/i.png)\n`, '![a x](/i.png)\n'],
+      ['escape', `![c \\* d ${X}](/i.png)\n`, '![c \\* d x](/i.png)\n'],
+    ]);
+  });
+
+  it('f1-twin-body-splice-newline: the fail-closed splice keeps the next block apart (M1)', async () => {
+    await expectTwins('newline', 105, [
+      ['heading', `- - ${X} a\n      next\n# Heading\n`, 'x a\nnext\n# Heading\n'],
+      ['fence', `- - ${X} a\n      next\n\`\`\`\ncode\n\`\`\`\n`, 'x a\nnext\n```\ncode\n```\n'],
+    ]);
+  });
+
+  it('f1-twin-body-ordered: text a removed link leaves at a line start stays text (R5-4)', async () => {
+    await expectTwins('start', 110, [['ordered', '[1](/docs/internal). Item\n', '1\\. Item\n']]);
+  });
+
+  it('f1-twin-body-title: a visible link and an image keep their titles (R5-5)', async () => {
+    await expectTwins('title', 115, [
+      [
+        'beside-hidden',
+        `${X} and [ok](/docs/public "t") ![i](/i.png "u")\n`,
+        'x and [ok](/docs/public "t") ![i](/i.png "u")\n',
+      ],
+      ['quote', `${X} [ok](/docs/public 'say "hi"')\n`, 'x [ok](/docs/public "say \\"hi\\"")\n'],
+    ]);
+    const index = { currentPath: '/guide', visible: new Set(['/guide/public']), fromIndex: true };
+    expect(markdownForReader('[ok](./public "t")\n', index)).toBe('[ok](/docs/guide/public "t")\n');
+  });
+
+  it('f1-twin-body-html-suffix: a visible .html link names the page the HTML names (m4)', async () => {
+    await expectTwins('suffix', 120, [
+      [
+        'html',
+        '[ok](/docs/public.html) and [more](/docs/public.html#s)\n',
+        '[ok](/docs/public) and [more](/docs/public#s)\n',
+      ],
+    ]);
+  });
+
+  it('f1-twin-body-perf: many blocks and one hidden definition stay linear (R5-6)', { timeout: 60_000 }, async () => {
+    await seed();
+    await importPages(operator(), [
+      {
+        path: '/perf',
+        title: 'Perf',
+        level: 1,
+        order: 125,
+        body_md: `${'short line\n\n'.repeat(30_000)}[x][s]\n\n[s]: /docs/internal\n`,
+      },
+    ]);
+    // The clock only advances across I/O: the audit read before the call and
+    // after it brackets the rendering.
+    await listAudit(operator(), 1);
+    const started = Date.now();
+    const body = await twinBody('perf');
+    await listAudit(operator(), 1);
+    const elapsed = Date.now() - started;
+
+    expect(body).not.toContain('/docs/internal');
+    expect(elapsed).toBeLessThan(3000);
+  });
+
+  it('f1-twin-fuzz: the twin never shows or links what the HTML hides (K3)', { timeout: 60_000 }, () => {
+    // The lane's differential fuzz: the twin against the HTML renderer, same body
+    // and reader. LEAK: the HTML never shows the hidden destination and the twin
+    // source does. LIVE: the twin, rendered with every link allowed, links it.
+    const PUBLIC = new Set(['/guide', '/public']);
+    const options = (body: string) => ({
+      currentPath: '/guide',
+      visible: new Set(pageLinks(body, '/guide').filter((path) => PUBLIC.has(path))),
+    });
+    const everything = new MarkdownIt();
+
+    // mulberry32: a plain LCG repeats documents after a short cycle.
+    let seedState = 1;
+    const rnd = (): number => {
+      seedState = (seedState + 0x6d2b79f5) | 0;
+      let t = Math.imul(seedState ^ (seedState >>> 15), 1 | seedState);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(list: readonly T[]): T => list[Math.floor(rnd() * list.length)]!;
+    const times = (max: number, make: () => string): string[] => Array.from({ length: 1 + Math.floor(rnd() * max) }, make);
+
+    const inline = (): string =>
+      pick([
+        X, X, 'word', '[ok](/docs/public)', '[x][s]', '[y][t]', '`' + X + '`', '\\' + X,
+        '![im ' + X + '](/i.png)', '**' + X + '**', 'a &amp; b', X + ' \\| z', '1', '. dot',
+        '# h', '- d', '[1](/docs/internal). Item', '*e*', '![p][t]',
+      ]);
+    const run = (): string => times(3, inline).join(pick([' ', ' ', '\n', '']));
+    const definition = (): string =>
+      pick([
+        '[s]: /docs/internal', '[s]:\n/docs/internal', '[s]: /docs/internal "t"',
+        '[s]: /docs/internal\n"ti internal"', '[s]: /docs/internal "' + X + '"',
+        '[t]: /docs/public', '[t]: /docs/public "a\n  b"',
+        '[t]: /docs/public\n[s]: /docs/internal', '[s]: /docs/public\n[s]: /docs/internal',
+        '[s]: /docs/internal\npara',
+      ]);
+    const cell = (): string => run().replace(/\n/g, ' ');
+    // Up to three cells under two headers: the third has no token.
+    const table = (): string => '| a | b |\n|---|---|\n' + times(2, () => '| ' + times(3, cell).join(' | ') + ' |').join('\n');
+    const leaf = (): string =>
+      pick([
+        run, run, definition, definition, table,
+        () => '```\n' + run() + '\n```',
+        () => '## ' + cell(),
+        () => cell() + '\n---',
+        () => '    ' + cell(),
+      ])();
+    const prefix = (first: string, rest: string) => (text: string): string =>
+      text.split('\n').map((line, index) => (index ? rest : first) + line).join('\n');
+    const same = (text: string): string => text;
+    const wrap = (text: string): string =>
+      pick([same, same, same, prefix('> ', '> '), prefix('>   ', '>   '), prefix('- ', '  '), prefix('1. ', '   ')])(text);
+    const document = (): string => {
+      const text = times(4, () => wrap(wrap(leaf()))).join(pick(['\n\n', '\n\n', '\n'])) + '\n';
+      return rnd() < 0.15 ? text.replace(/\n/g, '\r\n') : text;
+    };
+
+    // Heading ids are built from the source, so they are left out.
+    const noId = (page: string): string => page.replace(/ id="[^"]*"/g, '');
+    const found: Array<[kind: 'LEAK' | 'LIVE', body: string, twin: string]> = [];
+    const seen = new Set<string>();
+    for (let index = 0; index < 4000; index += 1) {
+      const body = document();
+      if (seen.has(body)) continue;
+      seen.add(body);
+      const served = markdownForReader(body, options(body));
+      const page = noId(renderMarkdown(body, options(body)).html);
+      if (!page.includes('internal') && served.includes('internal')) found.push(['LEAK', body, served]);
+      if (/<a href="\/docs\/internal/.test(everything.render(served))) found.push(['LIVE', body, served]);
+    }
+
+    expect(seen.size).toBeGreaterThan(3000);
+    expect({
+      LEAK: found.filter(([kind]) => kind === 'LEAK').length,
+      LIVE: found.filter(([kind]) => kind === 'LIVE').length,
+      shortest: found.sort((a, b) => a[1].length - b[1].length).slice(0, 6),
+    }).toEqual({ LEAK: 0, LIVE: 0, shortest: [] });
   });
 
   it('f1-llms-teaser-escaped: a teaser title is plain text on one line (r5041293686)', async () => {
