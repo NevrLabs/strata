@@ -407,7 +407,7 @@ export function markdownForReader(
   body: string,
   options: { currentPath: string; visible: ReadonlySet<string>; fromIndex?: boolean },
 ): string {
-  const env: { references?: Record<string, { href?: string }> } = {};
+  const env: Record<string, unknown> = {};
   const tokens = mdTwin.parse(body, env);
   const context: RunContext = {
     currentPath: options.currentPath,
@@ -424,7 +424,8 @@ export function markdownForReader(
   // its label and dropped with its continuation lines.
   const drops: Array<[number, number]> = [];
   const hiddenLabels = new Set<string>();
-  for (const [label, reference] of Object.entries(env.references ?? {})) {
+  const references = (env.references ?? {}) as Record<string, { href?: string }>;
+  for (const [label, reference] of Object.entries(references)) {
     const link = resolvePageLinkOnce(String(reference.href ?? ''), options.currentPath, options.fromIndex);
     if (link && !options.visible.has(link.path)) hiddenLabels.add(label);
   }
