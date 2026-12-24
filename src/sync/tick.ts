@@ -267,7 +267,7 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
       if (error instanceof ControlPlaneError && (error.status === 404 || error.status === 409)) {
         throw new TriggerError(409, `the control plane does not know project ${slug}`);
       }
-      if (error instanceof ControlPlaneError && error.status >= 500) await endLostBuild(reader, registry, event, fetchImpl);
+      if (error instanceof ControlPlaneError && error.status >= 600) await endLostBuild(reader, registry, event, fetchImpl);
       throw error;
     }
   };
