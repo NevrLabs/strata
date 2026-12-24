@@ -96,8 +96,8 @@ export async function queueBuildOnce(operator: Operator, input: QueueBuildInput)
   if (input.kind !== 'ingest' || input.mode !== 'server') throw new RegistryError(404, 'not found');
   const db = registryDb();
   const projectId = input.project_id ?? null;
-  // §4.1: generation is static builds only; a server build has no fence.
-  const generation = input.mode === 'static' ? (input.generation ?? null) : null;
+  // §4.1: generation is static builds only; this route is server ingest, so no fence.
+  const generation = null;
   const noneQueued = `NOT EXISTS (
     SELECT 1 FROM builds WHERE site_id = ? AND project_id IS ? AND kind = ? AND state = 'queued'
   )`;
