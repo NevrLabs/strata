@@ -316,11 +316,15 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
     // The tick's bound on the pull too: a live ingest is over long before `STALE_QUEUED_MS`.
     const fetches = fetchBudget(MAX_FETCHES, AbortSignal.timeout(options.deadlineMs ?? TICK_DEADLINE_MS));
     for (const source of sources) {
-      // As the tick: past the deadline no further source starts, so those keep their turn — and
-      // a build that did not pull them all is not `active`.
-      if (fetches.signal?.aborted) {
+      // As the tick: with the fetch budget spent or past the deadline no further source starts, so
+      // those keep their turn (R2-P4 N3) — and a build that did not pull them all is not `active`.
+      const unstarted =
+        fetches.remaining <= 0 ? 'the fetch budget is spent'
+        : fetches.signal?.aborted ? 'the deadline passed'
+        : null;
+      if (unstarted !== null) {
         failure ??= 'pull_failed';
-        result.errors.push(`${source.repo}: not started, the deadline passed`);
+        result.errors.push(`${source.repo}: not started, ${unstarted}`);
         break;
       }
       try {
