@@ -83,6 +83,30 @@ mdTwin.block.ruler.at(
   { alt: [] },
 );
 
+/**
+ * B2: where each table row starts, past its blockquote markers and list indent,
+ * also from the parser. A marker there can be cell text: `table` runs before
+ * `list`, so `1. a \\| b` over `---` is a table.
+ */
+const tableRule = mdTwin.block.ruler.__rules__.find((rule) => rule.name === 'table');
+if (!tableRule) throw new Error('markdown-it has no `table` block rule: the Markdown twin cannot find rows');
+const parseTable = tableRule.fn;
+
+mdTwin.block.ruler.at(
+  'table',
+  (state, startLine, endLine, silent) => {
+    const first = state.tokens.length;
+    const found = parseTable(state, startLine, endLine, silent);
+    for (const token of state.tokens.slice(first)) {
+      if (token.type === 'tr_open' && token.map) {
+        token.meta = { at: state.bMarks[token.map[0]]! + state.tShift[token.map[0]]! };
+      }
+    }
+    return found;
+  },
+  { alt: tableRule.alt },
+);
+
 /** Percent-encoded segments are decoded before lookup, segment by segment. */
 const decodeSegments = (pathname: string): string =>
   pathname
@@ -158,15 +182,20 @@ const linkTokens = (tokens: Token[]): Token[] =>
   tokens.flatMap((token) => (token.type === 'inline' && token.children ? token.children : []));
 
 /**
- * K3: the page paths a body links to, so one store query can decide which links
- * this reader may follow. Parsing twice (here and in `renderMarkdown`) costs a
- * fraction of a millisecond and keeps both passes dumb.
+ * K3: the page paths a body links to or defines, so one store query can decide
+ * which this reader may follow. A definition no link uses is asked about too:
+ * the twin drops only those whose target is hidden. Parsing twice (here and in
+ * `renderMarkdown`) costs a fraction of a millisecond and keeps both passes dumb.
  */
 export function pageLinks(body: string, currentPath: string, fromIndex = false): string[] {
+  const env: Record<string, unknown> = {};
+  const hrefs = linkTokens(mdTwin.parse(body, env))
+    .filter((token) => token.type === 'link_open')
+    .map((token) => String(token.attrGet('href') ?? ''));
+  for (const definition of (env as TwinEnv).definitions ?? []) hrefs.push(definition.href);
   const found = new Set<string>();
-  for (const token of linkTokens(md.parse(body, {}))) {
-    if (token.type !== 'link_open') continue;
-    const path = resolvePageLink(String(token.attrGet('href') ?? ''), currentPath, fromIndex);
+  for (const href of hrefs) {
+    const path = resolvePageLink(href, currentPath, fromIndex);
     if (path) found.add(path);
   }
   return [...found];
@@ -303,8 +332,6 @@ interface RunContext {
   currentPath: string;
   visible: ReadonlySet<string>;
   fromIndex: boolean;
-  /** Labels whose definition was dropped: nothing may spell its target again. */
-  dropped: ReadonlySet<string>;
   /** A table cell: no block syntax starts in it, and a bare `|` would end it. */
   cell?: boolean;
 }
@@ -417,15 +444,14 @@ function inlineMarkdown(children: Token[], context: RunContext): string {
         markup(target(link?.href ?? '', link?.title ?? ''));
         break;
       }
-      case 'image': {
+      case 'image':
         // B3: the alternative text as the renderer emits it, so a link inside it
-        // is its text. An image that shares a dropped definition has no target.
-        const gone = context.dropped.has((token.meta as { label?: string } | null)?.label ?? '');
+        // is its text. Always inline: the address is left as written, also when
+        // the definition it came from was dropped.
         markup('![');
         literal(escapeMd(md.renderer.renderInlineAsText(joinSpecials(token.children ?? []), md.options, {})));
-        markup(gone ? target('', '') : target(String(token.attrGet('src') ?? ''), String(token.attrGet('title') ?? '')));
+        markup(target(String(token.attrGet('src') ?? ''), String(token.attrGet('title') ?? '')));
         break;
-      }
       default:
         literal(escapeMd(token.content));
     }
@@ -495,15 +521,16 @@ function locateRun(body: string, from: number, to: number, content: string): { s
  * The definitions to take out (K3, B1), as source ranges with what stays in
  * their place: every definition whose target is hidden, used or not, duplicate
  * or not. One that serves only images stays (m3): `[t]: ./pic.png` resolves
- * under `/docs/` like a page, and the HTML shows an image's source anyway. A
- * label any link uses loses its definition, whatever that costs an image.
+ * under `/docs/` like a page, and an image address is left as written (design
+ * §3). A label any link uses loses its definition; `dropped` names those labels,
+ * so that an image sharing one is written inline instead of left dangling.
  */
 function hiddenDefinitions(
   body: string,
   lineStarts: number[],
   tokens: Token[],
   env: TwinEnv,
-  context: Omit<RunContext, 'dropped'>,
+  context: RunContext,
 ): { drops: Array<{ from: number; to: number; keep: string }>; dropped: Set<string> } {
   const linked = new Set<string>();
   const imaged = new Set<string>();
@@ -557,7 +584,8 @@ function hiddenDefinitions(
  * page. Every span comes from the parser, not from a second reading of the
  * source. The source stays byte for byte (line endings become `\n`, which is
  * what the parser counts) except:
- * - a definition whose target is hidden is dropped with its lines;
+ * - a definition whose target is hidden is dropped with its lines, and an image
+ *   that used its label is written inline;
  * - a table row that holds `]` or a hidden or rewritten link is re-spelled from
  *   its cells, so cells past the header's count, which the HTML never shows, are
  *   dropped;
@@ -572,7 +600,7 @@ export function markdownForReader(
   const body = source.replace(/\r\n?/g, '\n');
   const env: Record<string, unknown> = {};
   const tokens = mdTwin.parse(body, env);
-  const reader = {
+  const context: RunContext = {
     currentPath: options.currentPath,
     visible: options.visible,
     fromIndex: options.fromIndex ?? false,
@@ -584,8 +612,7 @@ export function markdownForReader(
 
   // The definitions are in source order and the cursor only moves forward, so
   // one pointer walks them.
-  const { drops, dropped } = hiddenDefinitions(body, lineStarts, tokens, env as TwinEnv, reader);
-  const context: RunContext = { ...reader, dropped };
+  const { drops, dropped } = hiddenDefinitions(body, lineStarts, tokens, env as TwinEnv, context);
   let next = 0;
   const emit = (from: number, to: number): string => {
     if (to <= from) return '';
@@ -603,17 +630,18 @@ export function markdownForReader(
   let out = '';
   let cursor = 0;
   // B2: a table row is rebuilt from its cell tokens, never found by text.
-  let row: { from: number; to: number; cells: string[]; changed: boolean } | null = null;
+  let row: { from: number; at: number; to: number; cells: string[]; changed: boolean } | null = null;
   for (const token of tokens) {
     if (token.type === 'tr_open' && token.map) {
-      row = { from: lineStarts[token.map[0]]!, to: lineStarts[token.map[1]] ?? body.length, cells: [], changed: false };
+      const from = lineStarts[token.map[0]]!;
+      const to = lineStarts[token.map[1]] ?? body.length;
+      row = { from, at: (token.meta as { at: number }).at, to, cells: [], changed: false };
     }
     if (token.type === 'tr_close' && row) {
       const stored = body.slice(row.from, row.to);
       // A link needs a `]`, also in an overflow cell, which has no token.
       if (row.changed || stored.includes(']')) {
-        const lead = stored.match(/^[ \t]*(?:(?:>[ \t]?|[-*+][ \t]+|\d{1,9}[.)][ \t]+)[ \t]*)*/)![0];
-        out += emit(cursor, row.from) + `${lead}| ${row.cells.join(' | ')} |${stored.endsWith('\n') ? '\n' : ''}`;
+        out += emit(cursor, row.at) + `| ${row.cells.join(' | ')} |${stored.endsWith('\n') ? '\n' : ''}`;
         cursor = row.to;
       }
       row = null;
@@ -637,13 +665,15 @@ export function markdownForReader(
       hidden = true;
     }
     // r5041805679, m4, B3: a run is also rebuilt for a visible link whose
-    // target is rewritten, and for an image whose alternative text holds a link.
+    // target is rewritten, and for an image whose alternative text holds a link
+    // or whose definition was dropped.
     const needsRebuild =
       hidden ||
       children.some((child) =>
         child.type === 'link_open'
           ? rewrittenHref(String(child.attrGet('href') ?? ''), context) !== null
-          : child.type === 'image' && holdsLink(child.children ?? []),
+          : child.type === 'image' &&
+            (holdsLink(child.children ?? []) || dropped.has((child.meta as { label?: string } | null)?.label ?? '')),
       );
     if (row) {
       row.changed ||= needsRebuild;
