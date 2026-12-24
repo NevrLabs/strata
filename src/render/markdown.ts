@@ -218,16 +218,18 @@ const MD_SPECIAL = /[\\`*_~[\]|]/g;
 const escapeMd = (text: string): string => text.replace(MD_SPECIAL, '\\$&');
 
 /**
- * r5041293692: a rebuilt run that opens a block must not become block syntax —
- * `[1. Item](hidden)` becomes `1\. Item`, not a list, `[# H](hidden)` `\# H`.
+ * r5041293692 / r5041805645: literal text at a line start must not become block
+ * syntax — `[1. Item](hidden)` becomes `1\. Item`, `[# H](hidden)` `\# H`, also
+ * on a line that removing a link exposed after a soft break. Generated markup
+ * (a code span's fence) is never escaped (r5041805649).
  */
-function escapeBlockStart(text: string): string {
-  const lead = text.match(/^(\s*)([\s\S]*)$/);
-  if (!lead) return text;
+function escapeBlockStart(line: string): string {
+  const lead = line.match(/^(\s*)([\s\S]*)$/);
+  if (!lead) return line;
   const space = lead[1]!;
   const rest = lead[2]!;
   const marker = rest.match(/^(#{1,6}|[-*+]|\d{1,9}[.)]|>|`{3,}|~{3,}|={3,}|-{3,}|_{3,}|\|)(?=\s|$)/);
-  if (!marker) return text;
+  if (!marker) return line;
   const head = marker[1]!;
   const at = /^\d/.test(head) ? head.length - 1 : 0;
   return space + rest.slice(0, at) + '\\' + rest.slice(at);
@@ -268,6 +270,13 @@ interface RunContext {
 function inlineMarkdown(children: Token[], context: RunContext): string {
   let out = '';
   const hrefs: string[] = [];
+  const atLineStart = (): boolean => out === '' || out.endsWith('\n');
+  /** Literal text: Markdown-escaped, and as a block marker wherever a line starts. */
+  const literal = (text: string): void => {
+    const lines = text.split('\n');
+    out += atLineStart() ? escapeBlockStart(lines[0]!) : lines[0]!;
+    for (const line of lines.slice(1)) out += '\n' + escapeBlockStart(line);
+  };
   for (const token of children) {
     if (token.hidden) {
       if (token.type === 'link_open') hrefs.push('');
@@ -276,10 +285,10 @@ function inlineMarkdown(children: Token[], context: RunContext): string {
     }
     switch (token.type) {
       case 'text':
-        out += escapeMd(token.content);
+        literal(escapeMd(token.content));
         break;
       case 'text_special':
-        out += token.markup;
+        literal(token.markup);
         break;
       case 'code_inline':
         out += codeSpan(token.content, token.markup);
@@ -314,10 +323,10 @@ function inlineMarkdown(children: Token[], context: RunContext): string {
         out += `![${escapeMd(token.content)}](${destination(String(token.attrGet('src') ?? ''))})`;
         break;
       default:
-        out += escapeMd(token.content);
+        literal(escapeMd(token.content));
     }
   }
-  return escapeBlockStart(out);
+  return out;
 }
 
 /**
@@ -421,7 +430,9 @@ export function markdownForReader(
 
   // Reference definitions have no token of their own (markdown-it records them
   // in `env.references` only): a definition whose target is hidden is found by
-  // its label and dropped with its continuation lines.
+  // its label — at a block start, inside a list item or a blockquote, with its
+  // destination on the next line (R3-1) — and dropped with its continuation
+  // lines. Lines inside fenced or indented code are never touched (r5041805656).
   const drops: Array<[number, number]> = [];
   const hiddenLabels = new Set<string>();
   const references = (env.references ?? {}) as Record<string, { href?: string }>;
@@ -431,20 +442,25 @@ export function markdownForReader(
   }
   if (hiddenLabels.size > 0) {
     const lines = body.split('\n');
-    let offset = 0;
+    const code: Array<[number, number]> = [];
+    for (const token of tokens) {
+      if ((token.type === 'fence' || token.type === 'code_block' || token.type === 'html_block') && token.map) {
+        code.push([token.map[0], token.map[1]]);
+      }
+    }
+    const inCode = (line: number): boolean => code.some(([start, end]) => line >= start && line < end);
     for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index]!;
-      const start = offset;
-      offset += line.length + 1;
-      const match = line.match(/^[ \t]{0,3}(?:>[ \t]?)*\[([^\]]+)\]:/);
+      if (inCode(index)) continue;
+      const match = lines[index]!.match(/^[ \t]{0,3}(?:(?:>[ \t]?)|(?:[-*+]|\d{1,9}[.)])[ \t]+)*\[([^\]]+)\]:/);
       if (!match) continue;
       if (!hiddenLabels.has(match[1]!.trim().replace(/\s+/g, ' ').toUpperCase())) continue;
-      let end = offset;
-      while (index + 1 < lines.length && /^[ \t]+[^ \t]/.test(lines[index + 1]!)) {
-        index += 1;
-        end += lines[index]!.length + 1;
-      }
-      drops.push([start, Math.min(end, body.length)]);
+      let end = index + 1;
+      const rest = lines[index]!.slice(match[0].length);
+      // A destination on the next line, then a title (or a wrapped destination).
+      if (rest.trim() === '' && end < lines.length && lines[end]!.trim() !== '') end += 1;
+      while (end < lines.length && /^[ \t]+[^ \t]/.test(lines[end]!)) end += 1;
+      drops.push([lineStarts[index]!, lineStarts[end] ?? body.length]);
+      index = end - 1;
     }
   }
   const emit = (from: number, to: number): string => {
@@ -481,7 +497,17 @@ export function markdownForReader(
       }
       hidden = true;
     }
-    if (!hidden) continue;
+    // r5041805679: on an index page a visible relative link is normalized too,
+    // so a run that carries one is rebuilt even without a hidden link.
+    const needsRebuild =
+      hidden ||
+      (context.fromIndex &&
+        children.some(
+          (child) =>
+            child.type === 'link_open' &&
+            resolvePageLinkOnce(String(child.attrGet('href') ?? ''), options.currentPath, true) !== null,
+        ));
+    if (!needsRebuild) continue;
     const from = Math.max(cursor, token.map ? (lineStarts[token.map[0]] ?? cursor) : cursor);
     const to = token.map ? (lineStarts[token.map[1]] ?? body.length) : body.length;
     const rebuilt = inlineMarkdown(children, context);
