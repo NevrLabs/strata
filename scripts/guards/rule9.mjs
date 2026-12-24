@@ -131,23 +131,46 @@ export function rule9({ smoke, ci, wrangler, idpExists }) {
     if (!issuerBesideEverySecret(ciLines[i])) issuerBesideEvery = false;
     if (writesBindings(ciLines[i])) writerSteps.add(stepOf(i));
   }
-  // The steps that run the smoke are those that name scripts/smoke.sh as a word
-  // outside strings in command position of its simple command — after `echo`,
-  // `printf`, `:` or `true` it is an argument, not a run; a quoted mention is not
-  // a word at all; the YAML's `- run:` prefix is not part of the command. Each
-  // such step must start the fake IdP itself and hold a real write of the
-  // bindings file: a start and a writer parked together in another job serve no
-  // smoke. A writer in another step still carries the issuer beside every
-  // secret, or fails above.
-  const names = (line, word) => {
-    let lastSeparator = -1;
-    return outsideStrings(line, (j, c) => {
-      if (';&|()'.includes(c)) lastSeparator = j;
-      if (c !== word[0] || !line.startsWith(word, j)) return false;
-      if (!/[\s;&|>)]|$/.test(line[j + word.length] ?? '')) return false;
-      return !/^\s*(echo|printf|:|true)(\s|$)/.test(line.slice(lastSeparator + 1, j));
-    });
-  };
+// The steps that run the smoke are those that name scripts/smoke.sh as a word
+// outside strings in command position of its simple command. Command position
+// is computed from the words that precede it: assignments (`VAR=…`) and
+// prefix commands are skipped — `env` over its assignments, `command` over its
+// flags — and the word is an argument, not a run, when the executable is a
+// command that never executes its arguments (`echo`, `printf`, `:`, `true`,
+// `set`, …). So `env SMOKE_SHIM=… bash scripts/smoke.sh` runs and
+// `env echo node scripts/smoke-idp.mjs` only prints. A quoted mention is not
+// a word at all; the YAML's `- run:` prefix is not part of the command. Each
+// such step must start the fake IdP itself and hold a real write of the
+// bindings file: a start and a writer parked together in another job serve no
+// smoke. A writer in another step still carries the issuer beside every
+// secret, or fails above. A prefix the rule does not know leaves its first
+// argument as the executable — a run, so refused, never waved through.
+const PREFIX = new Set(['env', 'command', 'exec', 'time', 'nohup', 'nice', 'builtin', 'sudo', 'timeout', 'setsid']);
+const NO_RUN = new Set(['echo', 'printf', ':', 'true', 'false', 'return', 'exit', 'set', 'unset', 'shift', 'export', 'local', 'readonly', 'declare', 'alias', 'umask', 'cd', 'pushd', 'popd', 'wait', 'test', '[', 'let', 'read']);
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const executableOf = (head) => {
+  const words = head.trim().split(/\s+/).filter(Boolean);
+  let k = 0;
+  while (words[k] !== undefined) {
+    const w = words[k];
+    if (ASSIGNMENT.test(w)) k += 1;
+    else if (PREFIX.has(w)) {
+      k += 1;
+      if (w === 'env') while (ASSIGNMENT.test(words[k] ?? '')) k += 1;
+      else if (w !== 'exec' && w !== 'time') while (/^-/.test(words[k] ?? '')) k += 1;
+    } else break;
+  }
+  return words[k] ?? '';
+};
+const names = (line, word) => {
+  let lastSeparator = -1;
+  return outsideStrings(line, (j, c) => {
+    if (';&|()'.includes(c)) lastSeparator = j;
+    if (c !== word[0] || !line.startsWith(word, j)) return false;
+    if (!/[\s;&|>)]|$/.test(line[j + word.length] ?? '')) return false;
+    return !NO_RUN.has(executableOf(line.slice(lastSeparator + 1, j)));
+  });
+};
   const smokeSteps = new Set();
   const startSteps = new Set();
   ciLines.forEach((line, i) => {
