@@ -352,7 +352,7 @@ const rewrittenHref = (raw: string, context: RunContext): string | null =>
  * its own, so nothing deeper needs a look.
  */
 const holdsLink = (tokens: Token[]): boolean =>
-  tokens.some((token) => token.type === 'link_open' || holdsLink(token.children ?? []));
+  tokens.some((token) => token.type === 'link_open' || token.type === 'image');
 
 /**
  * The twin's parser has no `text_join`, and the renderer's alt text skips
@@ -545,7 +545,7 @@ function hiddenDefinitions(
     for (const token of children) {
       const label = (token.meta as { label?: string } | null)?.label;
       if (label !== undefined && !(inAlt && token.type === 'image')) (token.type === 'image' ? imaged : linked).add(label);
-      if (token.children) uses(token.children, token.type === 'image');
+      if (token.children) uses(token.children, false);
     }
   };
   // The last line of the list item that opens on a line, for each such line.
