@@ -251,9 +251,9 @@ export async function uploadPages(
          SELECT p.project_id, p.id, p.head_revision_id, ?, ?, ?, COALESCE((
            SELECT h.description FROM revisions h WHERE h.id = p.head_revision_id AND h.project_id = p.project_id
          ), ''), ?, ? FROM pages p
-         WHERE p.project_id = ? AND p.path = ? AND p.status <> 'archived'
+         WHERE p.project_id = ? AND p.path = ? AND p.head_revision_id IS ? AND p.status <> 'archived'
          RETURNING id`,
-      ).bind(entry.body_md, title, level, actor.sub ?? 'anonymous', authorName(actor), projectId, entry.path),
+      ).bind(entry.body_md, title, level, actor.sub ?? 'anonymous', authorName(actor), projectId, entry.path, base),
       // K12, in the same transaction, under the gate only the revision insert above can satisfy
       // (a revision newer than the head); it runs before the head moves, so `o.level` is the old level.
       env.DB.prepare(
