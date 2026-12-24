@@ -449,15 +449,24 @@ export function markdownForReader(
       }
     }
     const inCode = (line: number): boolean => code.some(([start, end]) => line >= start && line < end);
+    // MUTATION R3-2: a running offset that does not advance for the consumed
+    // continuation lines.
+    let offset = 0;
     for (let index = 0; index < lines.length; index += 1) {
       if (inCode(index)) continue;
-      // MUTATION R3-1: the list marker and the next-line destination dropped.
-      const match = lines[index]!.match(/^[ \t]{0,3}(?:>[ \t]?)*\[([^\]]+)\]:/);
+      const start = offset;
+      offset += lines[index]!.length + 1;
+      const match = lines[index]!.match(/^[ \t]{0,3}(?:(?:>[ \t]?)|(?:[-*+]|\d{1,9}[.)])[ \t]+)*\[([^\]]+)\]:/);
       if (!match) continue;
       if (!hiddenLabels.has(match[1]!.trim().replace(/\s+/g, ' ').toUpperCase())) continue;
       let end = index + 1;
+      const rest = lines[index]!.slice(match[0].length);
+      // A destination on the next line, then a title (or a wrapped destination).
+      if (rest.trim() === '' && end < lines.length && lines[end]!.trim() !== '') end += 1;
       while (end < lines.length && /^[ \t]+[^ \t]/.test(lines[end]!)) end += 1;
-      drops.push([lineStarts[index]!, lineStarts[end] ?? body.length]);
+      let bytes = 0;
+      for (let at = index; at < end; at += 1) bytes += lines[at]!.length + 1;
+      drops.push([start, Math.min(start + bytes, body.length)]);
       index = end - 1;
     }
   }
