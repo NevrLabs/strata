@@ -187,10 +187,11 @@ export function hasPercentEscape(path: string): boolean {
 export function selectFiles(
   tree: readonly TreeEntry[],
   source: Pick<SyncSource, 'glob' | 'path_prefix'>,
-): { files: PresentFile[]; errors: SyncError[] } {
+): { files: PresentFile[]; errors: SyncError[]; reserved: string[] } {
   const prefix = normalizePrefix(source.path_prefix);
   const glob = globToRegExp(source.glob);
   const errors: SyncError[] = [];
+  const reserved: string[] = [];
   const byPage = new Map<string, PresentFile>();
 
   for (const entry of tree) {
@@ -209,6 +210,9 @@ export function selectFiles(
     const raw = pagePathFromRel(rel);
     const pagePath = canonicalPath(raw);
     if (pagePath === '' || pagePath !== raw || reservedPath(pagePath)) {
+      // R2-3: the file is still in the tree, so the page it owns is present even
+      // though its path is refused here — a refused file must not archive it.
+      if (pagePath === raw && reservedPath(pagePath)) reserved.push(pagePath);
       errors.push({ originPath: entry.path, reason: 'non-canonical path' });
       continue;
     }
@@ -229,7 +233,7 @@ export function selectFiles(
   const files = [...byPage.values()].sort((a, b) =>
     a.originPath < b.originPath ? -1 : a.originPath > b.originPath ? 1 : 0,
   );
-  return { files, errors };
+  return { files, errors, reserved };
 }
 
 /** §6: `cursor` is `<headSha>:<originPath>`, and only means something under that head. */
@@ -264,7 +268,7 @@ async function reconcileOne(
     }
     throw error;
   }
-  const { files, errors } = selectFiles(tree, source);
+  const { files, errors, reserved } = selectFiles(tree, source);
 
   // A cursor taken under another head cannot be trusted: start over.
   const cursor = parseCursor(source.cursor);
@@ -286,8 +290,9 @@ async function reconcileOne(
   const pages = await listRepoPages(source.id);
   const byPath = new Map<string, RepoPage>(pages.map((page) => [page.path, page]));
   // Presence is by page path: a rename onto the same page (`x.md` -> `x/index.md`)
-  // keeps the page and only moves its origin (R2-P4 N1).
-  const presentPaths = new Set(files.map((file) => file.pagePath));
+  // keeps the page and only moves its origin (R2-P4 N1). A file refused for a
+  // reserved `.md` path still keeps its page present (R2-3).
+  const presentPaths = new Set([...files.map((file) => file.pagePath), ...reserved]);
   const foreign = await foreignPagePaths([...presentPaths], source.id);
 
   let capped = false;
