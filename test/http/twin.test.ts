@@ -246,7 +246,14 @@ describe('the Markdown twin (F1)', () => {
       },
     ]);
 
-    const index = await (await llmsCall()).text();
+    const index = await (async () => {
+      await setRestrictedMode('teaser');
+      try {
+        return await (await llmsCall()).text();
+      } finally {
+        await setRestrictedMode('hidden');
+      }
+    })();
     expect(index).toContain('- \\*One\\* \\[x\\](y) Two (level 3)');
     expect(index.split('\n').some((line) => line.startsWith('- *One*'))).toBe(false);
   });
