@@ -250,11 +250,7 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
 
   // §6, K2, K9: the admission — the page as this writer may see it, the level, the actor — read
   // against the head the statements below swap on.
-  const { target, level, actor, levelChange } = await admitRevision(reader, path, { level: input.level }, options);
-  if (base !== (target?.head_revision_id ?? null)) {
-    if (!target) throw new WriteError(404, 'not found');
-    throw conflict(target);
-  }
+  const { target, level, actor, levelChange } = await admitRevision(reader, path, { level: input.level, base }, options);
 
   // L10: a new page's project is a function of its path; an existing page's
   // project is the one its own row carries (the namespace rule §4.2).
