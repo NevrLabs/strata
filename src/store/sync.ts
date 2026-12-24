@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers';
 
 import { randomToken, sha256Hex } from '../auth/cookies';
 import { TOP_LEVEL } from '../levels';
-import { auditStatement } from './audit';
+import { auditStatement, AuditRefused } from './audit';
 import { projectForPath, projectForPrefix, projectOfPathSql } from './projects';
 import type { Reader } from './types';
 
@@ -165,66 +165,72 @@ export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Pro
   if (input.projectId !== undefined && input.projectId !== project.id) return 'conflict';
   const projectId = project.id;
   const owned = [input.path, projectId, input.source.id, input.blobSha] as const;
-  const results = await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO pages (project_id, path, status, source, sync_source_id, origin_repo, origin_path, origin_blob_sha)
-       VALUES (?, ?, 'published', 'repo', ?, ?, ?, ?)
-       ON CONFLICT (project_id, path) DO UPDATE SET
-         origin_repo = excluded.origin_repo,
-         origin_path = excluded.origin_path,
-         origin_blob_sha = excluded.origin_blob_sha
-       WHERE pages.source = 'repo' AND pages.sync_source_id = excluded.sync_source_id`,
-    ).bind(projectId, input.path, input.source.id, input.source.repo, input.originPath, input.blobSha),
-    // base_revision_id = the current head, so history chains across syncs.
-    env.DB.prepare(
-      `INSERT INTO revisions (project_id, page_id, base_revision_id, body_md, title, level, author_sub, author_name)
-       SELECT p.project_id, p.id, p.head_revision_id, ?, ?, ?, 'system', 'Strata'
-       FROM pages p WHERE ${OWNED}`,
-    ).bind(input.body, input.title, input.level, ...owned),
-    // K12, in the same transaction.
-    env.DB.prepare(
-      `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       SELECT p.project_id, ?, 'sync_import', p.id, (
-         SELECT max(id) FROM revisions x WHERE x.page_id = p.id AND x.project_id = p.project_id
-       ), r.level, ?, ?
-       FROM pages p
-       LEFT JOIN revisions r ON r.id = p.published_revision_id AND r.project_id = p.project_id
-       WHERE ${OWNED}`,
-    ).bind(
-      reader.sub ?? 'system',
-      input.level,
-      JSON.stringify({ repo: input.source.repo, originPath: input.originPath }),
-      ...owned,
-    ),
-    // F12: a repo push that moves a page's level is its own audit row, before the
-    // publish update, so `from_level` is the level that was published.
-    env.DB.prepare(
-      `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-       SELECT p.project_id, ?, 'sync_level_change', p.id, (
-         SELECT max(id) FROM revisions x WHERE x.page_id = p.id AND x.project_id = p.project_id
-       ), r.level, ?, ?
-       FROM pages p
-       LEFT JOIN revisions r ON r.id = p.published_revision_id AND r.project_id = p.project_id
-       WHERE ${OWNED} AND r.level IS NOT NULL AND r.level <> ?`,
-    ).bind(
-      reader.sub ?? 'system',
-      input.level,
-      JSON.stringify({ repo: input.source.repo, originPath: input.originPath }),
-      ...owned,
-      input.level,
-    ),
-    env.DB.prepare(
-      `UPDATE pages
-       SET head_revision_id = (
-             SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id
-           ),
-           published_revision_id = (
-             SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id
-           ),
-           title = ?, "order" = ?, status = 'published', updated_at = datetime('now')
-       WHERE path = ? AND project_id = ? AND source = 'repo' AND sync_source_id = ? AND origin_blob_sha = ?`,
-    ).bind(input.title, input.order, ...owned),
-  ]);
+  let results: D1Result[];
+  try {
+    results = await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO pages (project_id, path, status, source, sync_source_id, origin_repo, origin_path, origin_blob_sha)
+         VALUES (?, ?, 'published', 'repo', ?, ?, ?, ?)
+         ON CONFLICT (project_id, path) DO UPDATE SET
+           origin_repo = excluded.origin_repo,
+           origin_path = excluded.origin_path,
+           origin_blob_sha = excluded.origin_blob_sha
+         WHERE pages.source = 'repo' AND pages.sync_source_id = excluded.sync_source_id`,
+      ).bind(projectId, input.path, input.source.id, input.source.repo, input.originPath, input.blobSha),
+      // base_revision_id = the current head, so history chains across syncs.
+      env.DB.prepare(
+        `INSERT INTO revisions (project_id, page_id, base_revision_id, body_md, title, level, author_sub, author_name)
+         SELECT p.project_id, p.id, p.head_revision_id, ?, ?, ?, 'system', 'Strata'
+         FROM pages p WHERE ${OWNED}`,
+      ).bind(input.body, input.title, input.level, ...owned),
+      // K12, in the same transaction.
+      env.DB.prepare(
+        `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+         SELECT p.project_id, ?, 'sync_import', p.id, (
+           SELECT max(id) FROM revisions x WHERE x.page_id = p.id AND x.project_id = p.project_id
+         ), r.level, ?, ?
+         FROM pages p
+         LEFT JOIN revisions r ON r.id = p.published_revision_id AND r.project_id = p.project_id
+         WHERE ${OWNED}`,
+      ).bind(
+        reader.sub ?? 'system',
+        input.level,
+        JSON.stringify({ repo: input.source.repo, originPath: input.originPath }),
+        ...owned,
+      ),
+      // F12: a repo push that moves a page's level is its own audit row, before the
+      // publish update, so `from_level` is the level that was published.
+      env.DB.prepare(
+        `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+         SELECT p.project_id, ?, 'sync_level_change', p.id, (
+           SELECT max(id) FROM revisions x WHERE x.page_id = p.id AND x.project_id = p.project_id
+         ), r.level, ?, ?
+         FROM pages p
+         LEFT JOIN revisions r ON r.id = p.published_revision_id AND r.project_id = p.project_id
+         WHERE ${OWNED} AND r.level IS NOT NULL AND r.level <> ?`,
+      ).bind(
+        reader.sub ?? 'system',
+        input.level,
+        JSON.stringify({ repo: input.source.repo, originPath: input.originPath }),
+        ...owned,
+        input.level,
+      ),
+      env.DB.prepare(
+        `UPDATE pages
+         SET head_revision_id = (
+               SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id
+             ),
+             published_revision_id = (
+               SELECT max(id) FROM revisions WHERE page_id = pages.id AND project_id = pages.project_id
+             ),
+             title = ?, "order" = ?, status = 'published', updated_at = datetime('now')
+         WHERE path = ? AND project_id = ? AND source = 'repo' AND sync_source_id = ? AND origin_blob_sha = ?`,
+      ).bind(input.title, input.order, ...owned),
+    ]);
+  } catch (error) {
+    // The batch carries the write's audit rows (K12): a refusal is reported as an audit refusal.
+    throw new AuditRefused(error);
+  }
   return results[1].meta.changes === 0 ? 'conflict' : 'applied';
 }
 
@@ -237,18 +243,22 @@ export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Pro
  */
 export async function archiveRepoPages(reader: Reader, pages: readonly RepoPage[], source: SyncOwner): Promise<void> {
   const guard = `id = ? AND project_id = ? AND source = 'repo' AND sync_source_id = ? AND origin_path = ? AND status <> 'archived'`;
-  await batched(
-    pages.flatMap((page) => {
-      const bind = [page.id, page.project_id, source.id, page.origin_path] as const;
-      return [
-        env.DB.prepare(
-          `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
-           SELECT project_id, ?, 'sync_archive', id, NULL, NULL, NULL, ? FROM pages WHERE ${guard}`,
-        ).bind(reader.sub ?? 'system', JSON.stringify({ repo: source.repo, originPath: page.origin_path }), ...bind),
-        env.DB.prepare(`UPDATE pages SET status = 'archived', updated_at = datetime('now') WHERE ${guard}`).bind(...bind),
-      ];
-    }),
-  );
+  try {
+    await batched(
+      pages.flatMap((page) => {
+        const bind = [page.id, page.project_id, source.id, page.origin_path] as const;
+        return [
+          env.DB.prepare(
+            `INSERT INTO audit (project_id, actor_sub, action, page_id, revision_id, from_level, to_level, detail_json)
+             SELECT project_id, ?, 'sync_archive', id, NULL, NULL, NULL, ? FROM pages WHERE ${guard}`,
+          ).bind(reader.sub ?? 'system', JSON.stringify({ repo: source.repo, originPath: page.origin_path }), ...bind),
+          env.DB.prepare(`UPDATE pages SET status = 'archived', updated_at = datetime('now') WHERE ${guard}`).bind(...bind),
+        ];
+      }),
+    );
+  } catch (error) {
+    throw new AuditRefused(error);
+  }
 }
 
 /** §6: bookkeeping on `sync_sources`. A capped run resumes; a finished one advances. */
@@ -282,15 +292,19 @@ export type SyncAuditRow =
 
 /** A run's refusals, in batches of at most 50 statements. */
 export async function auditSyncRows(reader: Reader, source: SyncOwner, rows: readonly SyncAuditRow[]): Promise<void> {
-  await batched(
-    rows.map(({ action, ...detail }) =>
-      auditStatement(reader, {
-        action,
-        projectId: source.project_id ?? null,
-        detail: { repo: source.repo, ...detail },
-      }),
-    ),
-  );
+  try {
+    await batched(
+      rows.map(({ action, ...detail }) =>
+        auditStatement(reader, {
+          action,
+          projectId: source.project_id ?? null,
+          detail: { repo: source.repo, ...detail },
+        }),
+      ),
+    );
+  } catch (error) {
+    throw new AuditRefused(error);
+  }
 }
 
 /** One push source (P7), as the operator routes see it: no hash, no branch. */

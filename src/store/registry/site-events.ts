@@ -92,6 +92,8 @@ export interface QueuedOnce {
  * together or not at all; a second event while one is queued returns the existing row.
  */
 export async function queueBuildOnce(operator: Operator, input: QueueBuildInput): Promise<QueuedOnce> {
+  // §3.1: the site's events route is for server ingest only — anything else is the one 404 (K15).
+  if (input.kind !== 'ingest' || input.mode !== 'server') throw new RegistryError(404, 'not found');
   const db = registryDb();
   const projectId = input.project_id ?? null;
   // §4.1: generation is static builds only; a server build has no fence.
@@ -169,26 +171,30 @@ export interface FinishBuildInput {
  * (`active`, or `failed`), its `build_run` row (§4.3's row for a build that ran; the detail says
  * how it ended) in the same batch and under the same guard, so a refused move records nothing
  * and a refused audit rolls the move back (K12). K15: an unknown build and another site's are
- * the one 404; this site's build that already ended is the 409 — a build ends once. Until the
+ * the one 404, as are a build that is not this site's server ingest; this site's ingest build
+ * that already ended is the 409 — a build ends once. Until the
  * site reports, the row stays `queued` and the trigger answers 409 (in flight), so a trigger
  * works every time it is asked (B2).
  */
 export async function finishBuild(operator: Operator, siteId: number, input: FinishBuildInput): Promise<Build> {
   const build = await getBuild(operator, input.build_id);
-  if (!build || build.site_id !== siteId) throw new RegistryError(404, 'not found');
+  // §3.1: only this site's server ingest builds are the site's to end (K15's one 404).
+  if (!build || build.site_id !== siteId || build.kind !== 'ingest' || build.mode !== 'server') {
+    throw new RegistryError(404, 'not found');
+  }
   const db = registryDb();
   const audit = db
     .prepare(
       `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json)
        SELECT ?, site_id, 'build_run', ?, json_object('build_id', id, 'state', ?, 'error_category', ?)
-       FROM builds WHERE id = ? AND site_id = ? AND state = 'queued'`,
+       FROM builds WHERE id = ? AND site_id = ? AND state = 'queued' AND kind = 'ingest' AND mode = 'server'`,
     )
     .bind(operator.sub, input.state === 'active' ? 'ok' : 'failed', input.state, input.error_category, input.build_id, siteId);
   const update = db
     .prepare(
       `UPDATE builds SET state = ?, error_category = COALESCE(?, error_category),
          started_at = COALESCE(started_at, datetime('now')), finished_at = datetime('now')
-       WHERE id = ? AND site_id = ? AND state = 'queued'
+       WHERE id = ? AND site_id = ? AND state = 'queued' AND kind = 'ingest' AND mode = 'server'
        RETURNING ${BUILD_COLUMNS}`,
     )
     .bind(input.state, input.error_category, input.build_id, siteId);

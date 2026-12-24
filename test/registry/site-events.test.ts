@@ -112,11 +112,12 @@ describe('N3 — the site\'s calls on the registry (§3.3, §6.1; K12, K15)', ()
     expect(byAction.get('project_trigger')).toEqual({ project_id: f.projectId, trigger: 'manual' });
     expect(byAction.get('build_queued')).toEqual({ kind: 'ingest', trigger: 'manual', mode: 'server', project_id: f.projectId });
 
-    // Another kind is another queue, and the site itself (no project) is its own.
-    const site = await queueBuildOnce(operator, { site_id: f.siteId, project_id: null, kind: 'site', trigger: 'manual', mode: 'server' });
-    expect(site.created).toBe(true);
-    expect(site.build.project_id).toBeNull();
-    expect(await rows(`SELECT id FROM builds WHERE site_id = ?`, f.siteId)).toHaveLength(2);
+    // §3.1: the site's events route is server ingest only — another kind is the one 404.
+    const refused = await failure(
+      queueBuildOnce(operator, { site_id: f.siteId, project_id: null, kind: 'site', trigger: 'manual', mode: 'server' }),
+    );
+    expect(refused).toMatchObject({ status: 404 });
+    expect(await rows(`SELECT id FROM builds WHERE site_id = ?`, f.siteId)).toHaveLength(1);
   });
 
   it('n3-audit-build-queued-fails-closed: a failed audit insert leaves no builds row and no audit row', async () => {

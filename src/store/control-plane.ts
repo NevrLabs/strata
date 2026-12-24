@@ -189,15 +189,17 @@ export async function queueBuildEvent(
  * audit row (O7: the build state of record lives there): `active` when every source ingested,
  * `failed` otherwise — the design's two terminal states for a server ingest (§4.2's `state`
  * list; there is no `ingested`). `error_category` is a category, never a message (K15): the
- * site's audit row could not be written (`audit_refused`) or a source's pull failed
- * (`pull_failed`). Until this lands the row stays `queued`, and the registry answers the next
- * trigger of the project 409 — in flight — so a trigger works every time it is asked.
+ * site's audit row could not be written (`audit_refused`), a source's pull failed
+ * (`pull_failed`), the trigger failed after queueing (`trigger_failed`), or the completion
+ * event could not be delivered (`completion_failed`). Until this lands the row stays `queued`,
+ * and the registry answers the next trigger of the project 409 — in flight — so a trigger
+ * works every time it is asked.
  */
 export interface BuildFinishedEvent {
   type: 'build_finished';
   build_id: number;
   state: 'active' | 'failed';
-  error_category: 'audit_refused' | 'pull_failed' | null;
+  error_category: 'audit_refused' | 'pull_failed' | 'trigger_failed' | 'completion_failed' | null;
 }
 
 /** The registry's row after the completion event: the state it moved to. */

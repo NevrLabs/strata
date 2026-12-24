@@ -147,8 +147,10 @@ export async function importPages(
          ON CONFLICT (project_id, path) DO NOTHING`,
       ).bind(projectId, entry.path, order),
       env.DB.prepare(
-        `INSERT INTO revisions (project_id, page_id, base_revision_id, body_md, title, level, author_sub, author_name)
-         SELECT p.project_id, p.id, p.head_revision_id, ?, ?, ?, ?, ?
+        `INSERT INTO revisions (project_id, page_id, base_revision_id, body_md, title, level, description, author_sub, author_name)
+         SELECT p.project_id, p.id, p.head_revision_id, ?, ?, ?, COALESCE((
+           SELECT h.description FROM revisions h WHERE h.id = p.head_revision_id AND h.project_id = p.project_id
+         ), ''), ?, ?
          FROM pages p WHERE p.project_id = ? AND p.path = ?`,
       ).bind(
         entry.body_md,
@@ -239,8 +241,10 @@ export async function uploadPages(
       ).bind(projectId, entry.path, base),
       // On the head the admission saw, and never an archived page (K9).
       env.DB.prepare(
-        `INSERT INTO revisions (project_id, page_id, base_revision_id, body_md, title, level, author_sub, author_name)
-         SELECT p.project_id, p.id, p.head_revision_id, ?, ?, ?, ?, ? FROM pages p
+        `INSERT INTO revisions (project_id, page_id, base_revision_id, body_md, title, level, description, author_sub, author_name)
+         SELECT p.project_id, p.id, p.head_revision_id, ?, ?, ?, COALESCE((
+           SELECT h.description FROM revisions h WHERE h.id = p.head_revision_id AND h.project_id = p.project_id
+         ), ''), ?, ? FROM pages p
          WHERE p.project_id = ? AND p.path = ? AND p.head_revision_id IS ? AND p.status <> 'archived'
          RETURNING id`,
       ).bind(entry.body_md, entry.title, level, actor.sub ?? 'anonymous', authorName(actor), projectId, entry.path, base),

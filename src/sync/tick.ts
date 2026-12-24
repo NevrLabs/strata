@@ -28,7 +28,7 @@
  * pull source and re-ingests nothing. The legacy env-trio pull of `./worker/pull`
  * (`src/worker.ts`) is not this tick: it stays as it is until the cutover (§10).
  */
-import { auditRetentionDays, purgeAudit, recordTrigger } from '../store/audit';
+import { auditRetentionDays, AuditRefused, purgeAudit, recordTrigger } from '../store/audit';
 import {
   ControlPlaneError,
   controlPlane,
@@ -129,7 +129,9 @@ export async function tick(options: TickOptions = {}): Promise<TickReport> {
   try {
     await pullSources(registry, report, fetchImpl, signal);
   } finally {
-    await releaseTickLease(registry, lease, fetchImpl, signal).catch((error: unknown) => {
+    // M1: the lease is released without the tick's signal — a deadline or a stop has already
+    // aborted it, and a release that carries it would never reach the registry (R2-3).
+    await releaseTickLease(registry, lease, fetchImpl).catch((error: unknown) => {
       console.error('tick: the site lease was not released; it ends with its TTL', error);
     });
   }
@@ -232,33 +234,60 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
   if (!queued.created) {
     throw new TriggerError(409, `a build of project ${slug} is in flight (build ${queued.build.id}); trigger again once it ends`, queued.build);
   }
-  const end = (state: BuildFinishedEvent['state'], error_category: BuildFinishedEvent['error_category']): Promise<QueuedBuild['build']> =>
-    finishBuildEvent(registry, { type: 'build_finished', build_id: queued.build.id, state, error_category }, fetchImpl);
-
-  // K12: the site's rows before the ingest — a failed audit insert refuses the step, and the
-  // refusal is the build's end: reported, never left queued.
-  try {
-    await recordTrigger(reader, { projectId: project.id, project: slug, trigger: 'manual', buildId: queued.build.id, created: true });
-  } catch (error) {
-    await end('failed', 'audit_refused').catch((failure: unknown) => console.error('trigger: the build end was not reported', failure));
-    throw error;
-  }
+  let ended = false;
+  let failure: BuildFinishedEvent['error_category'] = null;
+  const end = async (
+    state: BuildFinishedEvent['state'],
+    error_category: BuildFinishedEvent['error_category'],
+  ): Promise<QueuedBuild['build']> => {
+    const build = await finishBuildEvent(registry, { type: 'build_finished', build_id: queued.build.id, state, error_category }, fetchImpl);
+    ended = true;
+    return build;
+  };
 
   const result: TriggerResult = { project, build: queued.build, created: true, pulled: 0, errors: [] };
-  const sources = (await listSyncSources()).filter((source) => source.project_id === project.id);
-  const fetches = fetchBudget();
-  for (const source of sources) {
+  try {
+    // K12: the site's rows before the ingest — a failed audit insert refuses the step, and the
+    // refusal is the build's end: reported, never left queued.
     try {
-      await pullSource(source, registryId, registry, fetchImpl, fetches);
-      result.pulled += 1;
+      await recordTrigger(reader, { projectId: project.id, project: slug, trigger: 'manual', buildId: queued.build.id, created: true });
     } catch (error) {
-      result.errors.push(`${source.repo}: ${message(error)}`);
-      console.error(`sync ${source.repo}:`, error);
+      failure = 'audit_refused';
+      throw error;
     }
-    await markSourceRun(source.id, source.project_id);
+
+    const sources = (await listSyncSources()).filter((source) => source.project_id === project.id);
+    const fetches = fetchBudget();
+    for (const source of sources) {
+      try {
+        await pullSource(source, registryId, registry, fetchImpl, fetches);
+        result.pulled += 1;
+      } catch (error) {
+        if (error instanceof AuditRefused) failure = 'audit_refused';
+        else if (failure === null) failure = 'pull_failed';
+        result.errors.push(`${source.repo}: ${message(error)}`);
+        console.error(`sync ${source.repo}:`, error);
+      }
+      await markSourceRun(source.id, source.project_id);
+    }
+    // The completion event: the registry's row leaves `queued` for how this ingest ended. A
+    // control plane that cannot record it is the caller's to know (the route answers 502), and
+    // the finally below ends the build as failed rather than leaving it queued (R2-2).
+    try {
+      result.build = await end(failure === null ? 'active' : 'failed', failure);
+      return result;
+    } catch (error) {
+      if (failure === null) failure = 'completion_failed';
+      throw error;
+    }
+  } catch (error) {
+    if (failure === null) failure = 'trigger_failed';
+    throw error;
+  } finally {
+    if (!ended) {
+      await end('failed', failure ?? 'trigger_failed').catch((failureError: unknown) =>
+        console.error('trigger: the build end was not reported', failureError),
+      );
+    }
   }
-  // The completion event: the registry's row leaves `queued` for how this ingest ended. A control
-  // plane that cannot record it is the caller's to know (the route answers 502): the pages are in.
-  result.build = result.errors.length === 0 ? await end('active', null) : await end('failed', 'pull_failed');
-  return result;
 }

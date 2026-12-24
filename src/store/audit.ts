@@ -42,6 +42,17 @@ export async function audit(actor: Reader, entry: AuditEntry): Promise<void> {
 }
 
 /**
+ * K12: a write whose audit row could not be written refused. The site's trigger reports it as
+ * `audit_refused` (the label says what happened) rather than as a generic pull failure.
+ */
+export class AuditRefused extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'AuditRefused';
+  }
+}
+
+/**
  * N3 — §4.3/K12: a manual trigger's two rows (§6.4, `project_trigger` and the `build_queued`
  * it caused), in one batch before the ingest runs: a failed audit insert refuses the step.
  */
