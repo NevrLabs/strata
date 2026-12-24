@@ -250,6 +250,37 @@ describe('the Markdown twin (F1)', () => {
     }
   });
 
+  it('f1-twin-body-ref-depth: a reference definition at any list depth is dropped (R4-1)', async () => {
+    await seed();
+    const cases: Array<[string, string, string]> = [
+      ['/ref-depth-2', '- outer\n  - middle\n    - [s]: /docs/internal\n', '- outer\n  - middle'],
+      ['/ref-depth-3', '- outer\n  - middle\n    - inner\n      - [s]: /docs/internal\n', '    - inner'],
+      ['/ref-depth-text', '- outer\n  - middle\n    - [s]: /docs/internal\n\n      text\n', '      text'],
+      ['/ref-depth-blank', '- outer\n\n  - middle\n\n    - [s]: /docs/internal\n', '  - middle'],
+      ['/ref-depth-ordered', '1. outer\n   1. middle\n      - [s]: /docs/internal\n', '   1. middle'],
+      ['/ref-depth-title', '- outer\n  - middle\n    - [s]: /docs/internal "t"\n', '  - middle'],
+      ['/ref-depth-next', '- outer\n  - middle\n    - [s]:\n      /docs/internal\n', '  - middle'],
+    ];
+    await importPages(
+      operator(),
+      cases.map(([path, list], index) => ({
+        path,
+        title: `Ref depth ${index + 1}`,
+        level: 1,
+        order: 41 + index,
+        body_md: `[x][s]\n\n${list}`,
+      })),
+    );
+
+    for (const [path, , keep] of cases) {
+      const { response } = await twinCall(path.slice(1));
+      const body = await response.text();
+      expect(body, path).not.toContain('/docs/internal');
+      expect(body, path).toContain('x');
+      expect(body, path).toContain(keep);
+    }
+  });
+
   it('f1-twin-body-ref-offset: a two-line definition does not shift the next one (R3-2)', async () => {
     await seed();
     await importPages(operator(), [
