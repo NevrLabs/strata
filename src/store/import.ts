@@ -245,7 +245,7 @@ export async function uploadPages(
   if (!canWrite(reader)) throw new WriteError(403, 'saving needs page:write');
   if (entries.length === 0) throw new ImportError('nothing to import');
   if (entries.length > MAX_IMPORT) throw new ImportError(`at most ${MAX_IMPORT} revisions per batch`);
-  const targets = await prepare(reader, entries);
+  const targets = await prepare(reader, entries, (entry) => !entry.titled);
   const admissions: Admission[] = [];
   for (const { entry } of targets) admissions.push(await admitRevision(reader, entry.path, { level: entry.level }, options));
   // §6: a declared level the writer cannot grant is refused outright — a file states it, unlike an
@@ -274,9 +274,9 @@ export async function uploadPages(
          SELECT p.project_id, p.id, p.head_revision_id, ?, ?, ?, COALESCE((
            SELECT h.description FROM revisions h WHERE h.id = p.head_revision_id AND h.project_id = p.project_id
          ), ''), ?, ? FROM pages p
-         WHERE p.project_id = ? AND p.path = ? AND p.head_revision_id IS ? AND p.status <> 'archived'
+         WHERE p.project_id = ? AND p.path = ? AND p.status <> 'archived'
          RETURNING id`,
-      ).bind(entry.body_md, title, level, actor.sub ?? 'anonymous', authorName(actor), projectId, entry.path, base),
+      ).bind(entry.body_md, title, level, actor.sub ?? 'anonymous', authorName(actor), projectId, entry.path),
       // K12, in the same transaction, under the gate only the revision insert above can satisfy
       // (a revision newer than the head); it runs before the head moves, so `o.level` is the old level.
       env.DB.prepare(
