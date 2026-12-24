@@ -525,12 +525,9 @@ export function markdownForReader(
       cursor = located.end;
       continue;
     }
-    // Fail-closed (R2-1): never hand back a block's raw source when it holds a
-    // hidden link. The run is re-spelled over the block's own lines, so the
-    // block's markup can be lost — the tradeoff the twin already accepts for a
-    // run that hides a link.
-    out += emit(cursor, from) + rebuilt;
-    cursor = Math.max(cursor, to);
+    // MUTATION A (R2-1): the fail-closed splice is dropped — the block's raw
+    // source would stay when its inline run cannot be located.
+    continue;
   }
   return out + emit(cursor, body.length);
 }
