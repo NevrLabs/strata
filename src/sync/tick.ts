@@ -163,7 +163,7 @@ async function pullSources(registry: ControlPlane, report: TickReport, fetchImpl
   const fetches = fetchBudget(MAX_FETCHES, signal);
   for (const source of sources) {
     // An aborted tick starts no further source, so the ones it never reached keep their turn.
-    if (fetches.remaining <= 0) break;
+    if (fetches.remaining <= 0 || signal.aborted) break;
     const registryId = registryIds.get(source.project_id) ?? null;
     try {
       if (registryId === null) throw new Error('the project has no registry id; its credential cannot be released');
