@@ -72,7 +72,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
     entries.push({
       path,
       title: parsed.title ?? defaultTitle(name),
-      titled: parsed.title !== null,
+      titled: true,
       level,
       order: parsed.order ?? null,
       body_md: parsed.body,
