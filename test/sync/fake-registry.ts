@@ -45,6 +45,8 @@ export interface FakeBuild {
   trigger: string;
   created_at: string;
   error_category?: string | null;
+  /** The registry scopes its one-queued gate by project (and site and kind). */
+  project_id?: number;
 }
 
 export function fakeRegistry(
@@ -71,7 +73,7 @@ export function fakeRegistry(
   // `created_at` as the registry writes it: `datetime('now')`, UTC.
   const now = (): string => new Date().toISOString().slice(0, 19).replace('T', ' ');
   // The registry's rule from the start: one queued ingest of the project is already in flight.
-  if (options.alreadyQueued) state.builds.push({ id: 1, state: 'queued', kind: 'ingest', trigger: 'manual', created_at: now() });
+  if (options.alreadyQueued) state.builds.push({ id: 1, state: 'queued', kind: 'ingest', trigger: 'manual', created_at: now(), project_id: 7 });
   const calls: FakeCall[] = [];
   const json = (body: unknown, status = 200): Response =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -139,13 +141,14 @@ export function fakeRegistry(
         return json(build);
       }
       // §6.1: one queued build per project and kind — a second event while one is queued gets that row.
-      const inFlight = state.builds.find((build) => build.state === 'queued');
+      const projectId = (event as { project_id?: number }).project_id;
+      const inFlight = state.builds.find((build) => build.state === 'queued' && build.project_id === projectId);
       let answer: Response;
       if (inFlight) {
         answer = json({ build: inFlight, created: false });
       } else {
         state.buildId = Math.max(state.buildId, ...state.builds.map((build) => build.id)) + 1;
-        const build = { id: state.buildId, state: 'queued', kind: 'ingest', trigger: 'manual', created_at: now() };
+        const build = { id: state.buildId, state: 'queued', kind: 'ingest', trigger: 'manual', created_at: now(), project_id: projectId };
         state.builds.push(build);
         answer = json({ build, created: true }, 201);
       }

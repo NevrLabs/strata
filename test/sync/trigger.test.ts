@@ -331,4 +331,35 @@ describe('N3 — the manual trigger (§6.4)', () => {
       await exec('DROP TRIGGER IF EXISTS test_fail_archive_audit');
     }
   });
+
+  it('n3-trigger-paused-level-audit-not-audit-refused: a probe refused for another reason than the batch is not evidence', async () => {
+    const { fake, trigger } = await rootSource('t/trigger-probe');
+    // The batch fails on the pause; the rows tried alone would fail on the level-change trigger.
+    await exec(`CREATE TRIGGER test_fail_level_audit BEFORE INSERT ON audit WHEN NEW.action = 'sync_level_change' BEGIN SELECT RAISE(ABORT, 'level audit refused'); END`);
+    await setPause('n3-pause-probe');
+    try {
+      await rejection(trigger());
+    } finally {
+      await setPause(null);
+      await exec('DROP TRIGGER IF EXISTS test_fail_level_audit');
+    }
+    expect(finished(fake)).toEqual([{ type: 'build_finished', build_id: 1, state: 'failed', error_category: 'pull_failed' }]);
+  });
+
+  it('n3-trigger-deadline: the manual pull ends at its deadline, so no live ingest reaches the stale age', async () => {
+    const { fake } = await rootSource('t/trigger-hung');
+    // The registry answers; GitHub never does — unless its signal aborts, as the real fetch.
+    const fetchImpl: typeof fetch = (input, init) =>
+      new URL(input instanceof Request ? input.url : String(input)).origin === fake.registry.url
+        ? fake.fetch(input, init)
+        : new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject((init!.signal as AbortSignal).reason)));
+    const options = { registry: fake.registry, fetchImpl, deadlineMs: 200 };
+
+    const outcome = await Promise.race([
+      triggerProject(operator(), 'root', options),
+      new Promise((resolve) => setTimeout(() => resolve('hung'), 3_000)),
+    ]);
+
+    expect(outcome).toMatchObject({ pulled: 0, build: { state: 'failed', error_category: 'pull_failed' } });
+  }, 10_000);
 });

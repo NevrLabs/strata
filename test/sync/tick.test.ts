@@ -166,6 +166,26 @@ describe('N3 — the tick (§6.3)', () => {
     expect(outcome).toMatchObject({ lease: 'taken', sources: 1, pulled: 0, errors: [expect.stringMatching(/deadline/)] });
   }, 10_000);
 
+  it('n3-tick-deadline-spares-unstarted: a source the aborted tick never started keeps its turn (§6, R2-P4 N3)', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const fake = fakeRegistry({ credential: cfg });
+    // As the real fetch: a signal that has already aborted rejects at once.
+    const fetchImpl: typeof fetch = (input, init) => {
+      if (init?.signal?.aborted) return Promise.reject(init.signal.reason);
+      return new URL(input instanceof Request ? input.url : String(input)).origin === REGISTRY_ORIGIN
+        ? fake.fetch(input, init)
+        : new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject((init!.signal as AbortSignal).reason)));
+    };
+    const slow = await seed('t/slow');
+    const waiting = await seed('t/waiting');
+
+    const report = await tick({ registry: fake.registry, fetchImpl, deadlineMs: 200 });
+
+    expect(report.errors).toEqual([expect.stringMatching(/^t\/slow: the tick deadline passed/)]);
+    expect((await readSyncSource(slow))!.last_run_seq).toBe(1);
+    expect((await readSyncSource(waiting))!.last_run_seq).toBe(0);
+  }, 10_000);
+
   it('n3-tick-aborted-releases-lease: a stopped tick still releases its lease', async () => {
     await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
     const fake = fakeRegistry({ credential: cfg });
