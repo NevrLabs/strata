@@ -329,4 +329,19 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
     expect(broken).not.toBe(ci);
     expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
   });
+
+  // Round 10 (CodeRabbit's replies on round 9): command position is computed
+  // from the words — assignments and prefix commands skipped — not from a list
+  // of first words, so `env echo node …` prints and `env VAR=… bash …` runs.
+  it('fails a start that is only printed — `env echo node …` is an argument of echo', () => {
+    const broken = ci.replace(/^(\s*)node scripts\/smoke-idp\.mjs /m, '$1env echo node scripts/smoke-idp.mjs ');
+    expect(broken).not.toBe(ci);
+    expect(rule9({ ...files, ci: broken }).length).toBeGreaterThan(0);
+  });
+
+  it('accepts a one-line diagnostic step that prints the smoke command with printf', () => {
+    const withDiagnostic = ci.replace(/^(\s*)- name: Smoke test the built Worker/m, '      - run: printf bash scripts/smoke.sh\n$1- name: Smoke test the built Worker');
+    expect(withDiagnostic).not.toBe(ci);
+    expect(rule9({ ...files, ci: withDiagnostic })).toEqual([]);
+  });
 });
