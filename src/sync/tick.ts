@@ -319,8 +319,7 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
       // As the tick: with the fetch budget spent or past the deadline no further source starts, so
       // those keep their turn (R2-P4 N3) — and a build that did not pull them all is not `active`.
       const unstarted =
-        fetches.remaining <= 0 ? 'the fetch budget is spent'
-        : fetches.signal?.aborted ? 'the deadline passed'
+        fetches.signal?.aborted ? 'the deadline passed'
         : null;
       if (unstarted !== null) {
         failure ??= 'pull_failed';
