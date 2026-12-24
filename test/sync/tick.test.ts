@@ -6,6 +6,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { startTick } from '../../src/bun/tick';
 import { MAX_FETCHES } from '../../src/sync/github';
 import { TICK_LEASE_SECONDS, tick } from '../../src/sync/tick';
 import { audit, listAudit } from '../../src/store/audit';
@@ -183,6 +184,28 @@ describe('N3 — the tick (§6.3)', () => {
     expect(report.errors).toEqual([expect.stringMatching(/stopped/)]);
     expect(fake.state.released).toBe(1);
   });
+
+  it('n3-timer-stop-release-hung: stop() returns inside the shutdown window while the lease release never answers', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const fake = fakeRegistry();
+    let releasing: () => void = () => {};
+    const release = new Promise<void>((resolve) => {
+      releasing = () => resolve();
+    });
+    // The take is answered; the release never is — unless its signal aborts, as the real fetch.
+    const fetchImpl: typeof fetch = (input, init) => {
+      if (init?.method !== 'DELETE') return fake.fetch(input, init);
+      releasing();
+      return new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject((init.signal as AbortSignal).reason)));
+    };
+    const timer = startTick({ intervalMs: 5, run: (signal) => tick({ runtime: 'bun', registry: fake.registry, fetchImpl, signal }) });
+    await release;
+
+    // The Bun server's probe allows five seconds.
+    const outcome = await Promise.race([timer.stop().then(() => 'stopped'), wait(4_000).then(() => 'hung')]);
+
+    expect(outcome).toBe('stopped');
+  }, 15_000);
 
   it('n3-tick-one-budget: every source of a tick shares one fetch budget, as the cron always kept (§6)', async () => {
     await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);

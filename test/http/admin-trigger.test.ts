@@ -3,7 +3,8 @@
  * gate — the one 404 for a missing or wrong token, 503 without a control plane, 400 for a bad
  * body. The trigger itself (`src/sync/tick.ts`) is `test/sync/trigger.test.ts`.
  */
-import { describe, expect, it } from 'vitest';
+import { env } from 'cloudflare:workers';
+import { describe, expect, it, vi } from 'vitest';
 
 import { POST } from '../../src/plugin/routes/admin-trigger';
 import { applyProjects } from '../../src/store/projects';
@@ -45,5 +46,22 @@ describe('N3 — POST /_strata/admin/trigger (§6.4)', () => {
     const response = await post({ project: 'root' }, TOKEN);
     expect(response.response.status).toBe(503);
     expect(await response.response.json()).toEqual({ error: 'the control plane is not configured' });
+  });
+
+  it('n3-trigger-route-unreachable-502: a control plane that cannot be reached is the 502, not an unhandled 500', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    const settings = env as unknown as { STRATA_REGISTRY_URL?: string };
+    settings.STRATA_REGISTRY_URL = 'https://control.test';
+    vi.stubGlobal('fetch', async () => {
+      throw new TypeError('Network connection lost.');
+    });
+    try {
+      const { response } = await post({ project: 'root' }, TOKEN);
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({ error: 'the control plane could not record the build' });
+    } finally {
+      vi.unstubAllGlobals();
+      delete settings.STRATA_REGISTRY_URL;
+    }
   });
 });

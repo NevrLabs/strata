@@ -264,6 +264,15 @@ describe('N3 fix 1 — the upload applies the editor\'s rules to every entry (§
     expect((await editorTarget(writer(2), '/guide/described'))?.description).toBe('my description');
   });
 
+  it('n3-upload-keeps-title: a re-upload without a title keeps the stored one, not the file\'s name', async () => {
+    await importPages(operator(), [{ path: '/guide/titled', title: 'My Title', level: 1, body_md: 'old' }]);
+
+    const response = await upload([file('guide/titled.md', 'new body\n')], { reader: writer(2) });
+
+    expect(response.status).toBe(201);
+    expect(await getPage(operator(), '/guide/titled')).toMatchObject({ title: 'My Title', body_md: 'new body\n' });
+  });
+
   it('n3-upload-race-409: a raise to L4 between the admission read and the write answers 409 and leaves L4 intact', async () => {
     await importPages(operator(), [{ path: '/guide/race', title: 'Race', level: 1, body_md: 'original' }]);
     const restore = beforeNextBatch(async () => {
@@ -279,6 +288,10 @@ describe('N3 fix 1 — the upload applies the editor\'s rules to every entry (§
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'someone else wrote /guide/race first' });
     expect(await getPage(operator(), '/guide/race')).toMatchObject({ title: 'Raised', level: 4, body_md: 'TOP SECRET' });
+    // Both of the insert's guards, not the 409 alone: no revision and no row of the upload's on the L4 page.
+    const page = (await getPage(operator(), '/guide/race'))!;
+    expect(await firstRow('SELECT count(*) AS n FROM revisions WHERE page_id = ?', page.id)).toEqual({ n: 2 });
+    expect(await firstRow(`SELECT count(*) AS n FROM audit WHERE page_id = ? AND action IN ('source_upload', 'classify')`, page.id)).toEqual({ n: 0 });
   });
 
   it('n3-upload-recheck-before-drop: the IdP recheck is invoked before a level is lowered, and its refusal leaves the level intact', async () => {

@@ -11,10 +11,10 @@ import { triggerProject } from '../../src/sync/tick';
 import { listAudit } from '../../src/store/audit';
 import { getPage } from '../../src/store/pages';
 import { applyProjects, listProjects } from '../../src/store/projects';
-import { exec, failAuditInserts } from '../archive';
+import { exec, failAuditInserts, setPause } from '../archive';
 import { operator } from '../store/fixtures';
 import { removeSyncSource, seedSyncSource } from './db';
-import { fakeRegistry, paths, rejection } from './fake-registry';
+import { fakeRegistry, paths, rejection, type FakeRegistry } from './fake-registry';
 import { doc, githubMock } from './github';
 import { cfg } from './key';
 
@@ -26,6 +26,38 @@ afterEach(async () => {
 const projectNamed = async (slug: string): Promise<number> => (await listProjects()).find((project) => project.slug === slug)!.id;
 
 const rowsOf = async (action: string) => (await listAudit(operator(), 50)).filter((row) => row.action === action);
+
+/** The completion events the site sent, from call `from` on. */
+const finished = (fake: FakeRegistry, from = 0): unknown[] =>
+  fake.calls
+    .slice(from)
+    .map((call) => call.body)
+    .filter((body) => (body as { type?: string } | undefined)?.type === 'build_finished');
+
+/** A root project with one pull source over one page, and the fake registry in front of it. */
+const rootSource = async (repo: string, options: Parameters<typeof fakeRegistry>[0] = {}) => {
+  await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+  const github = githubMock(repo, [doc('docs/t.md', 1, 'Recovered')]);
+  const fake = fakeRegistry({ credential: cfg, github: github.fetch, ...options });
+  seeded.push(await seedSyncSource({ repo, path_prefix: 'docs/' }));
+  const trigger = () => triggerProject(operator(), 'root', { registry: fake.registry, fetchImpl: fake.fetch });
+  return { github, fake, trigger };
+};
+
+/** R3-1 (a): the registry commits `build_queued` and the answer never arrives. */
+const lostQueueAnswer = async (repo: string, drop: 'network' | 503, firstBuildId: number): Promise<void> => {
+  const { github, fake, trigger } = await rootSource(repo, { firstBuildId });
+  fake.state.dropQueueAnswer = drop;
+
+  await rejection(trigger());
+
+  // The committed row is ended, once; nothing was pulled.
+  expect(fake.state.builds).toHaveLength(1);
+  expect(fake.state.builds[0]).toMatchObject({ id: firstBuildId, state: 'failed', error_category: 'trigger_failed' });
+  expect(finished(fake)).toEqual([{ type: 'build_finished', build_id: firstBuildId, state: 'failed', error_category: 'trigger_failed' }]);
+  expect(github.counts.token).toBe(0);
+  expect(await trigger()).toMatchObject({ created: true, pulled: 1, errors: [], build: { id: firstBuildId + 1, state: 'active' } });
+};
 
 describe('N3 — the manual trigger (§6.4)', () => {
   it('n3-trigger-queues-then-ingests: the event, the site\'s two rows, then the pull with the released credential', async () => {
@@ -224,6 +256,79 @@ describe('N3 — the manual trigger (§6.4)', () => {
       expect(await getPage(operator(), '/t')).toBeNull();
     } finally {
       await exec('DROP TRIGGER IF EXISTS test_fail_ingest_audit');
+    }
+  });
+
+  it('n3-trigger-queue-answer-lost: the connection drops after build_queued committed — the site ends that build, and the next trigger runs', async () => {
+    await lostQueueAnswer('t/trigger-lost', 'network', 201);
+  });
+
+  it('n3-trigger-queue-answer-503: a 503 after build_queued committed — the site ends that build, and the next trigger runs', async () => {
+    await lostQueueAnswer('t/trigger-lost-503', 503, 301);
+  });
+
+  it('n3-trigger-lost-answer-other-in-flight: a lost answer never ends the build another trigger here was answered and is still running', async () => {
+    // The first trigger records its build, and both of its completion events fail: still `queued`.
+    const { fake, trigger } = await rootSource('t/trigger-other', { firstBuildId: 401, finishFailures: 2 });
+    await rejection(trigger());
+    expect(fake.state.builds[0]).toMatchObject({ id: 401, state: 'queued' });
+    const before = fake.calls.length;
+    fake.state.dropQueueAnswer = 'network';
+
+    await rejection(trigger());
+
+    expect(finished(fake, before)).toEqual([]);
+    expect(fake.state.builds).toHaveLength(1);
+    expect(fake.state.builds[0]).toMatchObject({ id: 401, state: 'queued' });
+  });
+
+  it('n3-trigger-stale-queued: a queued build whose completion was lost twice is ended stale_queued past the deadline, and the trigger runs', async () => {
+    const { fake, trigger } = await rootSource('t/trigger-stale', { firstBuildId: 501, finishFailures: 2 });
+    await rejection(trigger());
+    expect(fake.state.builds[0]).toMatchObject({ id: 501, state: 'queued' });
+    fake.state.builds[0].created_at = '2000-01-01 00:00:00';
+
+    const result = await trigger();
+
+    expect(result).toMatchObject({ created: true, pulled: 1, errors: [], build: { id: 502, state: 'active' } });
+    expect(fake.state.builds[0]).toMatchObject({ id: 501, state: 'failed', error_category: 'stale_queued' });
+  });
+
+  it('n3-trigger-paused-write-not-audit-refused: a write refused by the pause, with the audit table healthy, is pull_failed', async () => {
+    const { fake, trigger } = await rootSource('t/trigger-paused');
+    await setPause('n3-pause-build');
+    try {
+      await rejection(trigger());
+    } finally {
+      await setPause(null);
+    }
+    expect(finished(fake)).toEqual([{ type: 'build_finished', build_id: 1, state: 'failed', error_category: 'pull_failed' }]);
+  });
+
+  it('n3-trigger-page-failure-not-audit-refused: a failing page update, with the audit table healthy, is pull_failed', async () => {
+    const { fake, trigger } = await rootSource('t/trigger-page');
+    await exec(`CREATE TRIGGER test_fail_page BEFORE UPDATE ON pages BEGIN SELECT RAISE(ABORT, 'test page failure'); END`);
+    try {
+      const result = await trigger();
+      expect(result.build).toMatchObject({ state: 'failed', error_category: 'pull_failed' });
+      expect(finished(fake)).toEqual([{ type: 'build_finished', build_id: 1, state: 'failed', error_category: 'pull_failed' }]);
+    } finally {
+      await exec('DROP TRIGGER IF EXISTS test_fail_page');
+    }
+  });
+
+  it('n3-trigger-archive-audit-refused: a refused audit row of an archive is audit_refused', async () => {
+    const { github, trigger } = await rootSource('t/trigger-archive');
+    expect((await trigger()).build).toMatchObject({ state: 'active' });
+    github.setFiles([]);
+    github.setHeadSha('head-sha-2');
+    await exec(`CREATE TRIGGER test_fail_archive_audit BEFORE INSERT ON audit WHEN NEW.action = 'sync_archive' BEGIN SELECT RAISE(ABORT, 'archive refused'); END`);
+    try {
+      expect((await trigger()).build).toMatchObject({ state: 'failed', error_category: 'audit_refused' });
+      // Refused with its row: the page stays (K12).
+      expect((await getPage(operator(), '/t'))?.title).toBe('Recovered');
+    } finally {
+      await exec('DROP TRIGGER IF EXISTS test_fail_archive_audit');
     }
   });
 });

@@ -25,7 +25,17 @@ export interface FakeRegistry {
   fetch: typeof fetch;
   calls: FakeCall[];
   /** `builds` carries one row per event the fake accepted, with its state: a `queued` row is in flight. */
-  state: { held: boolean; holder: string | null; epoch: number; released: number; buildId: number; builds: FakeBuild[]; finishFailures: number };
+  state: {
+    held: boolean;
+    holder: string | null;
+    epoch: number;
+    released: number;
+    buildId: number;
+    builds: FakeBuild[];
+    finishFailures: number;
+    /** The next `build_queued` commits, and its answer is lost: the connection drops, or a 503. */
+    dropQueueAnswer: 'network' | 503 | null;
+  };
 }
 
 export interface FakeBuild {
@@ -38,19 +48,30 @@ export interface FakeBuild {
 }
 
 export function fakeRegistry(
-  options: { credential?: GitHubConfig; held?: boolean; alreadyQueued?: boolean; github?: typeof fetch; finishFailures?: number } = {},
+  options: {
+    credential?: GitHubConfig;
+    held?: boolean;
+    alreadyQueued?: boolean;
+    github?: typeof fetch;
+    finishFailures?: number;
+    /** The registry's ids are its own: a test that reads the site's rows by build id starts elsewhere. */
+    firstBuildId?: number;
+  } = {},
 ): FakeRegistry {
   const state = {
     held: false,
     holder: null as string | null,
     epoch: 0,
     released: 0,
-    buildId: 0,
+    buildId: (options.firstBuildId ?? 1) - 1,
     builds: [] as FakeBuild[],
     finishFailures: options.finishFailures ?? 0,
+    dropQueueAnswer: null as 'network' | 503 | null,
   };
+  // `created_at` as the registry writes it: `datetime('now')`, UTC.
+  const now = (): string => new Date().toISOString().slice(0, 19).replace('T', ' ');
   // The registry's rule from the start: one queued ingest of the project is already in flight.
-  if (options.alreadyQueued) state.builds.push({ id: 1, state: 'queued', kind: 'ingest', trigger: 'manual', created_at: '2026-12-23 00:00:00' });
+  if (options.alreadyQueued) state.builds.push({ id: 1, state: 'queued', kind: 'ingest', trigger: 'manual', created_at: now() });
   const calls: FakeCall[] = [];
   const json = (body: unknown, status = 200): Response =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -119,11 +140,19 @@ export function fakeRegistry(
       }
       // §6.1: one queued build per project and kind — a second event while one is queued gets that row.
       const inFlight = state.builds.find((build) => build.state === 'queued');
-      if (inFlight) return json({ build: inFlight, created: false });
-      state.buildId = Math.max(state.buildId, ...state.builds.map((build) => build.id)) + 1;
-      const build = { id: state.buildId, state: 'queued', kind: 'ingest', trigger: 'manual', created_at: '2026-12-23 00:00:00' };
-      state.builds.push(build);
-      return json({ build, created: true }, 201);
+      let answer: Response;
+      if (inFlight) {
+        answer = json({ build: inFlight, created: false });
+      } else {
+        state.buildId = Math.max(state.buildId, ...state.builds.map((build) => build.id)) + 1;
+        const build = { id: state.buildId, state: 'queued', kind: 'ingest', trigger: 'manual', created_at: now() };
+        state.builds.push(build);
+        answer = json({ build, created: true }, 201);
+      }
+      const drop = state.dropQueueAnswer;
+      state.dropQueueAnswer = null;
+      if (drop === 'network') throw new TypeError('network connection lost');
+      return drop === 503 ? json({ error: 'unavailable' }, 503) : answer;
     }
     return json({ error: 'not found' }, 404);
   };
