@@ -288,7 +288,9 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
     throw error;
   } finally {
     if (!ended) {
-      // mutation: the build is not ended when the trigger throws (R2-2)
+      await end('failed', failure ?? 'trigger_failed').catch((failureError: unknown) =>
+        console.error('trigger: the build end was not reported', failureError),
+      );
     }
   }
 }
