@@ -314,7 +314,7 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
 
     const sources = (await listSyncSources()).filter((source) => source.project_id === project.id);
     // The tick's bound on the pull too: a live ingest is over long before `STALE_QUEUED_MS`.
-    const fetches = fetchBudget(MAX_FETCHES, AbortSignal.timeout(options.deadlineMs ?? TICK_DEADLINE_MS));
+    const fetches = fetchBudget(MAX_FETCHES);
     for (const source of sources) {
       try {
         await pullSource(source, registryId, registry, fetchImpl, fetches);

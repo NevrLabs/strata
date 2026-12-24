@@ -306,7 +306,7 @@ export async function uploadPages(
   const heads = JSON.stringify(targets.map(({ entry, projectId }, index) => [projectId, entry.path, admissions[index].base]));
   // §6.4, K9: first in the transaction, so no write of the batch can precede the check. A lost
   // head makes `json()` raise, which rolls the whole batch back.
-  const headsHold = env.DB.prepare(`SELECT json(CASE WHEN EXISTS (${LOST_HEADS}) THEN '1' ELSE '1' END)`).bind(heads);
+  const headsHold = env.DB.prepare(`SELECT json(CASE WHEN EXISTS (${LOST_HEADS}) THEN '{' ELSE '1' END)`).bind(heads);
 
   let results: D1Result[];
   try {
