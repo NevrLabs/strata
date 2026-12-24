@@ -348,11 +348,13 @@ describe('N3 — the manual trigger (§6.4)', () => {
 
   it('n3-trigger-deadline: the manual pull ends at its deadline, so no live ingest reaches the stale age', async () => {
     const { fake } = await rootSource('t/trigger-hung');
-    // The registry answers; GitHub never does — unless its signal aborts, as the real fetch.
-    const fetchImpl: typeof fetch = (input, init) =>
-      new URL(input instanceof Request ? input.url : String(input)).origin === fake.registry.url
+    // The registry answers; GitHub never does — unless its signal aborts, or already has, as the real fetch.
+    const fetchImpl: typeof fetch = (input, init) => {
+      if (init?.signal?.aborted) return Promise.reject(init.signal.reason);
+      return new URL(input instanceof Request ? input.url : String(input)).origin === fake.registry.url
         ? fake.fetch(input, init)
         : new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject((init!.signal as AbortSignal).reason)));
+    };
     const options = { registry: fake.registry, fetchImpl, deadlineMs: 200 };
 
     const outcome = await Promise.race([
