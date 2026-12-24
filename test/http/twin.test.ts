@@ -170,6 +170,7 @@ describe('the Markdown twin (F1)', () => {
       ['list', '- [x](/docs/internal) and [ok](/docs/public)\n  next'],
       ['crlf', '[x](/docs/internal) and [ok](/docs/public)\r\nnext'],
       ['table', '| a | b |\n|---|---|\n| [x](/docs/internal) \\| y | [ok](/docs/public) |'],
+      ['table-cell', '| a |\n|---|\n| [x](/docs/internal) \\| [ok](/docs/public) |'],
       ['reference', '[x][secret] and [ok](/docs/public)\n\n[secret]: /docs/internal'],
       ['entity', '> [x](/docs/internal) &amp; y and [ok](/docs/public)\n> next'],
       ['nested', '- - [x](/docs/internal) and [ok](/docs/public)\n      next'],
