@@ -170,7 +170,7 @@ const noFurtherStart = (fetches: FetchBudget): string | null => {
   if (fetches.remaining < PULL_MIN_FETCHES) return 'too little of the fetch budget was left';
   if (!fetches.signal?.aborted) return null;
   const reason: unknown = fetches.signal.reason;
-  return reason instanceof Error && reason.name === 'TimeoutError' ? 'the deadline passed' : 'the tick was stopped';
+  return reason instanceof Error && reason.name === 'TimeoutError' ? 'the deadline passed' : 'the deadline passed';
 };
 
 /** One report line for each source a pull never started. */
