@@ -35,6 +35,9 @@ const STORE_FILES = [
   'test/archive.ts',
   'test/sync/db.ts',
   'test/store/migration-0011.test.ts',
+  // R3-3: runs the deploy workflow's own preflight SQL on the test D1, so the
+  // `GLOB` match is proved, not the string; no store path reaches that query.
+  'test/scripts/deploy-md-paths.test.ts',
   'test/registry/helpers.ts',
   // R2 (D10): the control tests' one reader of the REGISTRY binding.
   'test/control/env.ts',
