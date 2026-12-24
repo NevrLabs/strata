@@ -153,7 +153,7 @@ export function rule9({ smoke, ci, wrangler, idpExists }) {
   const NO_RUN = new Set(['echo', 'printf', ':', 'true', 'false', 'return', 'exit', 'set', 'unset', 'shift', 'export', 'local', 'readonly', 'declare', 'alias', 'umask', 'cd', 'pushd', 'popd', 'wait', 'test', '[', 'let', 'read']);
   const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
   const executableOf = (head) => {
-    const words = head.trim().split(/\s+/).filter(Boolean);
+    const words = head.replace(/[<>][^\s]*/g, ' ').trim().split(/\s+/).filter(Boolean);
     let k = 0;
     while (words[k] !== undefined) {
       const w = words[k];
