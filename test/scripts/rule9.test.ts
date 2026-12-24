@@ -344,4 +344,38 @@ describe("guard rule 9 — the smoke's issuer is local (#79)", () => {
     expect(withDiagnostic).not.toBe(ci);
     expect(rule9({ ...files, ci: withDiagnostic })).toEqual([]);
   });
+
+  // Round 11 (RV7, sonnet — REVISE on round 9): three regressions and one
+  // older hole, each one line: backslash parity before a `#`, redirections and
+  // quotes in the executable word, and the word-end check that always matched.
+  const startLine = () => ci.match(/^\s*node scripts\/smoke-idp\.mjs .*$/m)?.[0] ?? '';
+  const withStart = (replacement: string) => {
+    const start = startLine();
+    expect(start).not.toBe('');
+    return ci.replace(start, () => start.match(/^\s*/)?.[0] + replacement);
+  };
+
+  it('fails a start commented out after an escaped backslash — `\\;#` is a comment', () => {
+    expect(rule9({ ...files, ci: withStart('echo done \\\\;# node scripts/smoke-idp.mjs 4603') }).length).toBeGreaterThan(0);
+  });
+
+  it('fails a start commented out after an escaped backslash and a space — `\\ #` is a comment', () => {
+    expect(rule9({ ...files, ci: withStart('x=\\\\ # node scripts/smoke-idp.mjs 4603') }).length).toBeGreaterThan(0);
+  });
+
+  it('fails a start that only prints through a redirection — `echo>log node …`', () => {
+    expect(rule9({ ...files, ci: withStart('echo>log node scripts/smoke-idp.mjs 4603') }).length).toBeGreaterThan(0);
+  });
+
+  it('fails a start that only prints with an empty quoted word — `echo"" node …`', () => {
+    expect(rule9({ ...files, ci: withStart('echo"" node scripts/smoke-idp.mjs 4603') }).length).toBeGreaterThan(0);
+  });
+
+  it('fails a start that prints to a redirection after `:` — `:>log node …`', () => {
+    expect(rule9({ ...files, ci: withStart(':>log node scripts/smoke-idp.mjs 4603') }).length).toBeGreaterThan(0);
+  });
+
+  it('fails a start whose file is not the IdP — `node scripts/smoke-idp.mjs.bak …` is another file', () => {
+    expect(rule9({ ...files, ci: withStart('node scripts/smoke-idp.mjs.bak 4603') }).length).toBeGreaterThan(0);
+  });
 });
