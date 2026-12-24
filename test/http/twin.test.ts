@@ -52,6 +52,17 @@ const agentAt = (clearance: number): Reader => ({
 /** A link to a page the anonymous reader may not see. */
 const X = '[x](/docs/internal)';
 
+/**
+ * The fuzz's leak oracle: a hidden destination the twin source shows and the
+ * HTML does not. Destinations are compared, each numbered apart, never counted:
+ * one the twin lost and one it leaked must not cancel out (RV5 m1).
+ */
+const leaks = (served: string, page: string): boolean => {
+  const shown = (text: string): string[] => text.match(/\/docs\/internal-\d+/g) ?? [];
+  const inPage = new Set(shown(page));
+  return shown(served).some((destination) => !inPage.has(destination));
+};
+
 /** The twin's body, without its frontmatter. */
 const twinBody = async (slug: string): Promise<string> => {
   const text = await (await twinCall(slug)).response.text();
@@ -498,10 +509,14 @@ describe('the Markdown twin (F1)', () => {
     ]);
   });
 
-  it('f1-twin-body-alt: a link in an image\'s alternative text is its text (B3)', async () => {
+  it('f1-twin-body-alt: a link or an image in an image\'s alternative text is its text (B3)', async () => {
     await expectTwins('alt', 100, [
       ['link', `![a ${X}](/i.png)\n`, '![a x](/i.png)\n'],
       ['escape', `![c \\* d ${X}](/i.png)\n`, '![c \\* d x](/i.png)\n'],
+      // RV5 B1: an image in an image's alt is flattened to text by the HTML, so
+      // the twin keeps neither its address nor the definition it came from.
+      ['nested-reference', '![a ![b][s]](/i.png)\n\n[s]: /docs/internal "Q3 layoffs"\n', '![a b](/i.png)\n\n'],
+      ['nested-inline', '![a ![b](/docs/internal)](/i.png)\n', '![a b](/i.png)\n'],
     ]);
   });
 
@@ -562,13 +577,28 @@ describe('the Markdown twin (F1)', () => {
     expect(elapsed).toBeLessThan(3000);
   });
 
+  it('f1-twin-oracle: the fuzz compares hidden destinations, not how often they occur (RV5 m1)', () => {
+    // Two visible images show one address twice; the source holds it once, and
+    // a second address once, which only a nested image ever used.
+    const body = '![p][t] ![q][t] ![a ![b][s]](/i.png)\n\n[t]: /docs/internal-1\n[s]: /docs/internal-2\n';
+    const options = { currentPath: '/guide', visible: new Set<string>() };
+    const page = renderMarkdown(body, options).html;
+    const count = (text: string): number => text.split('/docs/internal').length - 1;
+
+    // Served as stored, the second address leaks: a count does not see it.
+    expect(count(body)).toBe(count(page));
+    expect(leaks(body, page)).toBe(true);
+    expect(leaks(markdownForReader(body, options), page)).toBe(false);
+  });
+
   it('f1-twin-fuzz: the twin never shows or links what the HTML hides (K3)', { timeout: 60_000 }, () => {
     // The lane's differential fuzz: the twin against the HTML renderer, same body
-    // and reader. LEAK: the twin source shows the hidden destination more often
-    // than the HTML does (a code span or an image address shows it in both).
-    // LIVE: the twin, rendered with every link allowed, links it. Known limit of
-    // the count: one visible occurrence dropped and one hidden occurrence leaked
-    // in the same document net to zero.
+    // and reader. LEAK: see `leaks` (a code span or an image address shows a
+    // destination in both, and that is no leak). LIVE: the twin, rendered with
+    // every link allowed, links a hidden page. One residual is not counted: a
+    // dropped definition can turn an indented code block after it into a
+    // paragraph (RV5 m2), so a link written in that block, which the HTML shows
+    // as code, becomes a link. Fenced code, code spans and escaped text count.
     const PUBLIC = new Set(['/guide', '/public']);
     const options = (body: string) => ({
       currentPath: '/guide',
@@ -587,20 +617,25 @@ describe('the Markdown twin (F1)', () => {
     const pick = <T,>(list: readonly T[]): T => list[Math.floor(rnd() * list.length)]!;
     const times = (max: number, make: () => string): string[] => Array.from({ length: 1 + Math.floor(rnd() * max) }, make);
 
+    // Every hidden destination is its own, so the oracle can tell them apart.
+    let destinations = 0;
+    const hidden = (): string => `/docs/internal-${++destinations}`;
+    const link = (): string => `[x](${hidden()})`;
     const inline = (): string =>
       pick([
-        X, X, 'word', '[ok](/docs/public)', '[x][s]', '[y][t]', '`' + X + '`', '\\' + X,
-        '![im ' + X + '](/i.png)', '**' + X + '**', 'a &amp; b', X + ' \\| z', '1', '. dot',
-        '# h', '- d', '[1](/docs/internal). Item', '*e*', '![p][t]',
+        link(), link(), 'word', '[ok](/docs/public)', '[x][s]', '[y][t]', '`' + link() + '`', '\\' + link(),
+        '![im ' + link() + '](/i.png)', '**' + link() + '**', 'a &amp; b', link() + ' \\| z', '1', '. dot',
+        '# h', '- d', `[1](${hidden()}). Item`, '*e*', '![p][t]',
+        '![a ![b][s]](/i.png)', `![a ![b](${hidden()})](/i.png)`,
       ]);
     const run = (): string => times(3, inline).join(pick([' ', ' ', '\n', '']));
     const definition = (): string =>
       pick([
-        '[s]: /docs/internal', '[s]:\n/docs/internal', '[s]: /docs/internal "t"',
-        '[s]: /docs/internal\n"ti internal"', '[s]: /docs/internal "' + X + '"',
+        `[s]: ${hidden()}`, `[s]:\n${hidden()}`, `[s]: ${hidden()} "t"`,
+        `[s]: ${hidden()}\n"ti internal"`, `[s]: ${hidden()} "${link()}"`,
         '[t]: /docs/public', '[t]: /docs/public "a\n  b"',
-        '[t]: /docs/public\n[s]: /docs/internal', '[s]: /docs/public\n[s]: /docs/internal',
-        '[s]: /docs/internal\npara',
+        `[t]: /docs/public\n[s]: ${hidden()}`, `[s]: /docs/public\n[s]: ${hidden()}`,
+        `[s]: ${hidden()}\npara`,
       ]);
     const cell = (): string => run().replace(/\n/g, ' ');
     // Up to three cells under two headers: the third has no token.
@@ -625,7 +660,8 @@ describe('the Markdown twin (F1)', () => {
 
     // Heading ids are built from the source, so they are left out.
     const noId = (page: string): string => page.replace(/ id="[^"]*"/g, '');
-    const destinations = (text: string): number => text.split('/docs/internal').length - 1;
+    const indented = (body: string): string =>
+      everything.parse(body, {}).filter((token) => token.type === 'code_block').map((token) => token.content).join('');
     const found: Array<[kind: 'LEAK' | 'LIVE', body: string, twin: string]> = [];
     const seen = new Set<string>();
     for (let index = 0; index < 4000; index += 1) {
@@ -634,8 +670,9 @@ describe('the Markdown twin (F1)', () => {
       seen.add(body);
       const served = markdownForReader(body, options(body));
       const page = noId(renderMarkdown(body, options(body)).html);
-      if (destinations(served) > destinations(page)) found.push(['LEAK', body, served]);
-      if (/<a href="\/docs\/internal/.test(everything.render(served))) found.push(['LIVE', body, served]);
+      if (leaks(served, page)) found.push(['LEAK', body, served]);
+      const linked = everything.render(served).match(/<a href="\/docs\/internal-\d+/g) ?? [];
+      if (leaks(linked.join(' '), indented(body))) found.push(['LIVE', body, served]);
     }
 
     expect(seen.size).toBeGreaterThan(3000);
