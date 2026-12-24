@@ -311,6 +311,41 @@ describe('N3 fix 1 — the upload applies the editor\'s rules to every entry (§
     expect(await firstRow(`SELECT count(*) AS n FROM audit WHERE page_id = ? AND action IN ('source_upload', 'classify')`, page.id)).toEqual({ n: 0 });
   });
 
+  it('n3-upload-lost-race-nothing-written: a head that moves after the admission refuses the whole upload — no page, revision or audit row for the others (§6.4, K9)', async () => {
+    await importPages(operator(), [
+      { path: '/guide/lost-a', title: 'A', level: 1, body_md: 'a before' },
+      { path: '/guide/lost-b', title: 'B', level: 1, body_md: 'b before' },
+    ]);
+    const a = (await getPage(operator(), '/guide/lost-a'))!;
+    const revisionsOfA = () => firstRow('SELECT count(*) AS n FROM revisions WHERE page_id = ?', a.id);
+    const rowsOfA = () => firstRow('SELECT count(*) AS n FROM audit WHERE page_id = ?', a.id);
+    // Counted whole: `listAudit`'s window would move under the racer's own rows.
+    const uploadRows = () => firstRow(`SELECT count(*) AS n FROM audit WHERE action = 'source_upload'`);
+    const before = { revisions: await revisionsOfA(), audit: await rowsOfA(), uploads: await uploadRows() };
+    // B's head moves between the admission read and the upload's batch.
+    const restore = beforeNextBatch(async () => {
+      await importPages(operator(), [{ path: '/guide/lost-b', title: 'B', level: 1, body_md: 'b raced' }]);
+    });
+    let response: Response;
+    try {
+      response = await upload(
+        [file('guide/lost-a.md', doc('A', 1)), file('guide/lost-new.md', doc('New', 1)), file('guide/lost-b.md', doc('B', 1))],
+        { reader: writer(2) },
+      );
+    } finally {
+      restore();
+    }
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'someone else wrote /guide/lost-b first' });
+    expect(await getPage(operator(), '/guide/lost-a')).toMatchObject({ body_md: 'a before', revision_id: a.revision_id });
+    expect(await revisionsOfA()).toEqual(before.revisions);
+    expect(await rowsOfA()).toEqual(before.audit);
+    expect(await uploadRows()).toEqual(before.uploads);
+    expect(await getPage(operator(), '/guide/lost-new')).toBeNull();
+    expect(await getPage(operator(), '/guide/lost-b')).toMatchObject({ body_md: 'b raced' });
+  });
+
   it('n3-upload-recheck-before-drop: the IdP recheck is invoked before a level is lowered, and its refusal leaves the level intact', async () => {
     await importPages(operator(), [{ path: '/guide/lowered', title: 'Lowered', level: 3, body_md: 'secret' }]);
     const classifier: Reader = { kind: 'user', sub: 'classifier', clearance: 4, perms: ['page:write', 'page:classify'] };
