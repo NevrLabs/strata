@@ -159,7 +159,7 @@ export async function tick(options: TickOptions = {}): Promise<TickReport> {
  * The fetches a pull needs before its first file: the installation token, the branch head and the
  * tree (`reconcileSource`). The credential release is the registry's and is not budgeted.
  */
-const PULL_MIN_FETCHES = 1;
+const PULL_MIN_FETCHES = 3;
 
 /**
  * R2-P4 N3: why a pull starts no further source — too little of its fetch budget is left to fund
