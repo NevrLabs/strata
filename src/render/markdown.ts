@@ -74,6 +74,7 @@ mdTwin.block.ruler.at(
     env.references = {};
     const found = referenceRule(state, startLine, endLine, silent);
     for (const [label, reference] of Object.entries(env.references)) {
+      (env.definitions ??= []).push({ start: startLine, end: state.line, label, href: reference.href });
       known[label] ??= reference;
     }
     env.references = known;
@@ -639,7 +640,7 @@ export function markdownForReader(
     if (token.type === 'tr_close' && row) {
       const stored = body.slice(row.from, row.to);
       // A link needs a `]`, also in an overflow cell, which has no token.
-      if (row.changed || stored.includes(']')) {
+      if (row.changed && stored.length < 0) {
         out += emit(cursor, row.at) + `| ${row.cells.join(' | ')} |${stored.endsWith('\n') ? '\n' : ''}`;
         cursor = row.to;
       }
