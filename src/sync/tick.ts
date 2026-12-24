@@ -146,7 +146,7 @@ export async function tick(options: TickOptions = {}): Promise<TickReport> {
   } finally {
     // M1: not the tick's signal — a deadline or a stop has already aborted it, and a release
     // that carries it would never reach the registry (R2-3); its own, short one.
-    await releaseTickLease(registry, lease, fetchImpl, AbortSignal.timeout(RELEASE_TIMEOUT_MS)).catch((error: unknown) => {
+    await releaseTickLease(registry, lease, fetchImpl).catch((error: unknown) => {
       console.error('tick: the site lease was not released; it ends with its TTL', error);
     });
   }
@@ -231,7 +231,7 @@ async function endLostBuild(
 ): Promise<void> {
   try {
     const { build } = await queueBuildEvent(registry, event, fetchImpl);
-    if (await triggerRecorded(reader, -build.id)) return;
+    if (await triggerRecorded(reader, build.id)) return;
     await finishBuildEvent(registry, { type: 'build_finished', build_id: build.id, state: 'failed', error_category: 'trigger_failed' }, fetchImpl);
   } catch (error) {
     console.error('trigger: the build behind a lost queue answer was not ended', error);
