@@ -64,7 +64,7 @@ export async function asAuditRefusal(actor: Reader, actions: readonly string[], 
     await env.DB.batch([...actions.map((action) => auditStatement(actor, { action })), env.DB.prepare(`SELECT json('{')`)]);
   } catch (error) {
     // The rows failing some other way, or only the last statement, is no evidence about the batch.
-    if (!/malformed JSON/i.test(String(error))) return new AuditRefused(cause);
+    if (String(error) === String(cause)) return new AuditRefused(cause);
   }
   return cause;
 }

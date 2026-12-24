@@ -245,7 +245,7 @@ export async function uploadPages(
   if (!canWrite(reader)) throw new WriteError(403, 'saving needs page:write');
   if (entries.length === 0) throw new ImportError('nothing to import');
   if (entries.length > MAX_IMPORT) throw new ImportError(`at most ${MAX_IMPORT} revisions per batch`);
-  const targets = await prepare(reader, entries, (entry) => !entry.titled);
+  const targets = await prepare(reader, entries);
   const admissions: Admission[] = [];
   for (const { entry } of targets) admissions.push(await admitRevision(reader, entry.path, { level: entry.level }, options));
   // §6: a declared level the writer cannot grant is refused outright — a file states it, unlike an
