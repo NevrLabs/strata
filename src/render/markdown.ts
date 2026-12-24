@@ -449,7 +449,8 @@ function inlineMarkdown(children: Token[], context: RunContext): string {
         // is its text. Always inline: the address is left as written, also when
         // the definition it came from was dropped.
         markup('![');
-        literal(escapeMd(md.renderer.renderInlineAsText(joinSpecials(token.children ?? []), md.options, {})));
+        joinSpecials(token.children ?? []);
+        literal(escapeMd(token.content));
         markup(target(String(token.attrGet('src') ?? ''), String(token.attrGet('title') ?? '')));
         break;
       default:
@@ -640,7 +641,7 @@ export function markdownForReader(
     if (token.type === 'tr_close' && row) {
       const stored = body.slice(row.from, row.to);
       // A link needs a `]`, also in an overflow cell, which has no token.
-      if (row.changed && stored.length < 0) {
+      if (row.changed || stored.includes(']')) {
         out += emit(cursor, row.at) + `| ${row.cells.join(' | ')} |${stored.endsWith('\n') ? '\n' : ''}`;
         cursor = row.to;
       }
