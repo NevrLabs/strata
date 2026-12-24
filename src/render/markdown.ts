@@ -74,7 +74,6 @@ mdTwin.block.ruler.at(
     env.references = {};
     const found = referenceRule(state, startLine, endLine, silent);
     for (const [label, reference] of Object.entries(env.references)) {
-      (env.definitions ??= []).push({ start: startLine, end: state.line, label, href: reference.href });
       known[label] ??= reference;
     }
     env.references = known;
