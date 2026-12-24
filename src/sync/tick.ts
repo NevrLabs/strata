@@ -17,7 +17,7 @@
  * The whole tick is bounded (M1): one signal — the caller's stop and a deadline — rides on the
  * fetch budget and on every control-plane call, so a fetch that never answers ends at the
  * deadline and `stop()` on the Bun timer returns inside the shutdown window instead of waiting
- * on it. A tick that stopped early — at its deadline, by a stop, or with its budget spent — is not
+ * on it. A tick that stopped early — at its deadline, by a stop, or with its budget too low — is not
  * an error of the tick; each source it never started is recorded as not run, and reported.
  *
  * The manual trigger (§6.4) is the same pull for one project, bookended by two events: the
@@ -156,11 +156,18 @@ export async function tick(options: TickOptions = {}): Promise<TickReport> {
 }
 
 /**
- * R2-P4 N3: why a pull starts no further source — its fetch budget is spent, or its signal has
- * aborted — and `null` while it may. A source it never starts keeps its turn.
+ * The fetches a pull needs before its first file: the installation token, the branch head and the
+ * tree (`reconcileSource`). The credential release is the registry's and is not budgeted.
+ */
+const PULL_MIN_FETCHES = 3;
+
+/**
+ * R2-P4 N3: why a pull starts no further source — too little of its fetch budget is left to fund
+ * a pull, or its signal has aborted — and `null` while it may. A source it never starts keeps its
+ * turn.
  */
 const noFurtherStart = (fetches: FetchBudget): string | null => {
-  if (fetches.remaining <= 0) return 'the fetch budget was spent';
+  if (fetches.remaining < PULL_MIN_FETCHES) return 'too little of the fetch budget was left';
   if (!fetches.signal?.aborted) return null;
   const reason: unknown = fetches.signal.reason;
   return reason instanceof Error && reason.name === 'TimeoutError' ? 'the deadline passed' : 'the tick was stopped';

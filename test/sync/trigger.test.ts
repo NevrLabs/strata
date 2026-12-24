@@ -409,7 +409,7 @@ describe('N3 — the manual trigger (§6.4)', () => {
     expect((await readSyncSource(behind))!.last_run_seq).toBe(0);
     expect((await readSyncSource(last))!.last_run_seq).toBe(0);
     expect(fake.calls.filter((call) => call.path.endsWith('/credential'))).toHaveLength(1);
-    expect(result.errors).toEqual(['t/trigger-behind: not started, the fetch budget was spent', 't/trigger-last: not started, the fetch budget was spent']);
+    expect(result.errors).toEqual(['t/trigger-behind: not started, too little of the fetch budget was left', 't/trigger-last: not started, too little of the fetch budget was left']);
     expect(result).toMatchObject({ pulled: 1, build: { state: 'failed', error_category: 'pull_failed' } });
   });
 
