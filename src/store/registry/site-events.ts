@@ -92,6 +92,8 @@ export interface QueuedOnce {
  * together or not at all; a second event while one is queued returns the existing row.
  */
 export async function queueBuildOnce(operator: Operator, input: QueueBuildInput): Promise<QueuedOnce> {
+  // §3.1: the site's events route is for server ingest only — anything else is the one 404 (K15).
+  if (input.kind !== 'ingest' || input.mode !== 'server') throw new RegistryError(404, 'not found');
   const db = registryDb();
   const projectId = input.project_id ?? null;
   // §4.1: generation is static builds only; this route is server ingest, so no fence.
@@ -177,7 +179,7 @@ export interface FinishBuildInput {
 export async function finishBuild(operator: Operator, siteId: number, input: FinishBuildInput): Promise<Build> {
   const build = await getBuild(operator, input.build_id);
   // §3.1: only this site's server ingest builds are the site's to end (K15's one 404).
-  if (!build || build.site_id !== siteId) {
+  if (!build || build.site_id !== siteId || build.kind !== 'ingest' || build.mode !== 'server') {
     throw new RegistryError(404, 'not found');
   }
   const db = registryDb();
@@ -185,14 +187,14 @@ export async function finishBuild(operator: Operator, siteId: number, input: Fin
     .prepare(
       `INSERT INTO registry_audit (actor_sub, site_id, action, status, detail_json)
        SELECT ?, site_id, 'build_run', ?, json_object('build_id', id, 'state', ?, 'error_category', ?)
-       FROM builds WHERE id = ? AND site_id = ? AND state = 'queued'`,
+       FROM builds WHERE id = ? AND site_id = ? AND state = 'queued' AND kind = 'ingest' AND mode = 'server'`,
     )
     .bind(operator.sub, input.state === 'active' ? 'ok' : 'failed', input.state, input.error_category, input.build_id, siteId);
   const update = db
     .prepare(
       `UPDATE builds SET state = ?, error_category = COALESCE(?, error_category),
          started_at = COALESCE(started_at, datetime('now')), finished_at = datetime('now')
-       WHERE id = ? AND site_id = ? AND state = 'queued'
+       WHERE id = ? AND site_id = ? AND state = 'queued' AND kind = 'ingest' AND mode = 'server'
        RETURNING ${BUILD_COLUMNS}`,
     )
     .bind(input.state, input.error_category, input.build_id, siteId);
