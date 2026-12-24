@@ -145,7 +145,7 @@ export function rule9({ smoke, ci, wrangler, idpExists }) {
 // smoke. A writer in another step still carries the issuer beside every
 // secret, or fails above. A prefix the rule does not know leaves its first
 // argument as the executable — a run, so refused, never waved through.
-const PREFIX = new Set(['command', 'exec', 'time', 'nohup', 'nice', 'builtin', 'sudo', 'timeout', 'setsid']);
+const PREFIX = new Set(['env', 'command', 'exec', 'time', 'nohup', 'nice', 'builtin', 'sudo', 'timeout', 'setsid']);
 const NO_RUN = new Set(['echo', 'printf', ':', 'true', 'false', 'return', 'exit', 'set', 'unset', 'shift', 'export', 'local', 'readonly', 'declare', 'alias', 'umask', 'cd', 'pushd', 'popd', 'wait', 'test', '[', 'let', 'read']);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const executableOf = (head) => {
