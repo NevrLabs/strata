@@ -12,11 +12,14 @@ import { describe, expect, it } from 'vitest';
 
 import deploy from '../../.github/workflows/deploy.yml?raw';
 
-const QUERY = "FROM pages WHERE path LIKE '%.md'";
+const QUERY = "FROM pages WHERE path GLOB '*.md'";
 
 describe('deploy refuses a stored .md page path (R2-2)', () => {
   it('has a preflight step that counts the rows and fails on any', () => {
     expect(deploy).toContain(QUERY);
+    // R3-3: `LIKE` is case-insensitive in SQLite and would match /Guide.MD,
+    // which the write guards (case-sensitive `endsWith('.md')`) permit.
+    expect(deploy).not.toContain("path LIKE '%.md'");
     expect(deploy).toContain("if [ \"${n:-1}\" != '0' ]; then");
     expect(deploy).toContain('::error::');
     expect(deploy).toMatch(/end in \.md[\s\S]*?exit 1/);

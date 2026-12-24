@@ -264,16 +264,23 @@ describe('tables keep a scroll box under the theme', () => {
 });
 
 describe('the twin body (F1)', () => {
-  it('emits the checked target for a visible relative link on an index page (r5041293710)', () => {
-    const body = 'See [the public page](./public) and [the internal page](/docs/internal).';
-    const out = markdownForReader(body, {
+  it('emits the checked target for a visible relative link on an index page (r5041293710, r5041805679)', () => {
+    const visible = new Set(['/guide', '/guide/public']);
+    const alone = markdownForReader('See [the public page](./public).', {
       currentPath: '/guide',
-      visible: new Set(['/guide', '/guide/public']),
+      visible,
       fromIndex: true,
     });
+    expect(alone).toContain('/docs/guide/public');
+    expect(alone).not.toContain('./public');
 
-    expect(out).toContain('/docs/guide/public');
-    expect(out).not.toContain('./public');
-    expect(out).not.toContain('/docs/internal');
+    const withHidden = markdownForReader('See [the public page](./public) and [the internal page](/docs/internal).', {
+      currentPath: '/guide',
+      visible,
+      fromIndex: true,
+    });
+    expect(withHidden).toContain('/docs/guide/public');
+    expect(withHidden).not.toContain('./public');
+    expect(withHidden).not.toContain('/docs/internal');
   });
 });

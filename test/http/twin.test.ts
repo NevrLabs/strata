@@ -198,6 +198,134 @@ describe('the Markdown twin (F1)', () => {
     }
   });
 
+  it('f1-twin-body-splice: a hidden cell after another cell and a nested list reach the fail-closed splice (r5041805684, R2-1)', async () => {
+    await seed();
+    await importPages(operator(), [
+      {
+        path: '/splice-table',
+        title: 'Splice table',
+        level: 1,
+        order: 33,
+        body_md: '| a | b |\n|---|---|\n| plain | [x](/docs/internal) \\| y |\n',
+      },
+      {
+        path: '/splice-nested',
+        title: 'Splice nested',
+        level: 1,
+        order: 34,
+        body_md: '- - [x](/docs/internal) and [ok](/docs/public)\n      next\n',
+      },
+    ]);
+
+    for (const [slug, visibleLink] of [
+      ['splice-table', ''],
+      ['splice-nested', '/docs/public'],
+    ] as const) {
+      const { response } = await twinCall(slug);
+      const body = await response.text();
+      expect(body, slug).not.toContain('/docs/internal');
+      expect(body, slug).toContain('x');
+      if (visibleLink !== '') expect(body, slug).toContain(visibleLink);
+    }
+  });
+
+  it('f1-twin-body-ref-forms: a reference definition in a list item or on two lines is dropped (R3-1)', async () => {
+    await seed();
+    await importPages(operator(), [
+      { path: '/ref-list', title: 'Ref list', level: 1, order: 35, body_md: '[x][s]\n\n- [s]: /docs/internal\n' },
+      {
+        path: '/ref-next-line',
+        title: 'Ref next line',
+        level: 1,
+        order: 36,
+        body_md: '[x][s]\n\n[s]:\n/docs/internal\n',
+      },
+    ]);
+
+    for (const slug of ['ref-list', 'ref-next-line']) {
+      const { response } = await twinCall(slug);
+      const body = await response.text();
+      expect(body, slug).not.toContain('/docs/internal');
+      expect(body, slug).toContain('x');
+    }
+  });
+
+  it('f1-twin-body-ref-offset: a two-line definition does not shift the next one (R3-2)', async () => {
+    await seed();
+    await importPages(operator(), [
+      {
+        path: '/ref-offset',
+        title: 'Ref offset',
+        level: 1,
+        order: 37,
+        body_md: '[x][s] [y][t]\n\n[s]:\n  /docs/internal\n\n[t]: /docs/internal-two\n',
+      },
+    ]);
+
+    const { response } = await twinCall('ref-offset');
+    const body = await response.text();
+    expect(body).not.toContain('/docs/internal');
+    expect(body).not.toContain('ocs/internal-two');
+    expect(body).toContain('x');
+    expect(body).toContain('y');
+  });
+
+  it('f1-twin-body-soft-break: a block marker after a soft break is escaped (r5041805645)', async () => {
+    await seed();
+    await importPages(operator(), [
+      {
+        path: '/soft-break',
+        title: 'Soft break',
+        level: 1,
+        order: 38,
+        body_md: '[x](/docs/internal)\n[# Header](/docs/internal)\n',
+      },
+    ]);
+
+    const { response } = await twinCall('soft-break');
+    const body = await response.text();
+    expect(body).not.toContain('/docs/internal');
+    expect(body).toContain('\\# Header');
+  });
+
+  it('f1-twin-body-code-fence: a code span keeps its fence (r5041805649)', async () => {
+    await seed();
+    await importPages(operator(), [
+      {
+        path: '/code-fence',
+        title: 'Code fence',
+        level: 1,
+        order: 39,
+        body_md: '``` `` ``` [x](/docs/internal)\n',
+      },
+    ]);
+
+    const { response } = await twinCall('code-fence');
+    const body = await response.text();
+    expect(body).not.toContain('/docs/internal');
+    expect(body).toContain('``` `` ``` x');
+    expect(body).not.toContain('\\```');
+  });
+
+  it('f1-twin-body-ref-fence: a definition-shaped line inside a fence stays (r5041805656)', async () => {
+    await seed();
+    await importPages(operator(), [
+      {
+        path: '/ref-fence',
+        title: 'Ref fence',
+        level: 1,
+        order: 40,
+        body_md: '[x][s]\n\n[s]: /docs/internal\n\n```md\n[s]: /docs/public\n```\n',
+      },
+    ]);
+
+    const { response } = await twinCall('ref-fence');
+    const body = await response.text();
+    expect(body).not.toContain('/docs/internal');
+    expect(body).toContain('[s]: /docs/public');
+    expect(body).toContain('x');
+  });
+
   it('f1-twin-body-block-syntax: hidden link text cannot become block syntax (r5041293692)', async () => {
     await seed();
     await importPages(operator(), [
