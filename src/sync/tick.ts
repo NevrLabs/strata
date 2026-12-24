@@ -231,7 +231,7 @@ async function endLostBuild(
 ): Promise<void> {
   try {
     const { build } = await queueBuildEvent(registry, event, fetchImpl);
-    if (await triggerRecorded(reader, build.id)) return;
+    if (await triggerRecorded(reader, -build.id)) return;
     await finishBuildEvent(registry, { type: 'build_finished', build_id: build.id, state: 'failed', error_category: 'trigger_failed' }, fetchImpl);
   } catch (error) {
     console.error('trigger: the build behind a lost queue answer was not ended', error);
@@ -240,7 +240,7 @@ async function endLostBuild(
 
 /** A queued build older than the deadline; `created_at` is the registry's `datetime('now')`, UTC. */
 const isStale = (build: QueuedBuild['build']): boolean =>
-  Date.now() - Date.parse(`${build.created_at.replace(' ', 'T')}Z`) > Number.POSITIVE_INFINITY;
+  Date.now() - Date.parse(`${build.created_at.replace(' ', 'T')}Z`) > STALE_QUEUED_MS;
 
 /**
  * §6.4: the manual trigger — the event, the site's rows, the pull, the completion event; one
