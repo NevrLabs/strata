@@ -24,11 +24,14 @@
  * so a second request while one is in flight is the 409 — and the `build_finished` that moves it
  * to its terminal state (`active`, or `failed`), however the ingest ended. Between them, the
  * site's `project_trigger` and `build_queued` rows (K12: a failed audit insert refuses the
- * ingest, and is itself reported as the build's failure). An upload or WYSIWYG project has no
- * pull source and re-ingests nothing. The legacy env-trio pull of `./worker/pull`
- * (`src/worker.ts`) is not this tick: it stays as it is until the cutover (§10).
+ * ingest, and is itself reported as the build's failure). Nothing in the registry reaps a
+ * `queued` build (design v0.8 §2.2 covers `staged` and `running`), so the trigger ends the ones
+ * it can: the row behind a lost queue answer, and a row still queued past `STALE_QUEUED_MS`. An
+ * upload or WYSIWYG project has no pull source and re-ingests nothing. The legacy env-trio pull
+ * of `./worker/pull` (`src/worker.ts`) is not this tick: it stays as it is until the cutover
+ * (§10).
  */
-import { auditRetentionDays, AuditRefused, purgeAudit, recordTrigger } from '../store/audit';
+import { auditRetentionDays, AuditRefused, purgeAudit, recordTrigger, triggerRecorded } from '../store/audit';
 import {
   ControlPlaneError,
   controlPlane,
@@ -66,6 +69,18 @@ export const TICK_LEASE_SECONDS = 300;
  * not wait for it — it aborts the signal.
  */
 export const TICK_DEADLINE_MS = 3 * 60 * 1000;
+
+/**
+ * M1: the lease release's own bound. It cannot carry the tick's signal, which a stop has already
+ * aborted, and `stop()` waits for it, so it stays well inside the Bun server's five-second probe.
+ */
+export const RELEASE_TIMEOUT_MS = 2_000;
+
+/**
+ * §6.4: a server ingest still `queued` after this long has no trigger left to end it (a lane
+ * value: the design's activation deadline, fifteen minutes; a pull is seconds).
+ */
+export const STALE_QUEUED_MS = 15 * 60 * 1000;
 
 export interface TickOptions {
   /** The control plane; the default is the site's (`STRATA_REGISTRY_URL` and the site token). */
@@ -129,9 +144,9 @@ export async function tick(options: TickOptions = {}): Promise<TickReport> {
   try {
     await pullSources(registry, report, fetchImpl, signal);
   } finally {
-    // M1: the lease is released without the tick's signal — a deadline or a stop has already
-    // aborted it, and a release that carries it would never reach the registry (R2-3).
-    await releaseTickLease(registry, lease, fetchImpl).catch((error: unknown) => {
+    // M1: not the tick's signal — a deadline or a stop has already aborted it, and a release
+    // that carries it would never reach the registry (R2-3); its own, short one.
+    await releaseTickLease(registry, lease, fetchImpl, AbortSignal.timeout(RELEASE_TIMEOUT_MS)).catch((error: unknown) => {
       console.error('tick: the site lease was not released; it ends with its TTL', error);
     });
   }
@@ -203,6 +218,31 @@ export interface TriggerOptions {
 }
 
 /**
+ * §6.4: `build_queued`'s answer was lost, and the build's id with it: the registry may hold a
+ * queued row no one will end. The event sent again answers the queued row, and a row no trigger
+ * here recorded is one no one was answered — it is ended `failed`. A recorded one is another
+ * trigger's, in flight: left alone. Best effort: what this cannot end goes stale.
+ */
+async function endLostBuild(
+  reader: Reader,
+  registry: ControlPlane,
+  event: BuildEvent,
+  fetchImpl: typeof fetch,
+): Promise<void> {
+  try {
+    const { build } = await queueBuildEvent(registry, event, fetchImpl);
+    if (await triggerRecorded(reader, build.id)) return;
+    await finishBuildEvent(registry, { type: 'build_finished', build_id: build.id, state: 'failed', error_category: 'trigger_failed' }, fetchImpl);
+  } catch (error) {
+    console.error('trigger: the build behind a lost queue answer was not ended', error);
+  }
+}
+
+/** A queued build older than the deadline; `created_at` is the registry's `datetime('now')`, UTC. */
+const isStale = (build: QueuedBuild['build']): boolean =>
+  Date.now() - Date.parse(`${build.created_at.replace(' ', 'T')}Z`) > STALE_QUEUED_MS;
+
+/**
  * §6.4: the manual trigger — the event, the site's rows, the pull, the completion event; one
  * project. Every way the ingest can end is reported to the registry, so its row never stays
  * `queued` by accident (B2): a success is `active`, a failed pull or a refused audit insert is
@@ -220,14 +260,24 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
 
   // §6.1: the event first — the registry writes the builds row and its two rows in one transaction.
   const event: BuildEvent = { type: 'build_queued', project_id: registryId, kind: 'ingest', trigger: 'manual', mode: 'server' };
-  let queued: QueuedBuild;
-  try {
-    queued = await queueBuildEvent(registry, event, fetchImpl);
-  } catch (error) {
-    if (error instanceof ControlPlaneError && (error.status === 404 || error.status === 409)) {
-      throw new TriggerError(409, `the control plane does not know project ${slug}`);
+  const queue = async (): Promise<QueuedBuild> => {
+    try {
+      return await queueBuildEvent(registry, event, fetchImpl);
+    } catch (error) {
+      if (error instanceof ControlPlaneError && (error.status === 404 || error.status === 409)) {
+        throw new TriggerError(409, `the control plane does not know project ${slug}`);
+      }
+      if (error instanceof ControlPlaneError && error.status >= 500) await endLostBuild(reader, registry, event, fetchImpl);
+      throw error;
     }
-    throw error;
+  };
+  let queued = await queue();
+  // The one-at-a-time gate: a build no one is left to end does not hold it for good.
+  if (!queued.created && isStale(queued.build)) {
+    const stale: BuildFinishedEvent = { type: 'build_finished', build_id: queued.build.id, state: 'failed', error_category: 'stale_queued' };
+    // A refusal (another trigger ended it first) is settled by asking again.
+    await finishBuildEvent(registry, stale, fetchImpl).catch((error: unknown) => console.error('trigger: a stale build was not ended', error));
+    queued = await queue();
   }
   // §6.4: one build of the project and kind at a time — a queued one is in flight, and this
   // request re-ingests nothing; it ends when the site reports it, and then a trigger runs again.

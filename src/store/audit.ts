@@ -53,6 +53,32 @@ export class AuditRefused extends Error {
 }
 
 /**
+ * K12: what to throw when a batch that carries audit rows failed. The database names no
+ * statement, so the rows are tried again alone, in a batch whose last statement always fails —
+ * nothing is ever written. Refused there too: `AuditRefused`. Otherwise the batch failed for
+ * another reason (the write pause, a failing page write) and its own error stands.
+ */
+export async function asAuditRefusal(actor: Reader, actions: readonly string[], cause: unknown): Promise<unknown> {
+  try {
+    await env.DB.batch([...actions.map((action) => auditStatement(actor, { action })), env.DB.prepare(`SELECT json('{')`)]);
+  } catch (error) {
+    if (!/malformed JSON/i.test(String(error))) return new AuditRefused(cause);
+  }
+  return cause;
+}
+
+/**
+ * §6.4: whether a trigger on this site recorded this build — its `build_queued` row names it, so
+ * that trigger was answered and the build is its to end.
+ */
+export async function triggerRecorded(_reader: Reader, buildId: number): Promise<boolean> {
+  const row = await env.DB.prepare(`SELECT 1 FROM audit WHERE action = 'build_queued' AND json_extract(detail_json, '$.buildId') = ?`)
+    .bind(buildId)
+    .first();
+  return row !== null;
+}
+
+/**
  * N3 — §4.3/K12: a manual trigger's two rows (§6.4, `project_trigger` and the `build_queued`
  * it caused), in one batch before the ingest runs: a failed audit insert refuses the step.
  */

@@ -65,13 +65,14 @@ export const POST: APIRoute = async ({ request, locals }) => {
     seen.add(path);
 
     const parsed = parseFrontmatter(await file.text());
-    // A missing level or order is the editor's "keep the page's" (a new page's level is the
-    // store's default, §6): `null`, decided per page by the admission.
+    // A missing level, order or title is the editor's "keep the page's" (a new page's level is
+    // the store's default, §6, and its title the file's name): decided per page by the admission.
     const level = parsed.level === null ? null : resolveLevel(parsed.level);
     if (parsed.level !== null && level === null) return jsonResponse({ error: `invalid level in ${name}` }, 400);
     entries.push({
       path,
       title: parsed.title ?? defaultTitle(name),
+      titled: parsed.title !== null,
       level,
       order: parsed.order ?? null,
       body_md: parsed.body,

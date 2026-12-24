@@ -55,10 +55,15 @@ export interface ImportEntry {
   project?: string;
 }
 
-/** §6.4 upload: one `.md` file as the editor's write of one page. A `null` level or order keeps an existing page's. */
+/**
+ * §6.4 upload: one `.md` file as the editor's write of one page. A `null` level or order keeps
+ * an existing page's, as does a title the file did not give (`titled: false`).
+ */
 export interface UploadEntry {
   path: string;
+  /** The file's own title, or its name when it gives none — a new page's. */
   title: string;
+  titled: boolean;
   level: number | null;
   order: number | null;
   body_md: string;
@@ -231,7 +236,8 @@ export async function uploadPages(
 
   const statements: D1PreparedStatement[] = [];
   targets.forEach(({ entry, order, projectId }, index) => {
-    const { base, level, actor, levelChange } = admissions[index];
+    const { target, base, level, actor, levelChange } = admissions[index];
+    const title = entry.titled ? entry.title : (target?.title ?? entry.title);
     statements.push(
       // The page row appears only for a new page (a `null` base).
       env.DB.prepare(
@@ -247,7 +253,7 @@ export async function uploadPages(
          ), ''), ?, ? FROM pages p
          WHERE p.project_id = ? AND p.path = ? AND p.head_revision_id IS ? AND p.status <> 'archived'
          RETURNING id`,
-      ).bind(entry.body_md, entry.title, level, actor.sub ?? 'anonymous', authorName(actor), projectId, entry.path, base),
+      ).bind(entry.body_md, title, level, actor.sub ?? 'anonymous', authorName(actor), projectId, entry.path, base),
       // K12, in the same transaction, under the gate only the revision insert above can satisfy
       // (a revision newer than the head); it runs before the head moves, so `o.level` is the old level.
       env.DB.prepare(
@@ -268,7 +274,7 @@ export async function uploadPages(
              title = ?, "order" = COALESCE(?, "order"), status = 'published', updated_at = datetime('now')
          WHERE project_id = ? AND path = ? AND head_revision_id IS ? AND status <> 'archived'
          RETURNING id`,
-      ).bind(entry.title, order, projectId, entry.path, base),
+      ).bind(title, order, projectId, entry.path, base),
     );
   });
 

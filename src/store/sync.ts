@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers';
 
 import { randomToken, sha256Hex } from '../auth/cookies';
 import { TOP_LEVEL } from '../levels';
-import { auditStatement, AuditRefused } from './audit';
+import { asAuditRefusal, auditStatement, AuditRefused } from './audit';
 import { projectForPath, projectForPrefix, projectOfPathSql } from './projects';
 import type { Reader } from './types';
 
@@ -228,8 +228,8 @@ export async function upsertRepoPage(reader: Reader, input: UpsertRepoPage): Pro
       ).bind(input.title, input.order, ...owned),
     ]);
   } catch (error) {
-    // The batch carries the write's audit rows (K12): a refusal is reported as an audit refusal.
-    throw new AuditRefused(error);
+    // The batch carries the write's audit rows (K12): refused rows are reported as such.
+    throw await asAuditRefusal(reader, ['sync_import', 'sync_level_change'], error);
   }
   return results[1].meta.changes === 0 ? 'conflict' : 'applied';
 }
@@ -257,7 +257,7 @@ export async function archiveRepoPages(reader: Reader, pages: readonly RepoPage[
       }),
     );
   } catch (error) {
-    throw new AuditRefused(error);
+    throw await asAuditRefusal(reader, ['sync_archive'], error);
   }
 }
 
@@ -303,6 +303,7 @@ export async function auditSyncRows(reader: Reader, source: SyncOwner, rows: rea
       ),
     );
   } catch (error) {
+    // Every statement here is an audit insert, so any failure is a refused one.
     throw new AuditRefused(error);
   }
 }

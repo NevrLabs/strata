@@ -41,13 +41,18 @@ export function controlPlane(): ControlPlane | null {
  */
 export const CONTROL_PLANE_TIMEOUT_MS = 10_000;
 
-/** The registry answered, but not with what the site needed. `status` is its answer. */
+/**
+ * A call that did not give the site what it needed. `status` is the registry's answer, or 502
+ * when there was none to use: unreachable, out of time, or not JSON. So a `status` of 500 or
+ * above means the site cannot know whether the registry committed; below it, it refused.
+ */
 export class ControlPlaneError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = 'ControlPlaneError';
   }
 }
@@ -60,6 +65,9 @@ async function call(
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal,
 ): Promise<unknown> {
+  const unanswered = (cause: unknown): never => {
+    throw new ControlPlaneError(502, `the control plane gave no usable answer to ${method} ${path}`, { cause });
+  };
   const response = await fetchImpl(`${plane.url}${path}`, {
     method,
     headers: {
@@ -68,13 +76,13 @@ async function call(
       ...(body === undefined ? {} : { 'content-type': 'application/json' }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-    // A tick's own signal (its deadline, the stop its timer aborts) bounds its calls; a call made
-    // outside a tick gets the fixed timeout.
+    // A caller's own signal (a tick's deadline and stop, the release's bound) bounds its call;
+    // any other call gets the fixed timeout.
     signal: signal ?? AbortSignal.timeout(CONTROL_PLANE_TIMEOUT_MS),
-  });
+  }).catch(unanswered);
   // The status alone: a body is never echoed into a log or an answer (K15).
   if (!response.ok) throw new ControlPlaneError(response.status, `the control plane answered ${response.status} to ${method} ${path}`);
-  return response.json();
+  return response.json().catch(unanswered);
 }
 
 /** A lease this tick holds: the registry's fencing epoch names it on release (§4.1). */
@@ -190,16 +198,17 @@ export async function queueBuildEvent(
  * `failed` otherwise — the design's two terminal states for a server ingest (§4.2's `state`
  * list; there is no `ingested`). `error_category` is a category, never a message (K15): the
  * site's audit row could not be written (`audit_refused`), a source's pull failed
- * (`pull_failed`), the trigger failed after queueing (`trigger_failed`), or the completion
- * event could not be delivered (`completion_failed`). Until this lands the row stays `queued`,
- * and the registry answers the next trigger of the project 409 — in flight — so a trigger
- * works every time it is asked.
+ * (`pull_failed`), the trigger failed after queueing or lost the queue's answer
+ * (`trigger_failed`), the completion event could not be delivered (`completion_failed`), or a
+ * later trigger found the row still queued past its deadline (`stale_queued`). Until this lands
+ * the row stays `queued`, and the registry answers the next trigger of the project 409 — in
+ * flight.
  */
 export interface BuildFinishedEvent {
   type: 'build_finished';
   build_id: number;
   state: 'active' | 'failed';
-  error_category: 'audit_refused' | 'pull_failed' | 'trigger_failed' | 'completion_failed' | null;
+  error_category: 'audit_refused' | 'pull_failed' | 'trigger_failed' | 'completion_failed' | 'stale_queued' | null;
 }
 
 /** The registry's row after the completion event: the state it moved to. */
