@@ -17,7 +17,8 @@
  * The whole tick is bounded (M1): one signal — the caller's stop and a deadline — rides on the
  * fetch budget and on every control-plane call, so a fetch that never answers ends at the
  * deadline and `stop()` on the Bun timer returns inside the shutdown window instead of waiting
- * on it. A tick that was stopped is not an error; its sources are recorded as not run.
+ * on it. A tick that stopped early — at its deadline, by a stop, or with its budget spent — is not
+ * an error of the tick; each source it never started is recorded as not run, and reported.
  *
  * The manual trigger (§6.4) is the same pull for one project, bookended by two events: the
  * `build_queued` that writes the registry's `builds` row — one queued build per project and kind,
@@ -154,6 +155,21 @@ export async function tick(options: TickOptions = {}): Promise<TickReport> {
   return report;
 }
 
+/**
+ * R2-P4 N3: why a pull starts no further source — its fetch budget is spent, or its signal has
+ * aborted — and `null` while it may. A source it never starts keeps its turn.
+ */
+const noFurtherStart = (fetches: FetchBudget): string | null => {
+  if (fetches.remaining <= 0) return 'the fetch budget was spent';
+  if (!fetches.signal?.aborted) return null;
+  const reason: unknown = fetches.signal.reason;
+  return reason instanceof Error && reason.name === 'TimeoutError' ? 'the deadline passed' : 'the tick was stopped';
+};
+
+/** One report line for each source a pull never started. */
+const notStarted = (sources: readonly SyncSource[], reason: string): string[] =>
+  sources.map((source) => `${source.repo}: not started, ${reason}`);
+
 /** Every pull source row under one fetch budget (§6: one cap per tick), least recently run first. */
 async function pullSources(registry: ControlPlane, report: TickReport, fetchImpl: typeof fetch, signal: AbortSignal): Promise<void> {
   const sources = await listSyncSources();
@@ -161,9 +177,16 @@ async function pullSources(registry: ControlPlane, report: TickReport, fetchImpl
   if (sources.length === 0) return;
   const registryIds = new Map((await listProjects()).map((project) => [project.id, registryIdOf(project)]));
   const fetches = fetchBudget(MAX_FETCHES, signal);
-  for (const source of sources) {
-    // An aborted tick starts no further source, so the ones it never reached keep their turn.
-    if (fetches.remaining <= 0 || signal.aborted) break;
+  for (const [index, source] of sources.entries()) {
+    const reason = noFurtherStart(fetches);
+    if (reason !== null) {
+      // The Workers cron discards the report, so each line is logged too.
+      for (const line of notStarted(sources.slice(index), reason)) {
+        report.errors.push(line);
+        console.error(line);
+      }
+      break;
+    }
     const registryId = registryIds.get(source.project_id) ?? null;
     try {
       if (registryId === null) throw new Error('the project has no registry id; its credential cannot be released');
@@ -315,16 +338,12 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
     const sources = (await listSyncSources()).filter((source) => source.project_id === project.id);
     // The tick's bound on the pull too: a live ingest is over long before `STALE_QUEUED_MS`.
     const fetches = fetchBudget(MAX_FETCHES, AbortSignal.timeout(options.deadlineMs ?? TICK_DEADLINE_MS));
-    for (const source of sources) {
-      // As the tick: with the fetch budget spent or past the deadline no further source starts, so
-      // those keep their turn (R2-P4 N3) — and a build that did not pull them all is not `active`.
-      const unstarted =
-        fetches.remaining <= 0 ? 'the fetch budget is spent'
-        : fetches.signal?.aborted ? 'the deadline passed'
-        : null;
-      if (unstarted !== null) {
+    for (const [index, source] of sources.entries()) {
+      // As the tick — and a build that did not pull every source is not `active`.
+      const reason = noFurtherStart(fetches);
+      if (reason !== null) {
         failure ??= 'pull_failed';
-        result.errors.push(`${source.repo}: not started, ${unstarted}`);
+        result.errors.push(...notStarted(sources.slice(index), reason));
         break;
       }
       try {
