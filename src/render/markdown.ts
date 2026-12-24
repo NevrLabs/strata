@@ -702,8 +702,6 @@ export function markdownForReader(
     // hidden link. The run is re-spelled over the block's own lines, so the
     // block's markup can be lost — the tradeoff the twin already accepts for a
     // run that hides a link. The last newline stays, or the next block joins.
-    out += emit(cursor, from) + rebuilt + (body[to - 1] === '\n' ? '\n' : '');
-    cursor = Math.max(cursor, to);
   }
   return out + emit(cursor, body.length);
 }
