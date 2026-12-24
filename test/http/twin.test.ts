@@ -171,6 +171,7 @@ describe('the Markdown twin (F1)', () => {
       ['crlf', '[x](/docs/internal) and [ok](/docs/public)\r\nnext'],
       ['table', '| a | b |\n|---|---|\n| [x](/docs/internal) \\| y | [ok](/docs/public) |'],
       ['reference', '[x][secret] and [ok](/docs/public)\n\n[secret]: /docs/internal'],
+      ['entity', '> [x](/docs/internal) &amp; y and [ok](/docs/public)\n> next'],
       ['paragraph', '[x](/docs/internal) and [ok](/docs/public)'],
     ];
     await importPages(
