@@ -16,11 +16,13 @@ import auditSource from '../../src/store/registry/audit.ts?raw';
 import buildsSource from '../../src/store/registry/builds.ts?raw';
 import cliCodesSource from '../../src/store/registry/cli-codes.ts?raw';
 import bunRegistrySource from '../../src/store/registry/bun-registry.ts?raw';
+import bunSiteSource from '../../src/store/registry/bun-site.ts?raw';
 import dbSource from '../../src/store/registry/db.ts?raw';
 import deploysSource from '../../src/store/registry/deploys.ts?raw';
 import indexSource from '../../src/store/registry/index.ts?raw';
 import operatorsSource from '../../src/store/registry/operators.ts?raw';
 import projectsSource from '../../src/store/registry/projects.ts?raw';
+import provisionSource from '../../src/store/registry/provision.ts?raw';
 import secretsSource from '../../src/store/registry/secrets.ts?raw';
 import sitesSource from '../../src/store/registry/sites.ts?raw';
 import sourcesSource from '../../src/store/registry/sources.ts?raw';
@@ -31,11 +33,13 @@ const SOURCES: [string, string][] = [
   ['builds.ts', buildsSource],
   ['cli-codes.ts', cliCodesSource],
   ['bun-registry.ts', bunRegistrySource],
+  ['bun-site.ts', bunSiteSource],
   ['db.ts', dbSource],
   ['deploys.ts', deploysSource],
   ['index.ts', indexSource],
   ['operators.ts', operatorsSource],
   ['projects.ts', projectsSource],
+  ['provision.ts', provisionSource],
   ['secrets.ts', secretsSource],
   ['sites.ts', sitesSource],
   ['sources.ts', sourcesSource],

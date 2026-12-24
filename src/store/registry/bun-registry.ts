@@ -8,17 +8,17 @@
 import { join, resolve } from 'node:path';
 
 import {
+  closeBunDb,
   ensurePrivateDatabaseFile,
   ensurePrivateDirectory,
+  migrateBunDb,
   openBunDb,
   type BunD1Database,
-  type BunDb,
 } from '../bun-db';
 import { defaultRegistryMigrations } from '../bun-env';
-import { migrate } from '../bun-migrate';
 
 /** The handles this module opened, kept privately so shutdown can close them. */
-const openHandles = new Set<BunDb>();
+const openHandles = new Set<BunD1Database>();
 
 export function openBunRegistry(
   dataDir: string,
@@ -31,9 +31,9 @@ export function openBunRegistry(
   ensurePrivateDatabaseFile(dbPath, 'registry database file');
   const db = openBunDb(dbPath);
   try {
-    migrate(db.raw, migrationsDir);
+    migrateBunDb(db, migrationsDir);
   } catch (error) {
-    db.close();
+    closeBunDb(db);
     throw error;
   }
   openHandles.add(db);
@@ -43,6 +43,6 @@ export function openBunRegistry(
 
 /** G7: close every registry handle this process opened (shutdown's explicit close). */
 export function closeOpenRegistries(): void {
-  for (const handle of openHandles) handle.close();
+  for (const handle of openHandles) closeBunDb(handle);
   openHandles.clear();
 }

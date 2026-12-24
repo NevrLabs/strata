@@ -14,6 +14,7 @@ import {
   listProjects,
 } from '../../src/store/registry/projects';
 import { putSecret, revokeSecret } from '../../src/store/registry/secrets';
+import { claimProvisionAttempt } from '../../src/store/registry/provision';
 import {
   createSite,
   getSite,
@@ -58,6 +59,12 @@ describe('registry sites store', () => {
     expect(audits.length).toBe(1);
     expect(audits[0].actor_sub).toBe(admin.sub);
     expect(audits[0].detail_json ?? '').toContain('site-create');
+  });
+
+  it('B1: an attempt claim reserves its id; createSite allocates over sites and attempts', async () => {
+    const claimed = await claimProvisionAttempt(admin, `alloc-${Date.now()}`);
+    const site = await createSite(admin, { slug: `after-claim-${Date.now()}`, name: 'After claim', runtime: 'bun' });
+    expect(site.id).toBe(claimed + 1);
   });
 
   it('refuses a duplicate site slug with RegistryError 409', async () => {

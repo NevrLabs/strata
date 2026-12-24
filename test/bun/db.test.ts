@@ -9,8 +9,14 @@
  */
 import { afterEach, describe, expect, it, mock } from 'bun:test';
 
-import { openBunDb, type BunDb } from '../../src/store/bun-db';
-import { applyMigrations, loadMigrations, migrate } from '../../src/store/bun-migrate';
+import {
+  applyBunMigrations,
+  migrateBunDb,
+  openBunDb,
+  runBunMigrationSql,
+  type BunD1Database,
+} from '../../src/store/bun-db';
+import { loadMigrations } from '../../src/store/bun-migrate';
 
 const files = new Map<string, Uint8Array>();
 const FILES = {
@@ -26,13 +32,14 @@ const FILES = {
 // Throwaway test key (32 bytes, base64) — not a real secret (R1, L4).
 const TEST_REGISTRY_KEY = 'QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=';
 const registry = openBunDb(':memory:');
-applyMigrations(registry.raw, loadMigrations('migrations/registry'));
+applyBunMigrations(registry, loadMigrations('migrations/registry'));
 
 const runtime: {
   DB: unknown;
   FILES: unknown;
   OPERATOR_TOKEN: string;
   MIGRATION_DB: unknown;
+  MIGRATION_SCRIPT?: (sql: string) => void;
   TEST_MIGRATIONS: { name: string; queries: string[] }[];
   REGISTRY: unknown;
   STRATA_REGISTRY_KEY: string;
@@ -45,6 +52,8 @@ const runtime: {
   REGISTRY: registry,
   STRATA_REGISTRY_KEY: TEST_REGISTRY_KEY,
 };
+const migrationDb = runtime.MIGRATION_DB as BunD1Database;
+runtime.MIGRATION_SCRIPT = (sql: string) => runBunMigrationSql(migrationDb, sql);
 (globalThis as unknown as { __STRATA_ENV__: typeof runtime }).__STRATA_ENV__ = runtime;
 
 // Substitute the two virtual modules the store modules import.
@@ -60,8 +69,8 @@ const allMigrations = loadMigrations('migrations');
 // connection, so one statement string is enough.
 runtime.TEST_MIGRATIONS = allMigrations.map((migration) => ({ name: migration.name, queries: [migration.sql] }));
 
-const prepare = (db: BunDb) => db.prepare.bind(db);
-const batch = (db: BunDb) => db.batch.bind(db);
+const prepare = (db: BunD1Database) => db.prepare.bind(db);
+const batch = (db: BunD1Database) => db.batch.bind(db);
 
 const caseRun = async (label: string, fn: () => Promise<void>): Promise<void> => {
   try {
@@ -87,7 +96,7 @@ if (process.env.STRATA_PRELOAD === '1') {
   // hooks included (`test/registry/sites.test.ts` cleans up in `afterEach`).
   mock.module('vitest', () => ({ afterEach, describe, expect, it }));
   const db = openBunDb(':memory:');
-  applyMigrations(db.raw, allMigrations);
+  applyBunMigrations(db, allMigrations);
   runtime.DB = db;
 } else {
   const pages = await import('../../src/store/pages');
@@ -111,9 +120,9 @@ if (process.env.STRATA_PRELOAD === '1') {
 
   const anon = types.anonymousReader;
 
-  const fresh = async (): Promise<BunDb> => {
+  const fresh = async (): Promise<BunD1Database> => {
     const db = openBunDb(':memory:');
-    applyMigrations(db.raw, allMigrations);
+    applyBunMigrations(db, allMigrations);
     runtime.DB = db;
     return db;
   };
@@ -136,7 +145,7 @@ if (process.env.STRATA_PRELOAD === '1') {
     it('migrate fresh', () =>
       caseRun('migrate-fresh', async () => {
         const db = openBunDb(':memory:');
-        const applied = migrate(db.raw);
+        const applied = migrateBunDb(db);
         expect(applied).toEqual(allMigrations.map((migration) => migration.name));
         expect(applied).toHaveLength(9);
         const prep = prepare(db);
@@ -160,13 +169,13 @@ if (process.env.STRATA_PRELOAD === '1') {
           level: 1,
         });
         expect(await pages.getPage(anon, '/nope')).toBeNull();
-        expect(migrate(db.raw)).toEqual([]);
+        expect(migrateBunDb(db)).toEqual([]);
       }));
 
     it('migrate populated 0008', () =>
       caseRun('migrate-populated-0008', async () => {
         const db = openBunDb(':memory:');
-        const early = applyMigrations(db.raw, allMigrations.slice(0, 7));
+        const early = applyBunMigrations(db, allMigrations.slice(0, 7));
         expect(early).toHaveLength(7);
         const prep = prepare(db);
         await prep('INSERT INTO sync_sources (id, repo, branch) VALUES (?, ?, ?)')
@@ -177,7 +186,7 @@ if (process.env.STRATA_PRELOAD === '1') {
         )
           .bind(7, '/kept', 'Kept', 7, 'docs/kept.md')
           .run();
-        expect(applyMigrations(db.raw, allMigrations)).toEqual(['0008_push_sync.sql', '0011_projects.sql']);
+        expect(applyBunMigrations(db, allMigrations)).toEqual(['0008_push_sync.sql', '0011_projects.sql']);
         runtime.DB = db;
         expect(await syncDb.readSyncSource(7)).toMatchObject({ id: 7, repo: 'acme/docs', branch: 'main' });
         expect(
@@ -190,17 +199,17 @@ if (process.env.STRATA_PRELOAD === '1') {
     it('migrate refuses drifted history', () =>
       caseRun('migrate-drift', async () => {
         const db = openBunDb(':memory:');
-        migrate(db.raw);
+        migrateBunDb(db);
         const prep = prepare(db);
         await prep("UPDATE strata_migrations SET checksum = 'tampered' WHERE name = '0001_init.sql'").run();
-        expect(() => migrate(db.raw)).toThrow(/checksum/i);
+        expect(() => migrateBunDb(db)).toThrow(/checksum/i);
         const other = openBunDb(':memory:');
-        migrate(other.raw);
+        migrateBunDb(other);
         const prepOther = prepare(other);
         await prepOther(
           "INSERT INTO strata_migrations (name, checksum) VALUES ('0099_fake.sql', 'x')",
         ).run();
-        expect(() => migrate(other.raw)).toThrow(/migration history drift/i);
+        expect(() => migrateBunDb(other)).toThrow(/migration history drift/i);
       }));
 
     it('page write and read', () =>
@@ -404,7 +413,7 @@ if (process.env.STRATA_PRELOAD === '1') {
       caseRun('batch-foreign-connection', async () => {
         const a = await fresh();
         const b = openBunDb(':memory:');
-        applyMigrations(b.raw, allMigrations);
+        applyBunMigrations(b, allMigrations);
         const prepA = prepare(a);
         const prepB = prepare(b);
         const runA = batch(a);

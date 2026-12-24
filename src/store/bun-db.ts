@@ -5,24 +5,19 @@
  * transaction. `src/store/` is untouched and AGENTS.md's rule holds: this is
  * the store's own database access.
  */
-import { closeSync, lstatSync, openSync } from 'node:fs';
-import type { Stats } from 'node:fs';
-
 import { Database } from 'bun:sqlite';
 
-export interface SqliteStatement {
-  all(...params: unknown[]): unknown[];
-  get(...params: unknown[]): unknown;
-  run(...params: unknown[]): unknown;
-  finalize?(): unknown;
-}
+import {
+  applyMigrations,
+  ensureForeignKeys,
+  migrate,
+  type Migration,
+  type SqliteDatabase,
+} from './bun-migrate';
+import { ensurePrivateDatabaseFile, ensurePrivateDirectory } from './bun-paths';
 
-export interface SqliteDatabase {
-  prepare(sql: string): SqliteStatement;
-  run(sql: string, ...params: unknown[]): unknown;
-  transaction<T>(fn: () => T): () => T;
-  close?(): unknown;
-}
+export type { SqliteDatabase, SqliteStatement } from './bun-migrate';
+export { ensurePrivateDatabaseFile, ensurePrivateDirectory };
 
 export interface BunMeta {
   changes: number;
@@ -47,10 +42,8 @@ export interface BunD1Database {
   batch<T = unknown>(statements: readonly BunPreparedStatement[]): Promise<BunResult<T>[]>;
 }
 
-export interface BunDb extends BunD1Database {
-  readonly raw: SqliteDatabase;
-  close(): void;
-}
+/** #66: no exported type exposes the owner connection; shutdown and migration go through this module. */
+const connections = new WeakMap<BunD1Database, SqliteDatabase>();
 
 const firstKeyword = (sql: string): string => {
   const stripped = sql.replace(/^\s*(?:(?:--[^\n]*\n?|\/\*[\s\S]*?\*\/)\s*)*/, '');
@@ -75,71 +68,6 @@ function translate(error: unknown): Error {
     return new Error(`UNIQUE constraint failed: ${message}`);
   }
   return error instanceof Error ? error : new Error(message);
-}
-
-/** D1 parity: every Bun connection carries foreign_keys=ON, verified. */
-export function ensureForeignKeys(sqlite: SqliteDatabase): void {
-  sqlite.run('PRAGMA foreign_keys = ON');
-  const statement = sqlite.prepare('PRAGMA foreign_keys');
-  try {
-    const row = statement.get() as { foreign_keys?: number } | null;
-    if (Number(row?.foreign_keys) !== 1) throw new Error('PRAGMA foreign_keys=ON was not accepted');
-  } finally {
-    statement.finalize?.();
-  }
-}
-
-const runningUid = (): number => (process.getuid ? process.getuid() : -1);
-const ENOENT = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'ENOENT';
-
-function inspect(path: string): Stats | null {
-  try {
-    return lstatSync(path);
-  } catch (error) {
-    if (ENOENT(error)) return null;
-    throw error;
-  }
-}
-
-const modeOf = (info: Stats): string => `0${(info.mode & 0o777).toString(8).padStart(3, '0')}`;
-
-/**
- * F14/#66: a directory must exist, not be a symlink, be ours with no
- * group/other bits. One implementation for the site's tree and the registry's.
- */
-export function ensurePrivateDirectory(path: string, label: string): void {
-  const info = inspect(path);
-  if (!info) throw new Error(`bun-env: refusing ${label} ${path}: does not exist`);
-  if (info.isSymbolicLink()) throw new Error(`bun-env: refusing ${label} ${path}: is a symlink`);
-  if (!info.isDirectory()) throw new Error(`bun-env: refusing ${label} ${path}: is not a directory`);
-  if (info.uid !== runningUid()) {
-    throw new Error(`bun-env: refusing ${label} ${path}: is owned by uid ${info.uid}, not ${runningUid()}`);
-  }
-  if ((info.mode & 0o077) !== 0) {
-    throw new Error(`bun-env: refusing ${label} ${path}: has group/other permissions (${modeOf(info)})`);
-  }
-}
-
-/**
- * F14/#66: the three private-file checks — a real regular file, not a symlink,
- * ours with no group/other bits — and creation at 0o600 when absent. One
- * implementation for `initBunEnv` and the registry's Bun opener.
- */
-export function ensurePrivateDatabaseFile(path: string, label: string): void {
-  const existing = inspect(path);
-  if (!existing) {
-    const fd = openSync(path, 'wx', 0o600);
-    closeSync(fd);
-  }
-  const info = existing ?? lstatSync(path);
-  if (info.isSymbolicLink()) throw new Error(`bun-env: refusing ${label} ${path}: is a symlink`);
-  if (!info.isFile()) throw new Error(`bun-env: refusing ${label} ${path}: is not a regular file`);
-  if (info.uid !== runningUid()) {
-    throw new Error(`bun-env: refusing ${label} ${path}: is owned by uid ${info.uid}, not ${runningUid()}`);
-  }
-  if ((info.mode & 0o077) !== 0) {
-    throw new Error(`bun-env: refusing ${label} ${path}: has group/other permissions (${modeOf(info)})`);
-  }
 }
 
 const isInsert = (sql: string): boolean => ['INSERT', 'REPLACE'].includes(firstKeyword(sql));
@@ -225,8 +153,8 @@ class BunStatement implements BunPreparedStatement {
   }
 }
 
-export function openBunDb(location = ':memory:'): BunDb {
-  const raw = new Database(location) as SqliteDatabase;
+export function openBunDb(location = ':memory:'): BunD1Database {
+  const raw = new Database(location) as unknown as SqliteDatabase;
   ensureForeignKeys(raw);
   // One batch is one transaction (D1 parity): a statement that throws rolls
   // back the ones before it, so a refused write leaves nothing behind. Every
@@ -248,5 +176,43 @@ export function openBunDb(location = ':memory:'): BunDb {
     )();
   };
   const database: BunD1Database = { prepare: (sql) => new BunStatement(raw, sql), batch };
-  return { ...database, raw, close: () => void raw.close?.() };
+  connections.set(database, raw);
+  return database;
+}
+
+function connectionOf(db: BunD1Database): SqliteDatabase {
+  const raw = connections.get(db);
+  if (!raw) throw new Error('bun-db: refusing an unknown database handle');
+  return raw;
+}
+
+/** #66: shutdown stays in this module; callers hold only the `prepare`/`batch` facade. */
+export function closeBunDb(db: BunD1Database): void {
+  const raw = connectionOf(db);
+  raw.close?.();
+  connections.delete(db);
+}
+
+/** #66: migrations run through the module's own connection, never a handle on the binding. */
+export function migrateBunDb(db: BunD1Database, dir = 'migrations'): string[] {
+  return migrate(connectionOf(db), dir);
+}
+
+export function applyBunMigrations(db: BunD1Database, migrations: readonly Migration[]): string[] {
+  return applyMigrations(connectionOf(db), migrations);
+}
+
+/**
+ * Migration test seam: run one migration file's SQL in a transaction on the
+ * module's connection. Test-only (H6): outside `NODE_ENV=test` it refuses, so
+ * the production build carries an inert function, never a way to run SQL.
+ */
+export function runBunMigrationSql(db: BunD1Database, sql: string): void {
+  if (process.env.NODE_ENV !== 'test') {
+    throw new Error('bun-db: runBunMigrationSql is a test-only seam (NODE_ENV=test required)');
+  }
+  const raw = connectionOf(db);
+  raw.transaction(() => {
+    raw.run(sql);
+  })();
 }

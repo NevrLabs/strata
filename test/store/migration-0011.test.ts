@@ -21,18 +21,16 @@ interface Prepared {
   run(): Promise<unknown>;
 }
 
-interface RawSqlite {
-  run(sql: string): unknown;
-  transaction<T>(fn: () => T): () => T;
-}
-
 interface MigrationDb {
   prepare(sql: string): Prepared;
   batch(statements: Prepared[]): Promise<unknown>;
-  raw?: RawSqlite;
 }
 
-const testEnv = env as unknown as { MIGRATION_DB: MigrationDb; TEST_MIGRATIONS: MigrationShape[] };
+const testEnv = env as unknown as {
+  MIGRATION_DB: MigrationDb;
+  TEST_MIGRATIONS: MigrationShape[];
+  MIGRATION_SCRIPT?: (sql: string) => void;
+};
 const db = testEnv.MIGRATION_DB;
 const migrations = testEnv.TEST_MIGRATIONS;
 const PRE0011 = migrations.filter((migration) => migration.name < '0011_projects.sql');
@@ -79,11 +77,9 @@ async function resetDb(): Promise<void> {
 }
 
 async function runMigration(migration: MigrationShape): Promise<void> {
-  const raw = db.raw;
-  if (raw && typeof raw.run === 'function' && typeof raw.transaction === 'function') {
-    raw.transaction(() => {
-      raw.run(migration.queries.join('\n'));
-    })();
+  const script = testEnv.MIGRATION_SCRIPT;
+  if (script) {
+    script(migration.queries.join('\n'));
     return;
   }
   const statements = migration.queries.filter((sql) => sql.trim() !== '').map((sql) => db.prepare(sql));

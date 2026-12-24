@@ -20,12 +20,13 @@ import { fileURLToPath } from 'node:url';
 import {
   ensurePrivateDatabaseFile,
   ensurePrivateDirectory,
+  closeBunDb,
+  migrateBunDb,
   openBunDb,
   type BunD1Database,
-  type BunDb,
 } from './bun-db';
+import { loadBunEnvFile } from './bun-env-file';
 import { createFileStore, type BunFileStore } from './bun-files';
-import { migrate } from './bun-migrate';
 
 /**
  * The package's migrations: the installed package first (N6: the site's
@@ -131,7 +132,7 @@ export interface ControlBunEnv {
 }
 
 let current: BunEnv | ControlBunEnv | null = null;
-let currentDb: BunDb | null = null;
+let currentDb: BunD1Database | null = null;
 
 const ENOENT = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'ENOENT';
 
@@ -143,6 +144,8 @@ function inspect(path: string): Stats | null {
     throw error;
   }
 }
+
+export { loadBunEnvFile };
 
 export function initBunEnv(dataDir: string, migrationsDir = defaultMigrations()): BunEnv {
   if (!dataDir) throw new Error('STRATA_DATA_DIR is required (the directory holding db.sqlite and files/)');
@@ -160,6 +163,11 @@ export function initBunEnv(dataDir: string, migrationsDir = defaultMigrations())
   const existingDb = inspect(dbPath);
   if (existingDb) ensurePrivateDatabaseFile(dbPath, 'database file');
 
+  // H2: the tree is validated above, then the env file is read once — the one
+  // validated source. A conflicting process setting or a provisioned site
+  // without STRATA_EXPECTED_HOST refuses here, before anything is created.
+  loadBunEnvFile(root);
+
   if (!existingFiles) {
     mkdirSync(filesDir, { mode: 0o700 });
     ensurePrivateDirectory(filesDir, 'files directory');
@@ -170,9 +178,9 @@ export function initBunEnv(dataDir: string, migrationsDir = defaultMigrations())
   if (current) closeBunEnv();
   const db = openBunDb(dbPath);
   try {
-    migrate(db.raw, migrationsDir);
+    migrateBunDb(db, migrationsDir);
   } catch (error) {
-    db.close();
+    closeBunDb(db);
     throw error;
   }
   currentDb = db;
@@ -196,7 +204,7 @@ export function initBunEnv(dataDir: string, migrationsDir = defaultMigrations())
 }
 
 export function closeBunEnv(): void {
-  currentDb?.close();
+  if (currentDb) closeBunDb(currentDb);
   currentDb = null;
   current = null;
 }

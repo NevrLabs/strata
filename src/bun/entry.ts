@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 import { CSP } from '../csp';
 import { closeBunEnv, initBunEnv } from '../store/bun-env';
+import { expectedHostMatches } from './host';
 import { loadWitness } from './witness';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
@@ -131,6 +132,26 @@ function serveAsset(request: Request, url: URL): Response | null {
 
 async function handle(request: Request): Promise<Response> {
   const url = new URL(request.url);
+  const expectedHost = (process.env.STRATA_EXPECTED_HOST ?? '').trim();
+  if (expectedHost !== '' && !expectedHostMatches(expectedHost, request.headers.get('host'))) {
+    // B2: never dispatch the requested path for an unknown Host — render one
+    // fixed miss (`/404` through the same renderer), anonymous, and answer with
+    // its status, headers and bytes.
+    const headers = new Headers(request.headers);
+    headers.delete('cookie');
+    headers.delete('authorization');
+    const method = request.method === 'HEAD' ? 'HEAD' : 'GET';
+    const miss = new URL('/404', url.origin);
+    try {
+      return await app.render(new Request(miss, { method, headers }), {
+        locals: {},
+        addCookieHeader: true,
+      });
+    } catch (error) {
+      console.error(`strata-bun: ${request.method} ${url.pathname} failed`, error);
+      return new Response('Internal Server Error', { status: 500, headers: errorHeaders() });
+    }
+  }
   try {
     if (witness !== null && url.pathname === '/_strata/build-id' && (request.method === 'GET' || request.method === 'HEAD')) {
       return new Response(request.method === 'HEAD' ? null : witness, {
@@ -155,7 +176,9 @@ async function handle(request: Request): Promise<Response> {
 const dataDir = process.env.STRATA_DATA_DIR;
 if (!dataDir) throw new Error('strata-bun: STRATA_DATA_DIR is required (the directory holding db.sqlite and files/)');
 const startedAt = Date.now();
-// Migrations run once, before the listener exists.
+// Boot contract (H2): initBunEnv validates the tree, reads the env file once (a
+// conflicting process setting or a missing STRATA_EXPECTED_HOST refuses), then
+// migrates; the listener appears only after all of it succeeds.
 initBunEnv(dataDir);
 
 // Loopback unless the operator says otherwise: `HOST=0.0.0.0` belongs behind the proxy.

@@ -8,23 +8,32 @@ import { describe, expect, it } from 'bun:test';
 import {
   chmodSync,
   chownSync,
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { openBunDb, type BunPreparedStatement } from '../../src/store/bun-db';
-import { closeBunEnv, defaultMigrations, env, initBunEnv } from '../../src/store/bun-env';
+import {
+  closeBunDb,
+  openBunDb,
+  runBunMigrationSql,
+  type BunPreparedStatement,
+} from '../../src/store/bun-db';
+import { closeBunEnv, defaultMigrations, env, initBunEnv, loadBunEnvFile } from '../../src/store/bun-env';
 import { openBunRegistry } from '../../src/store/registry/bun-registry';
 import * as registryModule from '../../src/store/registry/bun-registry';
+import { writeAllBytes } from '../../src/store/registry/bun-site';
 import { loadWitness } from '../../src/bun/witness';
 
 const temp = (): string => mkdtempSync(join(tmpdir(), 'strata-b2-env-'));
@@ -206,7 +215,7 @@ describe('Bun env activation boundaries (#66)', () => {
       expect(typeof prepare).toBe('function');
       expect(typeof batch).toBe('function');
       const row = await prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
-      expect(row?.n).toBe(3);
+      expect(row?.n).toBe(4);
       const table = await prepare(
         `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'registry_audit'`,
       ).first<{ name: string }>();
@@ -261,7 +270,7 @@ describe('Bun env activation boundaries (#66)', () => {
       const registry = openBunRegistry(dir);
       const { prepare } = registry;
       const row = await prepare('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
-      expect(row?.n).toBe(3);
+      expect(row?.n).toBe(4);
       closeOpenRegistries!();
       // The raw handle is closed: a statement on the old facade now fails.
       let closed = false;
@@ -275,7 +284,7 @@ describe('Bun env activation boundaries (#66)', () => {
       const reopened = openBunRegistry(dir);
       const { prepare: prepareAgain } = reopened;
       const again = await prepareAgain('SELECT count(*) AS n FROM strata_migrations').first<{ n: number }>();
-      expect(again?.n).toBe(3);
+      expect(again?.n).toBe(4);
       closeOpenRegistries!();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -325,6 +334,101 @@ describe('Bun env activation boundaries (#66)', () => {
     }
   });
 
+  it('#66: the database facade itself carries neither raw nor close', async () => {
+    const db = openBunDb(':memory:');
+    expect('raw' in db).toBe(false);
+    expect('close' in db).toBe(false);
+    const { prepare, batch } = db;
+    expect(typeof prepare).toBe('function');
+    expect(typeof batch).toBe('function');
+    const row = await prepare('SELECT 1 AS n').first<{ n: number }>();
+    expect(row?.n).toBe(1);
+  });
+
+  it('#66: refuses a root under a shared-writable or symlinked parent', () => {
+    const shared = temp();
+    try {
+      chmodSync(shared, 0o777);
+      const root = join(shared, 'site');
+      mkdirSync(root, { mode: 0o700 });
+      const message = refusal(root);
+      expect(message).toContain(shared);
+      expect(message).toMatch(/group\/other|write/i);
+      expect(existsSync(join(root, 'db.sqlite'))).toBe(false);
+      expect(existsSync(join(root, 'files'))).toBe(false);
+    } finally {
+      closeBunEnv();
+      rmSync(shared, { recursive: true, force: true });
+    }
+
+    const base = temp();
+    try {
+      const real = join(base, 'real');
+      mkdirSync(real, { mode: 0o700 });
+      const link = join(base, 'link');
+      symlinkSync(real, link);
+      const root = join(link, 'site');
+      mkdirSync(root, { mode: 0o700 });
+      const message = refusal(root);
+      expect(message).toContain(link);
+      expect(message).toMatch(/symlink/i);
+      expect(existsSync(join(real, 'site', 'db.sqlite'))).toBe(false);
+      expect(existsSync(join(real, 'site', 'files'))).toBe(false);
+    } finally {
+      closeBunEnv();
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(currentUid() !== 0)(
+    '#66: refuses an ancestor owned by another local account (root-only: needs chown)',
+    () => {
+      const base = temp();
+      try {
+        const foreign = join(base, 'foreign');
+        mkdirSync(foreign, { mode: 0o755 });
+        chownSync(foreign, 65534, 65534);
+        const root = join(foreign, 'site');
+        mkdirSync(root, { mode: 0o700 });
+        const message = refusal(root);
+        expect(message).toContain(foreign);
+        expect(message).toContain('owned by uid 65534');
+        expect(existsSync(join(root, 'db.sqlite'))).toBe(false);
+        expect(existsSync(join(root, 'files'))).toBe(false);
+      } finally {
+        closeBunEnv();
+        try {
+          chownSync(join(base, 'foreign'), currentUid(), currentUid());
+        } catch {
+          // The parent /tmp lets root remove it regardless.
+        }
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('#66: runBunMigrationSql is a test-only seam (refuses outside NODE_ENV=test)', async () => {
+    const db = openBunDb(':memory:');
+    const { prepare } = db;
+    const previous = process.env.NODE_ENV;
+    try {
+      process.env.NODE_ENV = 'production';
+      expect(() => runBunMigrationSql(db, 'CREATE TABLE seam_probe (id INTEGER)')).toThrow(
+        /test-only|test seam/i,
+      );
+      process.env.NODE_ENV = 'test';
+      runBunMigrationSql(db, 'CREATE TABLE seam_probe (id INTEGER)');
+      const row = await prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'seam_probe'",
+      ).first<{ name: string }>();
+      expect(row?.name).toBe('seam_probe');
+    } finally {
+      if (previous === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previous;
+      closeBunDb(db);
+    }
+  });
+
   it('batch never hands the owner connection to a caller-supplied statement (#66)', async () => {
     const db = openBunDb(':memory:');
     const { prepare, batch } = db;
@@ -351,7 +455,7 @@ describe('Bun env activation boundaries (#66)', () => {
       expect(threw).toBe(true);
       expect(stolen).toBe('not seen');
     } finally {
-      db.close();
+      closeBunDb(db);
     }
   });
 
@@ -389,6 +493,139 @@ describe('Bun env activation boundaries (#66)', () => {
     } finally {
       process.chdir(previous);
       rmSync(site, { recursive: true, force: true });
+    }
+  });
+
+  it('H2: the boot contract — tree first, conflicting process setting refused, host required', () => {
+    const root = temp();
+    const other = temp();
+    try {
+      const dir = join(root, '7');
+      mkdirSync(dir, { mode: 0o700 });
+      chmodSync(dir, 0o700);
+      const writeEnv = (text: string): void => {
+        const path = join(dir, 'env');
+        writeFileSync(path, text, { mode: 0o600 });
+        chmodSync(path, 0o600);
+      };
+      const base = [
+        'STRATA_SITE_ID=7',
+        'STRATA_SITE_SLUG=site',
+        'STRATA_EXPECTED_HOST=site.example.test',
+        'OIDC_ISSUER=https://idp.example.test',
+        'OIDC_CLIENT_ID=site-client',
+        'OIDC_CLIENT_SECRET=site-client-secret-0123456789',
+        'SESSION_SECRET=session-secret-0123456789abcdef',
+        'OPERATOR_TOKEN=operator-token-0123456789abcdef',
+      ];
+      // (a) the tree is checked before the env file is read: a symlinked root
+      // is refused and nothing loads.
+      writeEnv(`${base.join('\n')}\n`);
+      const link = join(other, '7');
+      symlinkSync(dir, link);
+      const empty: Record<string, string | undefined> = {};
+      expect(() => loadBunEnvFile(link, empty)).toThrow(/symlink/);
+      expect(Object.keys(empty)).toEqual([]);
+      // (b) a process setting that disagrees with the file is refused; a matching one loads.
+      expect(() => loadBunEnvFile(dir, { OPERATOR_TOKEN: 'a-different-operator-token' })).toThrow(
+        /conflicts|disagrees/i,
+      );
+      const matching: Record<string, string | undefined> = {
+        OPERATOR_TOKEN: 'operator-token-0123456789abcdef',
+      };
+      expect(loadBunEnvFile(dir, matching)).toBe(true);
+      expect(matching.SESSION_SECRET).toBe('session-secret-0123456789abcdef');
+      // (c) a provisioned site without STRATA_EXPECTED_HOST refuses to boot.
+      writeEnv(`${base.filter((line) => !line.startsWith('STRATA_EXPECTED_HOST=')).join('\n')}\n`);
+      expect(() => loadBunEnvFile(dir, {})).toThrow(/STRATA_EXPECTED_HOST/);
+      // Absence of the env file is the documented legacy process-only start.
+      expect(loadBunEnvFile(other, {})).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('H2: the boot path (initBunEnv) checks the tree before the env file, refuses a conflict and a missing host, creating nothing', () => {
+    const root = temp();
+    const other = temp();
+    const saved = { ...process.env };
+    try {
+      const dir = join(root, '7');
+      mkdirSync(dir, { mode: 0o700 });
+      chmodSync(dir, 0o700);
+      const writeEnv = (text: string): void => {
+        const path = join(dir, 'env');
+        writeFileSync(path, text, { mode: 0o600 });
+        chmodSync(path, 0o600);
+      };
+      const base = [
+        'STRATA_SITE_ID=7',
+        'STRATA_SITE_SLUG=site',
+        'STRATA_EXPECTED_HOST=site.example.test',
+        'OIDC_ISSUER=https://idp.example.test',
+        'OIDC_CLIENT_ID=site-client',
+        'OIDC_CLIENT_SECRET=site-client-secret-0123456789',
+        'SESSION_SECRET=session-secret-0123456789abcdef',
+        'OPERATOR_TOKEN=operator-token-0123456789abcdef',
+      ];
+      // (a) tree order: a symlinked root is refused before the env file is
+      // read — its marker never reaches the process environment.
+      writeEnv(`${[...base, 'STRATA_BOOT_MARKER=leaked'].join('\n')}\n`);
+      delete process.env.STRATA_BOOT_MARKER;
+      const link = join(other, '7');
+      symlinkSync(dir, link);
+      expect(() => initBunEnv(link)).toThrow(/symlink/);
+      expect(process.env.STRATA_BOOT_MARKER).toBeUndefined();
+      expect(existsSync(join(dir, 'db.sqlite'))).toBe(false);
+      expect(existsSync(join(dir, 'files'))).toBe(false);
+      // (b) a conflicting process setting is refused and nothing is opened.
+      writeEnv(`${base.join('\n')}\n`);
+      process.env.OPERATOR_TOKEN = 'a-different-operator-token';
+      expect(() => initBunEnv(dir)).toThrow(/conflicts|disagrees/i);
+      expect(existsSync(join(dir, 'db.sqlite'))).toBe(false);
+      expect(existsSync(join(dir, 'files'))).toBe(false);
+      delete process.env.OPERATOR_TOKEN;
+      // (c) a provisioned site without STRATA_EXPECTED_HOST refuses to boot.
+      writeEnv(`${base.filter((line) => !line.startsWith('STRATA_EXPECTED_HOST=')).join('\n')}\n`);
+      delete process.env.STRATA_EXPECTED_HOST;
+      expect(() => initBunEnv(dir)).toThrow(/STRATA_EXPECTED_HOST/);
+      expect(existsSync(join(dir, 'db.sqlite'))).toBe(false);
+    } finally {
+      closeBunEnv();
+      for (const key of Object.keys(process.env)) {
+        if (!(key in saved)) delete process.env[key];
+      }
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(root, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('H7: a short write is retried until every byte lands and the read-back matches', () => {
+    const dir = temp();
+    try {
+      const path = join(dir, 'env');
+      const content = 'OPERATOR_TOKEN=short-write-0123456789abcdef\nSESSION_SECRET=short-write-0123456789abcdef\n';
+      const bytes = Buffer.from(content, 'utf8');
+      const fd = openSync(path, 'wx', 0o600);
+      let calls = 0;
+      try {
+        writeAllBytes(fd, bytes, (target, buffer, offset, length) => {
+          calls += 1;
+          const chunk = Math.min(length, 3);
+          return writeSync(target, buffer, offset, chunk);
+        });
+      } finally {
+        closeSync(fd);
+      }
+      expect(calls).toBeGreaterThan(1);
+      expect(readFileSync(path, 'utf8')).toBe(content);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

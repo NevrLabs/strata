@@ -2,12 +2,27 @@
  * Spike #46b-1: the migration runner for the Bun SQLite database. Applies
  * `migrations/*.sql` in name order, one synchronous transaction per file plus
  * its ledger row; refuses drifted history; verifies foreign keys and checks.
+ *
+ * The SQLite connection itself stays private to `bun-db.ts` (#66): the runner
+ * takes a structural handle that only that module hands it.
  */
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { ensureForeignKeys, type SqliteDatabase } from './bun-db';
+export interface SqliteStatement {
+  all(...params: unknown[]): unknown[];
+  get(...params: unknown[]): unknown;
+  run(...params: unknown[]): unknown;
+  finalize?(): unknown;
+}
+
+export interface SqliteDatabase {
+  prepare(sql: string): SqliteStatement;
+  run(sql: string, ...params: unknown[]): unknown;
+  transaction<T>(fn: () => T): () => T;
+  close?(): unknown;
+}
 
 export interface Migration {
   name: string;
@@ -18,6 +33,18 @@ export interface Migration {
 const LEDGER = 'strata_migrations';
 
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
+
+/** D1 parity: every Bun connection carries foreign_keys=ON, verified. */
+export function ensureForeignKeys(sqlite: SqliteDatabase): void {
+  sqlite.run('PRAGMA foreign_keys = ON');
+  const statement = sqlite.prepare('PRAGMA foreign_keys');
+  try {
+    const row = statement.get() as { foreign_keys?: number } | null;
+    if (Number(row?.foreign_keys) !== 1) throw new Error('PRAGMA foreign_keys=ON was not accepted');
+  } finally {
+    statement.finalize?.();
+  }
+}
 
 function queryAll<T>(sqlite: SqliteDatabase, sql: string): T[] {
   const statement = sqlite.prepare(sql);

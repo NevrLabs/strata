@@ -109,12 +109,21 @@ export async function getSite(): Promise<Site | null> {
   );
 }
 
-/** A5: the mode is `hidden` (today's K2) everywhere until the control plane writes it. */
-export async function restrictedMode(): Promise<'hidden' | 'teaser'> {
-  const row = await env.DB.prepare(`SELECT restricted_mode FROM site WHERE id = 1`).first<{
+export interface SiteModeDb {
+  prepare(sql: string): { first<T = Record<string, unknown>>(): Promise<T | null> };
+}
+
+/** A5: the local site row's mode — `hidden` unless a row says `teaser`. */
+export async function localRestrictedMode(db: SiteModeDb): Promise<'hidden' | 'teaser'> {
+  const row = await db.prepare(`SELECT restricted_mode FROM site WHERE id = 1`).first<{
     restricted_mode: string;
   }>();
   return row?.restricted_mode === 'teaser' ? 'teaser' : 'hidden';
+}
+
+/** A5: the mode is `hidden` (today's K2) everywhere until the control plane writes it. */
+export async function restrictedMode(): Promise<'hidden' | 'teaser'> {
+  return localRestrictedMode(env.DB);
 }
 
 export async function siteGeneration(): Promise<number> {

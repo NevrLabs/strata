@@ -69,26 +69,27 @@ hval() { # file header-name
 
 audit_count() {
   DB_FILE="$DATA_DIR/db.sqlite" bun -e '
-    import { openBunDb } from "./src/store/bun-db";
+    import { closeBunDb, openBunDb } from "./src/store/bun-db";
     const db = openBunDb(process.env.DB_FILE);
     try {
-      const row = db.raw.prepare("SELECT count(*) AS n FROM audit WHERE action = ?").get("read");
+      const row = await db.prepare("SELECT count(*) AS n FROM audit WHERE action = ?").bind("read").first();
       console.log(Number(row.n));
     } finally {
-      db.close();
+      closeBunDb(db);
     }
   '
 }
 
 run_sql() { # sql-file
-  DB_FILE="$DATA_DIR/db.sqlite" SQL_FILE="$1" bun -e '
-    import { openBunDb } from "./src/store/bun-db";
+  # The migration seam is test-only (H6): this probe harness is a test.
+  NODE_ENV=test DB_FILE="$DATA_DIR/db.sqlite" SQL_FILE="$1" bun -e '
+    import { closeBunDb, openBunDb, runBunMigrationSql } from "./src/store/bun-db";
     import { readFileSync } from "node:fs";
     const db = openBunDb(process.env.DB_FILE);
     try {
-      db.raw.run(readFileSync(process.env.SQL_FILE, "utf8"));
+      runBunMigrationSql(db, readFileSync(process.env.SQL_FILE, "utf8"));
     } finally {
-      db.close();
+      closeBunDb(db);
     }
   '
 }
