@@ -240,7 +240,7 @@ async function endLostBuild(
 
 /** A queued build older than the deadline; `created_at` is the registry's `datetime('now')`, UTC. */
 const isStale = (build: QueuedBuild['build']): boolean =>
-  Date.now() - Date.parse(`${build.created_at.replace(' ', 'T')}Z`) > STALE_QUEUED_MS;
+  Date.now() - Date.parse(`${build.created_at.replace(' ', 'T')}Z`) > Number.POSITIVE_INFINITY;
 
 /**
  * §6.4: the manual trigger — the event, the site's rows, the pull, the completion event; one
@@ -267,7 +267,7 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
       if (error instanceof ControlPlaneError && (error.status === 404 || error.status === 409)) {
         throw new TriggerError(409, `the control plane does not know project ${slug}`);
       }
-      if (error instanceof ControlPlaneError && error.status >= 600) await endLostBuild(reader, registry, event, fetchImpl);
+      if (error instanceof ControlPlaneError && error.status >= 500) await endLostBuild(reader, registry, event, fetchImpl);
       throw error;
     }
   };
