@@ -458,8 +458,7 @@ export function markdownForReader(
     const isCovered = (line: number): boolean => covered.some(([start, end]) => line >= start && line < end);
     for (let index = 0; index < lines.length; index += 1) {
       if (isCovered(index)) continue;
-      // MUTATION R4-1: the one-level strip back (at most three spaces of indent).
-      const match = lines[index]!.match(/^[ \t]{0,3}(?:(?:>[ \t]?)|(?:[-*+]|\d{1,9}[.)])[ \t]+)*\[([^\]]+)\]:/);
+      const match = lines[index]!.match(/^[ \t]*(?:(?:>[ \t]?)|(?:[-*+]|\d{1,9}[.)])[ \t]+)*\[([^\]]+)\]:/);
       if (!match) continue;
       if (!hiddenLabels.has(match[1]!.trim().replace(/\s+/g, ' ').toUpperCase())) continue;
       let end = index + 1;
