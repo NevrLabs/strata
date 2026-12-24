@@ -648,6 +648,12 @@ export function markdownForReader(
     }
     if (token.type !== 'inline' || !token.children) continue;
     const children = token.children;
+    for (const child of children) {
+      const label = (child.meta as { label?: string } | null)?.label ?? '';
+      if (child.type !== 'image' || !dropped.has(label)) continue;
+      child.type = 'text';
+      child.content = `![${child.content}][${label}]`;
+    }
     let hidden = false;
     for (let index = 0; index < children.length; index += 1) {
       const open = children[index]!;
@@ -702,6 +708,8 @@ export function markdownForReader(
     // hidden link. The run is re-spelled over the block's own lines, so the
     // block's markup can be lost — the tradeoff the twin already accepts for a
     // run that hides a link. The last newline stays, or the next block joins.
+    out += emit(cursor, from) + rebuilt + (body[to - 1] === '\n' ? '\n' : '');
+    cursor = Math.max(cursor, to);
   }
   return out + emit(cursor, body.length);
 }
