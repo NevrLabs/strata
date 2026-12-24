@@ -206,15 +206,31 @@ export async function importPages(
 }
 
 /**
+ * The paths of the admitted entries whose head is no longer the one their admission saw — one
+ * bind, a JSON array of `[project_id, path, base]`. An entry holds if its page still has that
+ * head and is not archived, or, admitted as new (`base` null), no page is there yet.
+ */
+const LOST_HEADS = `SELECT json_extract(e.value, '$[1]') AS path FROM json_each(?) e
+  WHERE NOT EXISTS (
+    SELECT 1 FROM pages p
+    WHERE p.project_id = json_extract(e.value, '$[0]') AND p.path = json_extract(e.value, '$[1]')
+      AND p.head_revision_id IS json_extract(e.value, '$[2]') AND p.status <> 'archived'
+  ) AND NOT (json_extract(e.value, '$[2]') IS NULL AND NOT EXISTS (
+    SELECT 1 FROM pages p WHERE p.project_id = json_extract(e.value, '$[0]') AND p.path = json_extract(e.value, '$[1]')
+  ))`;
+
+/**
  * §6.4 upload (K2, K9, K12, K14, L10): the import path's validation (`prepare`), then — for every
  * entry, before anything is written — the editor's admission, `admitRevision`, the one rule the
  * save uses: a hidden or archived page is the 404, a git-synced page the 409, a level change
  * needs `page:classify` and the IdP recheck, an unnamed level or order keeps the page's, and a new
  * page takes the default level. The batch writes each page on the head its admission saw
- * (`Admission.base`), so a write that lands in between leaves that entry unwritten — nothing here
- * overwrites a page the writer could not see — and the upload answers the 409. Each page's row is
- * a `source_upload` (a `classify` when the level changed) under the session's actor; the caller's
- * own site-level row (`extra`) closes the batch, so a failed audit insert refuses everything (K12).
+ * (`Admission.base`) and is all-or-nothing: its first statement raises unless every one of those
+ * heads still holds, so a write that lands in between leaves nothing of the upload behind —
+ * nothing here overwrites a page the writer could not see — and the upload answers the 409
+ * naming that page. Each page's row is a `source_upload` (a `classify` when the level changed)
+ * under the session's actor; the caller's own site-level row (`extra`) closes the batch, so a
+ * failed audit insert refuses everything (K12).
  *
  * The operator import keeps its own rules, and rightly: there the operator's clearance is the
  * ceiling (K15) — it may re-publish an archived page or set a level without a recheck, which is
@@ -287,19 +303,26 @@ export async function uploadPages(
 
   if (extra) statements.push(auditStatement(reader, { action: extra.action, detail: extra.detail }));
 
+  const heads = JSON.stringify(targets.map(({ entry, projectId }, index) => [projectId, entry.path, admissions[index].base]));
+  // §6.4, K9: first in the transaction, so no write of the batch can precede the check. A lost
+  // head makes `json()` raise, which rolls the whole batch back.
+  const headsHold = env.DB.prepare(`SELECT json(CASE WHEN EXISTS (${LOST_HEADS}) THEN '{' ELSE '1' END)`).bind(heads);
+
   let results: D1Result[];
   try {
-    results = await env.DB.batch(statements);
+    [, ...results] = await env.DB.batch([headsHold, ...statements]);
   } catch (error) {
+    if (/malformed JSON/i.test(String(error))) {
+      const lost = await env.DB.prepare(`${LOST_HEADS} LIMIT 1`).bind(heads).first<{ path: string }>();
+      throw new WriteError(409, `someone else wrote ${lost?.path ?? 'this page'} first`);
+    }
     // `UNIQUE (page_id, base_revision_id)`: another writer took this head first (K9); the batch
     // rolled back and nothing was written.
     if (/UNIQUE constraint failed/i.test(String(error))) throw new WriteError(409, 'someone else wrote this page first');
     throw error;
   }
   targets.forEach(({ entry }, index) => {
-    // ponytail: a head that moved between the admission and the batch leaves this entry unwritten
-    // and is answered here, after the other entries landed; a batch-wide abort needs a raising
-    // statement — add one if uploads ever race in practice.
+    // Cannot fire while the check above holds; it keeps a skipped write from ever answering 201.
     if (results[index * 4 + 3].results.length !== 1) throw new WriteError(409, `someone else wrote ${entry.path} first`);
   });
   return targets.map((_, index) => (results[index * 4 + 1].results[0] as { id: number }).id);
