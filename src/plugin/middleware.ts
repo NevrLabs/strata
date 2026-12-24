@@ -35,5 +35,20 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // §8: a fixed policy, never derived from the body, so an injected script stays blocked.
   if (!response.headers.has('Content-Security-Policy')) response.headers.set('Content-Security-Policy', CSP);
 
+  // F1 (§11, O16): the HTML page advertises its Markdown twin with the §8
+  // header block; the CSP above is the same fixed policy before and after (K4).
+  // The page route is the only 200 under /docs/ that is not a `.md` twin, and
+  // the bare `/docs` is the root page (its twin is `/docs/.md`, r5041293681).
+  const pathname = context.url.pathname;
+  const twin =
+    pathname === '/docs'
+      ? '/docs/.md'
+      : pathname.startsWith('/docs/') && !pathname.endsWith('.md')
+        ? `${pathname}.md`
+        : null;
+  if (response.status === 200 && twin !== null) {
+    response.headers.set('Link', `<${twin}>; rel="alternate"; type="text/markdown"`);
+  }
+
   return response;
 });

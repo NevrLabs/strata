@@ -76,6 +76,33 @@ jobs:
           }
           node scripts/migration-history.mjs --base "$base"
 
+      # R2-2 (F1): the twin route `/docs/[...slug].md` claims `/docs/<path>.md` as
+      # the twin of `<path>`, so a stored page path ending in `.md` (accepted
+      # before F1's write guards) has no reachable HTML and its twin would serve
+      # another page. The guards refuse new ones; the deploy refuses to run while
+      # one exists. An archived row has no HTML to lose and nothing in the product
+      # removes it, so it is not counted. A database with no `pages` table yet has
+      # none; with `--json` wrangler prints that error on stdout, so both streams
+      # are read.
+      - name: Refuse a stored page path ending in .md
+        run: |
+          set -euo pipefail
+          if ! pnpm exec wrangler d1 execute strata-wiki --remote --json \
+            --command "SELECT count(*) AS n FROM pages WHERE path GLOB '*.md' AND status <> 'archived'" > /tmp/md-paths.json 2> /tmp/md-paths.err; then
+            if grep -qi 'no such table' /tmp/md-paths.json /tmp/md-paths.err; then
+              echo 'no pages table yet: no stored path to refuse'
+              exit 0
+            fi
+            cat /tmp/md-paths.json /tmp/md-paths.err >&2
+            echo '::error::the .md stored-path preflight could not count pages; refuse the deploy'
+            exit 1
+          fi
+          n="$(grep -oE '"n": *[0-9]+' /tmp/md-paths.json | head -n 1 | grep -oE '[0-9]+$')"
+          if [ "${n:-1}" != '0' ]; then
+            echo "::error::${n:-unknown} stored page path(s) end in .md: the twin route /docs/[...slug].md claims them, so they have no reachable HTML. Rename or archive them (F1, R2-2) before deploying"
+            exit 1
+          fi
+
       # The bookmark is the rollback target for whatever the next step applies
       # (Time Travel keeps 30 days on Paid, 7 on Free). Read-only. The step
       # fails the deploy before any migration if the position cannot be read

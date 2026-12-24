@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isIndexSource, pageLinks, renderMarkdown, resolvePageLink } from '../../src/render/markdown';
+import { isIndexSource, markdownForReader, pageLinks, renderMarkdown, resolvePageLink } from '../../src/render/markdown';
 
 const render = (body: string, visible: string[] = [], currentPath = '/') =>
   renderMarkdown(body, { currentPath, visible: new Set(visible) });
@@ -260,5 +260,27 @@ describe('tables keep a scroll box under the theme', () => {
     const { html } = render('| a | b |\n| --- | --- |\n| 1 | 2 |');
 
     expect(html).toMatch(/^<div class="strata-table"><table>\n[\s\S]*<\/table><\/div>\n$/);
+  });
+});
+
+describe('the twin body (F1)', () => {
+  it('emits the checked target for a visible relative link on an index page (r5041293710, r5041805679)', () => {
+    const visible = new Set(['/guide', '/guide/public']);
+    const alone = markdownForReader('See [the public page](./public).', {
+      currentPath: '/guide',
+      visible,
+      fromIndex: true,
+    });
+    expect(alone).toContain('/docs/guide/public');
+    expect(alone).not.toContain('./public');
+
+    const withHidden = markdownForReader('See [the public page](./public) and [the internal page](/docs/internal).', {
+      currentPath: '/guide',
+      visible,
+      fromIndex: true,
+    });
+    expect(withHidden).toContain('/docs/guide/public');
+    expect(withHidden).not.toContain('./public');
+    expect(withHidden).not.toContain('/docs/internal');
   });
 });

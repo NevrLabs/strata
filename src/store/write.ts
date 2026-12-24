@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers';
 
 import { TOP_LEVEL } from '../levels';
 import { canWrite } from './pages';
-import { canonicalPath } from './paths';
+import { canonicalPath, reservedPath } from './paths';
 import { projectForPath, projectOfPathSql } from './projects';
 import { getRevision } from './revisions';
 import type { Reader } from './types';
@@ -149,6 +149,7 @@ export async function saveRevision(reader: Reader, input: SaveInput, options: Sa
 
   const path = canonicalPath(input.path);
   if (path === '' || path !== input.path) throw new WriteError(400, 'bad path');
+  if (reservedPath(path)) throw new WriteError(400, `bad path: ${path} ends in .md`);
 
   const title = input.title.trim();
   if (title === '') throw new WriteError(400, 'title is required');
