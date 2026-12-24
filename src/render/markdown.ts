@@ -449,8 +449,7 @@ function inlineMarkdown(children: Token[], context: RunContext): string {
         // is its text. Always inline: the address is left as written, also when
         // the definition it came from was dropped.
         markup('![');
-        joinSpecials(token.children ?? []);
-        literal(escapeMd(token.content));
+        literal(escapeMd(md.renderer.renderInlineAsText(joinSpecials(token.children ?? []), md.options, {})));
         markup(target(String(token.attrGet('src') ?? ''), String(token.attrGet('title') ?? '')));
         break;
       default:
@@ -703,7 +702,7 @@ export function markdownForReader(
     // hidden link. The run is re-spelled over the block's own lines, so the
     // block's markup can be lost — the tradeoff the twin already accepts for a
     // run that hides a link. The last newline stays, or the next block joins.
-    out += emit(cursor, from) + rebuilt + (body[to - 1] === '\n' ? '\n' : '');
+    out += emit(cursor, from) + rebuilt;
     cursor = Math.max(cursor, to);
   }
   return out + emit(cursor, body.length);
