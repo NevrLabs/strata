@@ -466,10 +466,13 @@ describe('the Markdown twin (F1)', () => {
         '[x][s]\n[y][t] end\n\n[s]: /docs/internal\n[t]: /docs/public "title\n    [s]: innocuous\n    end"\n',
         'x\n[y](/docs/public "title&#10;[s]: innocuous&#10;end") end\n\n[t]: /docs/public "title\n    [s]: innocuous\n    end"\n',
       ],
-      // m3: a definition only images use stays; one a link uses goes.
+      // Only a hidden target goes: a definition no link uses stays when its page is visible.
+      ['unused-visible', '[x][s] end\n\n[s]: /docs/internal\n[u]: /docs/public\n', 'x end\n\n[u]: /docs/public\n'],
+      // m3: a definition only images use stays. One a link uses goes, and an image
+      // that shared it is written inline, its address as written (design §3).
       ['image-only', '![p][t] end\n\n[t]: ./pic.png\n', '![p][t] end\n\n[t]: ./pic.png\n'],
-      ['image-shared', '[x][t] end\n\n![p][t]\n\n[t]: /docs/internal\n', 'x end\n\n![p][t]\n\n'],
-      ['image-shared-run', '[x][t] ![p][t]\n\n[t]: /docs/internal\n', 'x ![p]()\n\n'],
+      ['image-shared', '[x][t] end\n\n![p][t]\n\n[t]: /docs/internal\n', 'x end\n\n![p](/docs/internal)\n\n'],
+      ['image-shared-run', '[x][t] ![p][t]\n\n[t]: /docs/internal\n', 'x ![p](/docs/internal)\n\n'],
     ]);
   });
 
@@ -559,8 +562,11 @@ describe('the Markdown twin (F1)', () => {
 
   it('f1-twin-fuzz: the twin never shows or links what the HTML hides (K3)', { timeout: 60_000 }, () => {
     // The lane's differential fuzz: the twin against the HTML renderer, same body
-    // and reader. LEAK: the HTML never shows the hidden destination and the twin
-    // source does. LIVE: the twin, rendered with every link allowed, links it.
+    // and reader. LEAK: the twin source shows the hidden destination more often
+    // than the HTML does (a code span or an image address shows it in both).
+    // LIVE: the twin, rendered with every link allowed, links it. Known limit of
+    // the count: one visible occurrence dropped and one hidden occurrence leaked
+    // in the same document net to zero.
     const PUBLIC = new Set(['/guide', '/public']);
     const options = (body: string) => ({
       currentPath: '/guide',
@@ -617,6 +623,7 @@ describe('the Markdown twin (F1)', () => {
 
     // Heading ids are built from the source, so they are left out.
     const noId = (page: string): string => page.replace(/ id="[^"]*"/g, '');
+    const destinations = (text: string): number => text.split('/docs/internal').length - 1;
     const found: Array<[kind: 'LEAK' | 'LIVE', body: string, twin: string]> = [];
     const seen = new Set<string>();
     for (let index = 0; index < 4000; index += 1) {
@@ -625,7 +632,7 @@ describe('the Markdown twin (F1)', () => {
       seen.add(body);
       const served = markdownForReader(body, options(body));
       const page = noId(renderMarkdown(body, options(body)).html);
-      if (!page.includes('internal') && served.includes('internal')) found.push(['LEAK', body, served]);
+      if (destinations(served) > destinations(page)) found.push(['LEAK', body, served]);
       if (/<a href="\/docs\/internal/.test(everything.render(served))) found.push(['LIVE', body, served]);
     }
 
