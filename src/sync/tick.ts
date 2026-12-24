@@ -163,7 +163,7 @@ async function pullSources(registry: ControlPlane, report: TickReport, fetchImpl
   const fetches = fetchBudget(MAX_FETCHES, signal);
   for (const source of sources) {
     // An aborted tick starts no further source, so the ones it never reached keep their turn.
-    if (fetches.remaining <= 0 || signal.aborted) break;
+    if (fetches.remaining <= 0) break;
     const registryId = registryIds.get(source.project_id) ?? null;
     try {
       if (registryId === null) throw new Error('the project has no registry id; its credential cannot be released');
@@ -314,7 +314,7 @@ export async function triggerProject(reader: Reader, slug: string, options: Trig
 
     const sources = (await listSyncSources()).filter((source) => source.project_id === project.id);
     // The tick's bound on the pull too: a live ingest is over long before `STALE_QUEUED_MS`.
-    const fetches = fetchBudget(MAX_FETCHES);
+    const fetches = fetchBudget(MAX_FETCHES, AbortSignal.timeout(options.deadlineMs ?? TICK_DEADLINE_MS));
     for (const source of sources) {
       try {
         await pullSource(source, registryId, registry, fetchImpl, fetches);
