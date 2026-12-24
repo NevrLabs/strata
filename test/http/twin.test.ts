@@ -493,6 +493,8 @@ describe('the Markdown twin (F1)', () => {
       ['header', `| ${X} | [ok](/docs/public) |\n|---|---|\n| a | b |\n`, `| x | [ok](/docs/public) |\n|---|---|\n| a | b |\n`],
       ['code-pipe', `| a |\n|---|\n| \`c \\| d\` ${X} |\n`, '| a |\n|---|\n| `c \\| d` x |\n'],
       ['quoted', `> | a |\n> |---|\n> | ${X} |\n`, '> | a |\n> |---|\n> | x |\n'],
+      // `table` runs before `list`: a header that looks like a list item is a row.
+      ['list-like-header', `1. a \\| ${X}\n---\n`, '| 1. a \\| x |\n---\n'],
     ]);
   });
 
