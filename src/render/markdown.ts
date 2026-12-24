@@ -222,11 +222,11 @@ const escapeMd = (text: string): string => text.replace(MD_SPECIAL, '\\$&');
  * `[1. Item](hidden)` becomes `1\. Item`, not a list, `[# H](hidden)` `\# H`.
  */
 function escapeBlockStart(text: string): string {
-  const lead = /^(\s*)([\s\S]*)$/.exec(text);
+  const lead = text.match(/^(\s*)([\s\S]*)$/);
   if (!lead) return text;
   const space = lead[1]!;
   const rest = lead[2]!;
-  const marker = /^(#{1,6}|[-*+]|\d{1,9}[.)]|>|`{3,}|~{3,}|={3,}|-{3,}|_{3,}|\|)(?=\s|$)/.exec(rest);
+  const marker = rest.match(/^(#{1,6}|[-*+]|\d{1,9}[.)]|>|`{3,}|~{3,}|={3,}|-{3,}|_{3,}|\|)(?=\s|$)/);
   if (!marker) return text;
   const head = marker[1]!;
   const at = /^\d/.test(head) ? head.length - 1 : 0;
@@ -338,13 +338,13 @@ function locateRun(body: string, from: number, to: number, content: string): { s
     while (c < content.length) {
       if (s >= span.length) return null;
       if (lineStart) {
-        const quote = /^(?: {0,3}> ?)+/.exec(span.slice(s));
+        const quote = span.slice(s).match(/^(?: {0,3}> ?)+/);
         if (quote) {
           s += quote[0].length;
           continue;
         }
         if (first) {
-          const marker = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/.exec(span.slice(s));
+          const marker = span.slice(s).match(/^(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/);
           if (marker) {
             s += marker[0].length;
             first = false;
@@ -436,7 +436,7 @@ export function markdownForReader(
       const line = lines[index]!;
       const start = offset;
       offset += line.length + 1;
-      const match = /^[ \t]{0,3}(?:>[ \t]?)*\[([^\]]+)\]:/.exec(line);
+      const match = line.match(/^[ \t]{0,3}(?:>[ \t]?)*\[([^\]]+)\]:/);
       if (!match) continue;
       if (!hiddenLabels.has(match[1]!.trim().replace(/\s+/g, ' ').toUpperCase())) continue;
       let end = offset;
