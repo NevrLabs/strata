@@ -7,6 +7,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { MAX_FETCHES } from '../../src/sync/github';
 import { triggerProject } from '../../src/sync/tick';
 import { listAudit } from '../../src/store/audit';
 import { getPage } from '../../src/store/pages';
@@ -385,4 +386,25 @@ describe('N3 — the manual trigger (§6.4)', () => {
     expect((await readSyncSource(waiting))!.last_run_seq).toBe(0);
     expect(result).toMatchObject({ pulled: 1, build: { state: 'failed', error_category: 'pull_failed' } });
   }, 10_000);
+
+  it('n3-trigger-budget-spares-unstarted: a source the spent fetch budget never let start keeps its turn, gets no credential, and the build is not active', async () => {
+    await applyProjects(operator(), [{ slug: 'root', registry_id: 7 }]);
+    // More files than one budget reads: the first source ends capped, with every fetch spent.
+    const files = Array.from({ length: 60 }, (_, index) => doc(`docs/big-${String(index).padStart(2, '0')}.md`, 1));
+    const github = githubMock('t/trigger-big', files);
+    const fake = fakeRegistry({ credential: cfg, github: github.fetch });
+    const big = await seedSyncSource({ repo: 't/trigger-big', path_prefix: 'docs/' });
+    const behind = await seedSyncSource({ repo: 't/trigger-behind', path_prefix: 'docs/' });
+    seeded.push(big, behind);
+
+    const result = await triggerProject(operator(), 'root', { registry: fake.registry, fetchImpl: fake.fetch });
+
+    // The token, the ref, the tree and then blobs: all of `MAX_FETCHES`.
+    expect(github.counts.blob).toBe(MAX_FETCHES - 3);
+    expect((await readSyncSource(big))!.last_run_seq).toBe(1);
+    expect((await readSyncSource(behind))!.last_run_seq).toBe(0);
+    expect(fake.calls.filter((call) => call.path.endsWith('/credential'))).toHaveLength(1);
+    expect(result.errors).toEqual(['t/trigger-behind: not started, the fetch budget is spent']);
+    expect(result).toMatchObject({ pulled: 1, build: { state: 'failed', error_category: 'pull_failed' } });
+  });
 });
