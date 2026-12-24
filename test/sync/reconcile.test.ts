@@ -8,7 +8,7 @@ import { importPages } from '../../src/store/import';
 import { getPage } from '../../src/store/pages';
 import { applyProjects } from '../../src/store/projects';
 import { getRevision, listRevisions } from '../../src/store/revisions';
-import { listRepoPages, systemReader, type RepoPage } from '../../src/store/sync';
+import { listRepoPages, systemReader, upsertRepoPage, type RepoPage } from '../../src/store/sync';
 import { operator, readerAt } from '../store/fixtures';
 import { readSyncSource, seedSyncSource } from './db';
 import { doc, githubMock, type MockFile } from './github';
@@ -264,6 +264,31 @@ describe('git sync in (P4)', () => {
     await reconcile(id, mock);
 
     expect((await listRepoPages(id)).map((page) => page.path)).toEqual(['/md-suffix-ok']);
+    expect((await auditOf(repo, 'sync_error')).map((row) => detail(row).reason)).toEqual(['non-canonical path']);
+  });
+
+  it('keeps a page whose reserved .md path file is still in the tree (R2-3)', async () => {
+    const repo = 't/md-keep';
+    const mock = githubMock(repo, [doc('docs/x.md.md', 1)]);
+    const id = await seedSyncSource({ repo, path_prefix: 'docs/' });
+    const source = (await readSyncSource(id))!;
+
+    await upsertRepoPage(systemReader, {
+      source,
+      projectId: source.project_id,
+      path: '/x.md',
+      originPath: 'docs/x.md.md',
+      blobSha: 'blob-old',
+      title: 'X',
+      level: 1,
+      order: 0,
+      body: 'body',
+    });
+    await reconcile(id, mock);
+
+    const pages = await listRepoPages(id);
+    expect(pages.map((page) => page.path)).toEqual(['/x.md']);
+    expect(pages[0]?.status).toBe('published');
     expect((await auditOf(repo, 'sync_error')).map((row) => detail(row).reason)).toEqual(['non-canonical path']);
   });
 

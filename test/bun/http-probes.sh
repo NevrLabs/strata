@@ -370,15 +370,18 @@ html_link=$(hval /tmp/b2-html.hdr link)
 html_csp=$(hval /tmp/b2-html.hdr content-security-policy)
 curl -s -D /tmp/b2-missing.hdr -o /dev/null "$BASE/docs/nothing-here"
 missing_csp=$(hval /tmp/b2-missing.hdr content-security-policy)
+curl -s -D /tmp/b2-docs-bare.hdr -o /dev/null "$BASE/docs"
+bare_link=$(hval /tmp/b2-docs-bare.hdr link)
 if [ "$twin_code" = 200 ] && [ "$twin_ct" = "text/markdown; charset=utf-8" ] && [ "$twin_cc" = "private, no-store" ] &&
   grep -q '^title: "Internal notes"$' /tmp/b2-twin.md && grep -q '^url: http' /tmp/b2-twin.md &&
   grep -q '^level: 2$' /tmp/b2-twin.md && grep -q 'Hidden at level 2' /tmp/b2-twin.md &&
   [ "$llms_code" = 200 ] && [ "$llms_cc" = "private, no-store" ] && [ -n "$llms_ct" ] &&
   printf '%s' "$html_link" | grep -qF '</docs/internal.md>; rel="alternate"; type="text/markdown"' &&
+  printf '%s' "$bare_link" | grep -qF '</docs/.md>; rel="alternate"; type="text/markdown"' &&
   [ -n "$html_csp" ] && [ "$html_csp" = "$missing_csp" ]; then
-  result f1-twin-headers 0 "twin_status=$twin_code twin_content_type='$twin_ct' twin_cache_control='$twin_cc' llms_status=$llms_code llms_cache_control='$llms_cc' html_link_alternate=true csp_unchanged=true"
+  result f1-twin-headers 0 "twin_status=$twin_code twin_content_type='$twin_ct' twin_cache_control='$twin_cc' llms_status=$llms_code llms_cache_control='$llms_cc' html_link_alternate=true bare_link_alternate=true csp_unchanged=true"
 else
-  result f1-twin-headers 1 "twin_status=$twin_code twin_content_type='${twin_ct:-none}' twin_cache_control='${twin_cc:-none}' llms_status=$llms_code llms_cache_control='${llms_cc:-none}' html_link='${html_link:-none}' csp_unchanged=$([ "$html_csp" = "$missing_csp" ] && echo true || echo false)"
+  result f1-twin-headers 1 "twin_status=$twin_code twin_content_type='${twin_ct:-none}' twin_cache_control='${twin_cc:-none}' llms_status=$llms_code llms_cache_control='${llms_cc:-none}' html_link='${html_link:-none}' bare_link='${bare_link:-none}' csp_unchanged=$([ "$html_csp" = "$missing_csp" ] && echo true || echo false)"
   head -20 /tmp/b2-twin.hdr
 fi
 

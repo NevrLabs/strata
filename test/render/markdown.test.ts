@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isIndexSource, pageLinks, renderMarkdown, resolvePageLink } from '../../src/render/markdown';
+import { isIndexSource, markdownForReader, pageLinks, renderMarkdown, resolvePageLink } from '../../src/render/markdown';
 
 const render = (body: string, visible: string[] = [], currentPath = '/') =>
   renderMarkdown(body, { currentPath, visible: new Set(visible) });
@@ -260,5 +260,20 @@ describe('tables keep a scroll box under the theme', () => {
     const { html } = render('| a | b |\n| --- | --- |\n| 1 | 2 |');
 
     expect(html).toMatch(/^<div class="strata-table"><table>\n[\s\S]*<\/table><\/div>\n$/);
+  });
+});
+
+describe('the twin body (F1)', () => {
+  it('emits the checked target for a visible relative link on an index page (r5041293710)', () => {
+    const body = 'See [the public page](./public) and [the internal page](/docs/internal).';
+    const out = markdownForReader(body, {
+      currentPath: '/guide',
+      visible: new Set(['/guide', '/guide/public']),
+      fromIndex: true,
+    });
+
+    expect(out).toContain('/docs/guide/public');
+    expect(out).not.toContain('./public');
+    expect(out).not.toContain('/docs/internal');
   });
 });

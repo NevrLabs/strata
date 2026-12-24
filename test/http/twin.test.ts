@@ -163,6 +163,94 @@ describe('the Markdown twin (F1)', () => {
     expect(index.split('\n').some((line) => line.startsWith('- [Two]'))).toBe(false);
   });
 
+  it('f1-twin-body-forms: a hidden link never leaks in any block form (R2-1)', async () => {
+    await seed();
+    const forms: Array<[string, string]> = [
+      ['blockquote', '> [x](/docs/internal) and [ok](/docs/public)\n> next'],
+      ['list', '- [x](/docs/internal) and [ok](/docs/public)\n  next'],
+      ['crlf', '[x](/docs/internal) and [ok](/docs/public)\r\nnext'],
+      ['table', '| a | b |\n|---|---|\n| [x](/docs/internal) \\| y | [ok](/docs/public) |'],
+      ['reference', '[x][secret] and [ok](/docs/public)\n\n[secret]: /docs/internal'],
+      ['paragraph', '[x](/docs/internal) and [ok](/docs/public)'],
+    ];
+    await importPages(
+      operator(),
+      forms.map(([name, body], index) => ({
+        path: `/form-${name}`,
+        title: `Form ${name}`,
+        level: 1,
+        order: 20 + index,
+        body_md: body + '\n',
+      })),
+    );
+
+    for (const [name] of forms) {
+      const { response } = await twinCall(`form-${name}`);
+      const body = await response.text();
+      expect(body, name).not.toContain('/docs/internal');
+      expect(body, name).not.toContain('Internal');
+      expect(body, name).not.toContain('secret');
+      expect(body, name).toContain('/docs/public');
+      expect(body, name).toContain('ok');
+    }
+  });
+
+  it('f1-twin-body-block-syntax: hidden link text cannot become block syntax (r5041293692)', async () => {
+    await seed();
+    await importPages(operator(), [
+      {
+        path: '/block-syntax',
+        title: 'Block syntax',
+        level: 1,
+        order: 30,
+        body_md: '[1. Item](/docs/internal) and [# Heading](/docs/internal)\n',
+      },
+    ]);
+
+    const { response } = await twinCall('block-syntax');
+    const body = await response.text();
+    expect(body).toContain('1\\. Item');
+    expect(body).toContain('\\# Heading');
+    expect(body).not.toContain('/docs/internal');
+  });
+
+  it('f1-twin-body-code-and-dest: code spans and destinations survive a rebuilt run (r5041293698, r5041293704)', async () => {
+    await seed();
+    await importPages(operator(), [
+      {
+        path: '/code-dest',
+        title: 'Code and destinations',
+        level: 1,
+        order: 31,
+        body_md:
+          '[x](/docs/internal) `` `a` `` and [ok](https://example.com/a(b)) ![img](https://example.com/i(1).png)\n',
+      },
+    ]);
+
+    const { response } = await twinCall('code-dest');
+    const body = await response.text();
+    expect(body).toContain('`` `a` ``');
+    expect(body).toContain('](<https://example.com/a(b)>)');
+    expect(body).toContain('](<https://example.com/i(1).png>)');
+  });
+
+  it('f1-llms-teaser-escaped: a teaser title is plain text on one line (r5041293686)', async () => {
+    await seed();
+    await importPages(operator(), [
+      {
+        path: '/teaser-markup',
+        title: '*One* [x](y)\nTwo',
+        level: 3,
+        order: 32,
+        body_md: 'Teaser body.\n',
+      },
+    ]);
+
+    const index = await (await llmsCall()).text();
+    expect(index).toContain('- \\*One\\* \\[x\\](y) Two (level 3)');
+    expect(index.split('\n').some((line) => line.startsWith('- *One*'))).toBe(false);
+  });
+
   it('f1-stored-md-path: a stored path ending in .md is refused at write and import (R4)', async () => {
     await seed();
     await expect(
