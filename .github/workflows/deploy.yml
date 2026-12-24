@@ -85,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! pnpm exec wrangler d1 execute strata-wiki --remote --json \
-            --command "SELECT count(*) AS n FROM pages WHERE path GLOB '*.md'" > /tmp/md-paths.json 2> /tmp/md-paths.err; then
+            --command "SELECT count(*) AS n FROM pages WHERE path LIKE '%.md'" > /tmp/md-paths.json 2> /tmp/md-paths.err; then
             if grep -qi 'no such table' /tmp/md-paths.err; then
               echo 'no pages table yet: no stored path to refuse'
               exit 0
